@@ -73,7 +73,8 @@ test("a body that never finishes times out with 408 and is logged", async () => 
   sock.write("POST /chat HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{");
   await until(() => s.events.length === 1);
   assert.equal(s.events[0].status, 408);
-  assert.match(got, /408/);
+  await until(() => got.includes("\r\n")); // the event is logged before the client receives the reply
+  assert.match(got, /^HTTP\/1\.1 408 /);
   sock.destroy();
   await s.close();
 });
