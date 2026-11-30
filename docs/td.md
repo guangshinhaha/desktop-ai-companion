@@ -625,7 +625,7 @@ Chat is deliberately thin: one conversation view, drafting and summarising, and 
 | Public feed articles (prototype) | Background process cache | To the prototype route |
 | Password fields | Never read | No |
 
-The companion service checks each request against the route's classification ceiling. Each request carries a classification set by the task, or by the officer for chat. A request above the ceiling is refused, never downgraded. M1 is built and tested on made-up data. Before the author's own key is used on real information, he chooses the model account and checks its data terms. Real mail and Google Tasks also need the Mac chosen, GovTech device policy checked and GRL's data governance view on other people's mail. The repository is public. The prototype's code lives in it, but no mail content, token, key, screenshot of personal data or fixture taken from real data is ever committed.
+The companion service checks each request against the route's classification ceiling. Each request carries a classification set by the task, or by the officer for chat. A request above the ceiling is refused, never downgraded. M1 is built and tested on made-up data. Before the author's own key is used on real information, he chooses the model account and checks its data terms. Real mail and Google Tasks also need the Mac chosen, GovTech device policy checked and GRL's data governance view on other people's mail. Before either, every review owed in issue #195 is done or has a follow-up issue (CLAUDE.md, Review rules). The repository is public. The prototype's code lives in it, but no mail content, token, key, screenshot of personal data or fixture taken from real data is ever committed.
 
 ## 10. Performance budget
 

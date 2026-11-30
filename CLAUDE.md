@@ -122,9 +122,10 @@ or captured data to external services, gists, pastes or public repos.
 
 Mail, calendar and task data is personal data, including other people's. Build
 and test on made-up data. No real account or real information through a model
-until Shin has chosen the account and the checks in TD Section 9 are done. Mail
-passes the work-mail filter and preview before any model call, and bodies are
-never stored.
+until Shin has chosen the account, the checks in TD Section 9 are done, and
+every review owed in #195 is done or has a follow-up issue. Mail passes the
+work-mail filter and preview before any model call, and bodies are never
+stored.
 
 ## Gates
 
@@ -134,13 +135,15 @@ CI runs every check even when an earlier one fails, so read the whole run.
 
 ## Review rules
 
-- Auth, permissions, personal data, recording/redaction and deploy scripts:
-  while the prototype uses only made-up data, a High-risk PR may merge once its
-  checks pass and an independent strong-model review (a fresh Opus or stronger
-  agent that did not see the build) passes at its head. Shin reviews it line by
-  line later; add it to the list in #195. Before any real account or real data,
-  human line-by-line review is required again. This does not change what asks
-  first (deploy, shared writes, credentials).
+- Auth, permissions, personal data, recording/redaction and deploy scripts: a
+  PR that touches any of these is at least `risk:high`. While the prototype uses
+  only made-up data, a High-risk PR may merge once its checks pass and an
+  independent strong-model review (a fresh Opus or stronger agent that did not
+  see the build) passes at its head. Shin reviews it line by line later; add it
+  to the list in #195. Before any real account or real data, human line-by-line
+  review is required again. A PR that loosens a check or a review gate still
+  waits for Shin. This does not change what asks first (deploy, shared writes,
+  credentials).
 - UI: review by screenshot.
 
 ## Knowledge
