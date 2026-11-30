@@ -1,6 +1,6 @@
 # 0009: The prototype may use your own model key, held on the Mac
 
-Status: proposed, 30 Nov 2026. Accepted only when Shin says so on #167. No code uses a key before that. Refs #167, #168, PRD P-2 and O-6, TD Sections 2H and 3.3, decision 0003.
+Status: accepted by Shin, 30 Nov 2026 (recorded on #167). Refs #167, #168, PRD P-2 and O-6, TD Sections 2H and 3.3, decision 0003.
 
 ## Context
 
@@ -33,7 +33,7 @@ web view ─▶ shell (native) ◀─ stdin/stdout ─▶ background process
 
 ## This changes the spec
 
-PRD P-2 says a user's own key "is used only by a separate local process". TD 2H and 3.3 say only the background process reads it. Under this record the shell's native process reads and uses it. The app window and web view still never hold it. If this record is accepted, #168 updates P-2, TD 2H, 3.3 and the data table in TD 9.
+PRD P-2 says a user's own key "is used only by a separate local process". TD 2H and 3.3 say only the background process reads it. Under this record the shell's native process reads and uses it. The app window and web view still never hold it. #168 updates P-2, TD 2H, 3.3 and the data table in TD 9.
 
 | Option | Why or why not |
 |---|---|
