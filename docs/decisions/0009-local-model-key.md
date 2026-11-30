@@ -1,6 +1,6 @@
 # 0009: The prototype may use your own model key, held on the Mac
 
-Status: accepted by Shin, 30 Nov 2026 (recorded on #167). Refs #167, #168, PRD P-2 and O-6, TD Sections 2H and 3.3, decision 0003.
+Status: accepted by Shin, 30 Nov 2026 (recorded on #167). Corrected after review, same day: the first risk under "What this does not protect against" was understated, and item 4 now says what the reply carries. Refs #167, #168, PRD P-2 and O-6, TD Sections 2H and 3.3, decision 0003.
 
 ## Context
 
@@ -20,7 +20,7 @@ web view ─▶ shell (native) ◀─ stdin/stdout ─▶ background process
 1. **Prototype only.** All key code sits behind a Cargo feature, `own-key`, which is off by default. A test shows the default build has no key prompt, no key read and no key route. Officer data never goes on this route.
 2. **Native entry.** The user types the key into a macOS secure field, never into the web view. No command exposed to the web view returns it. The web view learns only whether a key is set.
 3. **The endpoint is stored with the key.** The same prompt takes the provider and, for an OpenAI-compatible provider, the base URL. Key, provider and URL are all kept in the secret data of one keychain item, never in its attributes (service, account, label, comment). The service name differs from the officer store's. Changing the URL means typing the key again.
-4. **Only the shell reads the key and sends with it.** It builds the address from the stored base URL plus one fixed path per provider, and sets the headers itself. The background process supplies only the request body. HTTPS only. Redirects are not followed. The reply is streamed back to the background process without request headers.
+4. **Only the shell reads the key and sends with it.** It builds the address from the stored base URL plus one fixed path per provider, and sets the headers itself. The background process supplies only the request body. HTTPS only. Redirects are not followed. The shell streams back only the reply's status and body, with no headers.
 5. **Who can ask for a call.** Only the background process the shell started, over that process's standard input and output. The web view cannot send a request body to this route. Neither side opens a listening port. #168 replaces today's HTTP service for this route, and a set key turns `COMPANION_SERVICE_URL` off. A test shows the background process holds no listening socket.
 6. **Starting the background process.** Node is run from a fixed absolute path, never found through `PATH`. The environment is cleared and only a short list of variables is passed, so `NODE_OPTIONS` never gets through. A test shows a fake `node` earlier in `PATH` is never run.
 7. **Chat only.** In M1 the route serves chat. A replay recovery request is refused, with a test, because it carries UI content from real apps. Mail extraction in M2 needs the connector record (#172) first.
@@ -47,7 +47,7 @@ Statements here about how macOS keychain access behaves are not tested on this a
 
 ## What this does not protect against
 
-- A bad dependency in the background process can still make model calls and spend on the account while it runs, though it cannot read the key.
+- A bad dependency in the background process cannot read the key, but it can make model calls and spend on the account while it runs. It runs alongside the model adapter, so it can also skip the classification check (item 8) and the tools-off rule, and put anything in the request body, including provider-side tools such as web search or fetch. The shell sends the body as it is. A spending limit enforced in the background process would not stop it either.
 - Software running as you with enough access to read the shell's memory, to replace the app or Node itself, or to get you to approve a keychain prompt.
 - A network proxy that inspects HTTPS, as some managed laptops have, sees the key.
 - The app is not signed. Each rebuild changes its identity, so macOS may ask again for keychain access, as it can for the existing store key. Repeated prompts teach the user to click "Allow". The notification spike (#165) looks at signing.
