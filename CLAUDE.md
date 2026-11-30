@@ -94,9 +94,12 @@ Every milestone description has these parts, so `/shinstack:coordinate` can run 
   user's own API key stays in the keychain, used only by the local background
   process; no code may do this before its decision record (TD Section 3.3).
 - UI uses the design, animation and library-choice skills from
-  `emilkowalski/skills` (Swift and mobile ones for iOS). Read each before adding
-  it; none is installed yet. Where they overlap shinstack design skills, Emil's
-  come first in this repo.
+  `emilkowalski/skills`, copied into `.claude/skills/` (source commit, licence
+  and edits in its README). For this app's UI, where they overlap shinstack
+  design skills, Emil's come first: `break-ui`, not `shinstack:break-ui`. This
+  file and `docs/td.md` win over a skill's recipe (plain HTML under `shell/`
+  with a strict CSP, performance rules, no new dependency without need). Swift
+  and mobile ones come with iOS (M4); read each in full before adding it.
 - The assistant starts a task only when told. It sends or changes nothing
   outside the app without approval; only the user's own task edits sync
   unasked, and a delete in a connected system always asks (TD Sections 2E, 2I).

@@ -360,7 +360,7 @@ These rules limit what bad content can do. They do not stop a model from writing
 
 The shell is what the user sees: the menu-bar icon, chat, today's list, the task list, notifications settings, and for replay the progress view, approval card and review screen. It also runs the reminder rules (Section 2B) and schedules notifications. The rules are a Rust module over the local store, with no UI code in it.
 
-**UI design (plan, not yet installed).** The UI uses the design, animation and library-choice skills from `emilkowalski/skills` (MIT). Each is read before it is added to this repo. The Swift and mobile ones are added when the iOS app starts. Where one overlaps a shinstack design skill, Emil's comes first for this app.
+**UI design.** The UI uses the design, animation and library-choice skills from `emilkowalski/skills` (MIT), copied into `.claude/skills/` (its README records the source commit). Each is read before it is added to this repo. The Swift and mobile ones are added when the iOS app starts. Where one overlaps a shinstack design skill, Emil's comes first for this app; this document and `CLAUDE.md` win over a skill's recipe.
 
 **Recommended: Tauri v2** (Rust core, web UI). One UI codebase for macOS and Windows. Its idle memory is a fraction of Electron's, which matters on slow laptops. It runs the executor as a sidecar process. Alternatives considered:
 
