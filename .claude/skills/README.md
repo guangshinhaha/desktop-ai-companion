@@ -28,7 +28,7 @@ skill or a task needs one, read its `SKILL.md`.
 | `README.md` | Its install step fetches and runs a package |
 | `ui-cheatsheet.md`, `performance-cheatsheet.md`, `.pl` | Not part of any skill (`.pl` is empty) |
 
-Some added files still point to `animate-expo` (in `animate`). It is not here.
+Some added files still point to `animate-expo` (in `animate` and `animation-performance`). It is not here.
 
 ## Edits to upstream text
 
