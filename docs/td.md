@@ -663,7 +663,7 @@ Milestones run in order. PRD Section 11 has the exit checks. The section keeps i
 5. The chat engine trial and its decision record, then chat and drafting. Assistant tasks that start only on request.
 6. The design skills, added before the first new UI work (3.1).
 
-**M2: Connectors.** First the decision record on connector data. Connections and several accounts, then Gmail with the filters, preview and injection tests, settings with disconnect and delete, the spending cap and the stop switch, then Calendar, then Google Tasks two-way. Before any real account: the checks in Section 9. The build ends with its UAT. The four-week window (PRD Section 10) then runs alongside M3 as a separate check.
+**M2: Connectors.** First the decision record on connector data. Connections and several accounts, with settings, disconnect and delete. Then the spending cap and the stop switch, before mail makes any model call. Then Gmail with the filters, preview and injection tests, then Calendar, then Google Tasks two-way. Before any real account: the checks in Section 9. The build ends with its UAT. The four-week window (PRD Section 10) then runs alongside M3 as a separate check.
 
 **M3: Extras.** Public updates and the feed, rule-based and model-written ideas, dashboards.
 
