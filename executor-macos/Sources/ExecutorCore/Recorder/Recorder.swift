@@ -5,6 +5,7 @@ import Foundation
 /// `executor-macos record`: tap and indicator on, wait for stop, both off, then write the file.
 /// Nothing is written to disk until stop, and what is written holds descriptors and input names only,
 /// so a crash mid-recording leaves no file at all and never a file with keystrokes in it.
+/// If whoever started it goes away (`watchStarter`), it stops and writes nothing.
 @MainActor
 public final class Recorder {
     public struct Options {
@@ -18,7 +19,7 @@ public final class Recorder {
     }
 
     public enum Failure: Error, CustomStringConvertible {
-        case notTrusted, notRunning(String), outExists(String), outDirMissing(String), noSteps
+        case notTrusted, notRunning(String), outExists(String), outDirMissing(String), noSteps, starterGone
         public var description: String {
             switch self {
             case .notTrusted: return "Accessibility permission is not granted to this terminal (System Settings > Privacy & Security > Accessibility)"
@@ -26,6 +27,7 @@ public final class Recorder {
             case .outExists(let p): return "\(p) already exists; choose another --out"
             case .outDirMissing(let p): return "the folder for \(p) does not exist"
             case .noSteps: return "no steps were recorded, so no file was written"
+            case .starterGone: return "the app that started the recording is gone, so no file was written"
             }
         }
     }
@@ -35,7 +37,9 @@ public final class Recorder {
     let indicator = RecordingIndicator()
     let session: CaptureSession
     private var signalSources: [DispatchSourceSignal] = []
+    private var starterSource: DispatchSourceRead?
     private var stopped = false
+    private(set) var discarded = false
     private var woken: [(AXUIElement, String)] = []
 
     public init(_ options: Options) {
@@ -93,9 +97,33 @@ public final class Recorder {
             s.resume()
             signalSources.append(s)
         }
+        watchStarter(STDIN_FILENO)
         log("recording \(options.appBundle): the menu bar shows REC. Ctrl-C or Stop in the menu ends it.")
         NSApplication.shared.run()
         // Both are already off here (stop() ran). Write the file.
+        return try finish()
+    }
+
+    /// The shell holds the other end of a pipe on `fd` and never writes to it, so its end of input means
+    /// the shell quit or died, SIGKILL included. Only a pipe is watched: run by hand, with a terminal or
+    /// /dev/null as input, the recorder stops on its menu item or a signal as before.
+    func watchStarter(_ fd: Int32) {
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFIFO else { return }
+        let s = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
+        s.setEventHandler { [weak self] in
+            var buf = [UInt8](repeating: 0, count: 64)
+            let n = read(fd, &buf, buf.count)
+            if n > 0 || (n < 0 && (errno == EINTR || errno == EAGAIN)) { return }
+            MainActor.assumeIsolated { self?.stop(discard: true) }
+        }
+        s.resume()
+        starterSource = s
+    }
+
+    /// Writes what was recorded, unless this run is to keep nothing.
+    func finish() throws -> Int {
+        guard !discarded else { throw Failure.starterGone }
         guard session.builder.stepCount > 0 else { throw Failure.noSteps }
         let data = try session.builder.json()
         try Self.writePrivate(data, to: options.out)
@@ -109,16 +137,19 @@ public final class Recorder {
         return session.builder.stepCount
     }
 
-    func stop() {
+    func stop(discard: Bool = false) {
         guard !stopped else { return }
         stopped = true
+        discarded = discard
         tap.stop()
         indicator.hide()
-        session.settle()   // the last press's effect is on screen by now
+        if !discard { session.settle() }   // the last press's effect is on screen by now
         for (el, attr) in woken { _ = AXUIElementSetAttributeValue(el, attr as CFString, kCFBooleanFalse) }
         woken = []
         signalSources.forEach { $0.cancel() }
         signalSources = []
+        starterSource?.cancel()
+        starterSource = nil
         NSApplication.shared.stop(nil)
         // stop(_:) takes effect after the next event; post one so run() returns now.
         if let e = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,

@@ -383,7 +383,9 @@ fn fake_executor(dir: &Path, task: &str, write: bool) -> PathBuf {
     std::fs::write(&payload, task).unwrap();
     let body = format!(
         "#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = \"--out\" ] && out=\"$2\"; shift; done\n\
-         trap '{} exit 0' INT USR1\necho $$ > \"{}/ready\"\n\
+         trap '{} exit 0' INT USR1\ntrap 'exit 1' USR2\n\
+         if [ -p /dev/stdin ]; then exec 3<&0; (cat <&3 >/dev/null; kill -USR2 $$ 2>/dev/null) & fi\n\
+         echo $$ > \"{}/ready\"\n\
          while :; do sleep 1 & wait $!; done\n",
         if write {
             format!("cp \"{}\" \"$out\";", payload.display())
@@ -720,4 +722,114 @@ fn old_drafts_are_swept_at_start_and_an_existing_folder_is_made_private() {
     wait_ready(&dir);
     rec.stopper().stop().unwrap();
     let _ = exit.recv_timeout(BOUND);
+}
+
+// MARK: quit, crash and kill (#134)
+
+fn recorder_pid(dir: &Path) -> libc::pid_t {
+    std::fs::read_to_string(dir.join("ready")).unwrap().trim().parse().unwrap()
+}
+
+/// Signal 0 asks only whether the process is there.
+fn alive(pid: libc::pid_t) -> bool {
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+#[test]
+fn quitting_during_a_recording_ends_the_recorder_and_leaves_no_draft() {
+    let dir = tmp("rec-quit");
+    // This stand-in would write its file on a stop signal, so quit must not be one.
+    let bin = fake_executor(&dir, &recorded().to_string(), true);
+    let drafts = dir.join("drafts");
+    let phase = Arc::new(Mutex::new(Phase::Idle));
+    let finished = begin(&phase, &bin, &drafts).unwrap();
+    wait_ready(&dir);
+    let pid = recorder_pid(&dir);
+
+    let t = std::time::Instant::now();
+    recording::quit_within(&phase, BOUND);
+
+    assert!(t.elapsed() < BOUND, "the recorder did not end on its own");
+    // Checked the moment quit returns: the app may be gone right after.
+    assert_eq!(drafts_in(&drafts), 0);
+    finished.recv_timeout(BOUND).unwrap();
+    assert!(!alive(pid));
+}
+
+#[test]
+fn quitting_kills_a_recorder_that_will_not_end_and_removes_what_it_wrote() {
+    let dir = tmp("rec-quit-stuck");
+    let bin = dir.join("fake-stuck");
+    std::fs::write(
+        &bin,
+        format!("#!/bin/sh\nfor a; do out=\"$a\"; done\necho '{{}}' > \"$out\"\necho $$ > \"{}/ready\"\nexec sleep 600\n", dir.display()),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let drafts = dir.join("drafts");
+    let phase = Arc::new(Mutex::new(Phase::Idle));
+    let finished = begin(&phase, &bin, &drafts).unwrap();
+    wait_ready(&dir);
+    assert_eq!(drafts_in(&drafts), 1);
+
+    recording::quit_within(&phase, Duration::from_millis(200));
+
+    assert_eq!(drafts_in(&drafts), 0);
+    finished.recv_timeout(BOUND).expect("the recorder that would not end was left running");
+}
+
+#[test]
+fn quitting_with_a_draft_under_review_leaves_no_draft() {
+    let dir = tmp("rec-quit-review");
+    let bin = fake_executor(&dir, &recorded().to_string(), true);
+    let drafts = dir.join("drafts");
+    let phase = Arc::new(Mutex::new(Phase::Idle));
+    let finished = begin(&phase, &bin, &drafts).unwrap();
+    wait_ready(&dir);
+    choose_stop_in_rec_menu(&dir);
+    finished.recv_timeout(BOUND).unwrap();
+    assert_eq!(drafts_in(&drafts), 1);
+
+    recording::quit(&phase);
+
+    assert_eq!(drafts_in(&drafts), 0);
+}
+
+/// Not a test by itself: the stand-in for the app in the test below, run in its own process.
+#[test]
+#[ignore = "run by a_killed_app_takes_its_recorder_with_it"]
+fn app_that_gets_killed() {
+    let Ok(dir) = std::env::var("KILLED_APP_DIR") else { return };
+    let dir = PathBuf::from(dir);
+    let (_run, _exit) = start(&dir.join("fake-executor"), &dir.join("drafts"));
+    std::thread::sleep(Duration::from_secs(60)); // bounded, in case the outer test dies first
+}
+
+#[test]
+fn a_killed_app_takes_its_recorder_with_it() {
+    let dir = tmp("rec-app-killed");
+    fake_executor(&dir, &recorded().to_string(), true);
+    let mut app = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "app_that_gets_killed", "--ignored"])
+        .env("KILLED_APP_DIR", &dir)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_ready(&dir);
+    let pid = recorder_pid(&dir);
+    assert!(alive(pid), "the recorder should be running while the app is");
+
+    app.kill().unwrap(); // SIGKILL: nothing in the app gets to run
+    app.wait().unwrap();
+
+    let t = std::time::Instant::now();
+    while alive(pid) {
+        if t.elapsed() >= BOUND {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            panic!("the recorder outlived the app");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(drafts_in(&dir.join("drafts")), 0);
 }

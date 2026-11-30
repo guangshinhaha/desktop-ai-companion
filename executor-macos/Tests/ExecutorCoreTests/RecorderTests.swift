@@ -406,3 +406,85 @@ final class RecorderTests: XCTestCase {
         XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), "{}")
     }
 }
+
+// MARK: the app that started the recording goes away (#134)
+
+@MainActor
+final class RecorderStarterTests: XCTestCase {
+    func recorder(out: String) -> Recorder {
+        let r = Recorder(Recorder.Options(out: out))
+        // One synthetic step, so that there is something a normal stop would write.
+        let field = FakeEl("AXTextField", label: "Full name", log: AccessLog())
+        r.session.builder.typed(into: Classifier.classify(field)!)
+        XCTAssertEqual(r.session.builder.stepCount, 1)
+        return r
+    }
+
+    func outPath() -> String {
+        FileManager.default.temporaryDirectory.appendingPathComponent("rec-\(UUID().uuidString).json").path
+    }
+
+    func pump(_ seconds: TimeInterval, until done: () -> Bool = { false }) {
+        let end = Date().addingTimeInterval(seconds)
+        while !done() && Date() < end { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+    }
+
+    func testStarterGoneStopsTheRecorderAndWritesNothing() throws {
+        let out = outPath()
+        defer { try? FileManager.default.removeItem(atPath: out) }
+        let r = recorder(out: out)
+        let pipe = Pipe()
+        r.watchStarter(pipe.fileHandleForReading.fileDescriptor)
+        try pipe.fileHandleForWriting.close()   // what the kernel does when the shell dies
+
+        pump(5) { r.discarded }
+
+        XCTAssertTrue(r.discarded)
+        XCTAssertThrowsError(try r.finish()) { XCTAssertEqual("\($0)", "\(Recorder.Failure.starterGone)") }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: out))
+    }
+
+    func testAnOpenPipeStopsNothingEvenWithInput() throws {
+        let out = outPath()
+        defer { try? FileManager.default.removeItem(atPath: out) }
+        let r = recorder(out: out)
+        let pipe = Pipe()
+        r.watchStarter(pipe.fileHandleForReading.fileDescriptor)
+        try pipe.fileHandleForWriting.write(contentsOf: Data("x\n".utf8))
+
+        pump(0.2)
+
+        XCTAssertFalse(r.discarded)
+        XCTAssertEqual(try r.finish(), 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: out))
+        try pipe.fileHandleForWriting.close()
+    }
+
+    func testAnOfficersStopStillWritesWhenThePipeClosesAfterwards() throws {
+        let out = outPath()
+        defer { try? FileManager.default.removeItem(atPath: out) }
+        let r = recorder(out: out)
+        let pipe = Pipe()
+        r.watchStarter(pipe.fileHandleForReading.fileDescriptor)
+
+        r.stop()   // the REC menu, or a signal
+        try pipe.fileHandleForWriting.close()
+        pump(0.2)
+
+        XCTAssertEqual(try r.finish(), 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: out))
+    }
+
+    func testRunByHandWithNoPipeIsNotStopped() throws {
+        let out = outPath()
+        defer { try? FileManager.default.removeItem(atPath: out) }
+        let r = recorder(out: out)
+        let null = try XCTUnwrap(FileHandle(forReadingAtPath: "/dev/null"))   // always at end of input
+        r.watchStarter(null.fileDescriptor)
+
+        pump(0.2)
+
+        XCTAssertFalse(r.discarded)
+        XCTAssertEqual(try r.finish(), 1)
+    }
+}

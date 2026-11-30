@@ -173,6 +173,7 @@ Supported check kinds in v1: `exists`, `appears`, `disappears`, `value_equals`, 
 4. After each action, the executor compares the focused window's accessibility tree before and after, and proposes the most specific stable change as the step's `expect` check. An example is "a static text matching 'Account created' appeared".
 5. Password fields (`AXSecureTextField`, or a UI Automation `IsPassword` element) are never read. A step into one becomes a precondition, such as "officer is signed in".
 6. The officer presses stop. The event tap turns off. The review screen (R-4) shows each step's `say` line, the inputs, steps flagged `unknown`, and pre-flagged consequential steps (button labels such as Submit, Send, Delete, Approve, Confirm, Create).
+7. A recording never outlives the shell. The recorder's input is a pipe the shell holds open and never writes to. If it closes, because the shell crashed or was killed, the recorder turns the tap and indicator off and writes nothing. Quitting the shell closes it too, waits for the recorder (and kills one that does not end), and leaves no draft file, including one under review. The recorder watches only a pipe, so one run by hand stops on its menu item or a signal.
 
 ### 5.2 Finding an element during replay
 
