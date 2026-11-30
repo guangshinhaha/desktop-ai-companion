@@ -8,3 +8,7 @@ prisma/schema.prisma
 **/*rls*
 **/payments/**
 **/api-keys/**
+lefthook.yml
+.github/workflows/**
+.github/gantry-risky-paths
+scripts/test.sh
