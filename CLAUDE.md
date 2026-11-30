@@ -1,10 +1,11 @@
 # Desktop AI Companion (working title)
 
-A thin desktop companion for Singapore public officers, built by GRL (GovTech).
-It does the operating work Desk can't: the officer records a task once, and the
-companion replays it by driving the real app's UI, verifying each step and
-pausing for a named officer's approval before consequential steps. It also
-drafts and summarises, built in as an interim until it consolidates with Desk.
+A thin desktop assistant for Singapore public officers, built by GRL (GovTech).
+It keeps one list of what the user and the assistant have to do, and reminds the
+user before something slips. The prototype, used only by Shin on personal
+accounts, is the main build. Record and replay is good to have: it drives an
+app's UI, verifies each step and pauses for a named officer's approval before
+consequential steps. Chat and drafting are interim until they build on Desk.
 Spec: `docs/prd.md` (source; regenerate `docs/prd.docx` with
 `python3 scripts/md2docx.py docs/prd.md docs/prd.docx`). Technical
 design: `docs/td.md`.
@@ -27,29 +28,30 @@ Companion rules:
 1. Work only issues labelled `ready`, oldest first. Up to 3 builds run at once (Shin, 24 Nov), each in its own worktree, only on issues whose dependencies have merged and that touch different areas of the code. Verifiers and CI don't count toward the 3.
 2. Intake gate: if the issue has no testable "Done when" list, comment what's missing and stop.
 3. Tier comes from the issue's `risk:none|low|medium|high` label. If it has no `risk:` label, pick a tier, say which and why, and add the label.
-4. Anything touching recording capture, redaction, stored recordings, the approval gate, the audit trail, or OS permissions (screen recording, accessibility) is at least `risk:high`.
+4. Anything touching recording capture, redaction, stored recordings, the approval gate, the audit trail, OS permissions (screen recording, accessibility), connectors, account tokens or API keys, the work-mail filter, writes to a connected system, the chat engine's tool settings, the phone channel, the model adapter or classification ceiling, the background or hosted service, or the line between the prototype and officer builds is at least `risk:high`.
 5. `risk:none` (docs, typos, copy): no independent verifier. Tests and CI are the gate.
 6. For `risk:low` and above, the verifier is a fresh subagent that hasn't seen the build reasoning. Its verdict counts only at the head commit it ran at.
 7. No Codex or external review. Claude only.
 8. Finish with a comment on the issue: the PR link and one line on what you learned. Friction in this repo goes in a new issue here; friction in shinstack goes to the shinstack repo (router: Friction).
 9. Blocked on a product call while Shin is away: use `/shinstack:consult-shin`, log the pick on the issue, keep going. A PR that carries the pick merges on the normal gate for its tier; it does not wait for Shin to review the pick. Merge, deploy, credentials, irreversible actions, and anything in PRD Section 13 (open questions for 7 Dec) never go through it.
-10. Each PRD phase is a milestone. A milestone ends with `/shinstack:uat` after its issues merge. It is not done until that has run. Issues whose Done when ends in a Live check stay open until it passes.
-11. A phase's exit is a continue / narrow / stop call against PRD Section 10. That call is Shin's: report the evidence and stop.
+10. Each PRD milestone (Section 11: M1 to M4) is a GitHub milestone. A milestone ends with `/shinstack:uat` after its issues merge. It is not done until that has run. Issues whose Done when ends in a Live check stay open until it passes. When such an issue's PR merges, add `live-check`.
+11. A milestone's exit is a continue / narrow / stop call (PRD Sections 10 and 11). That call is Shin's: report the evidence and stop.
 12. A milestone's order (in its description) wins over oldest-first.
 13. Only Shin can finish a `hands-on` issue (live check, real accounts or config, a decision). Unattended runs skip it, and a PR for it uses `Refs #N`, never `Closes`.
 14. `discovery` means not decided: run the spike or get the product call before building. A spike ends in a note in `docs/decisions/` and merges no product code.
-15. Each milestone has one `epic` issue: the goal, what we build, and its sub-issues (GitHub sub-issues). The epic closes when the milestone's UAT has run and Shin has made the phase call.
+15. Each milestone has one `epic` issue: the goal, what we build, and its sub-issues (GitHub sub-issues). The epic closes when the milestone's UAT has run and Shin has made the exit call.
 
 ### Labels
 
 | Label | Means |
 |---|---|
-| `ready` | Shin's permission to build. Only Phase 0 issues carry it until the next phase is groomed |
+| `ready` | Shin's permission to build. Only M1 issues carry it, once Shin approves the issue list, until the next milestone is groomed |
 | `risk:none` to `risk:high` | Review tier (rules 3 to 6) |
 | `hands-on` | Only Shin can finish it (rule 13) |
 | `discovery` | Spike or product call first (rule 14) |
 | `consult-shin` | An advisor pick made while Shin was away, waiting for Shin's review (rule 9) |
 | `epic` | A milestone's parent issue (rule 15) |
+| `live-check` | The PR has merged and only the live check is left. Added at merge, so unattended runs skip it |
 
 ### Milestone description
 
@@ -59,7 +61,7 @@ Every milestone description has these parts, so `/shinstack:coordinate` can run 
 - **In** and **Out**.
 - **Order (beats oldest-first):** issue numbers, with why each comes where it does.
 - **Hands-on (Shin):** what only Shin can do, and when.
-- **Unattended run:** the exit command `gh issue list --milestone "<name>" --state open --search "-label:hands-on -label:epic"` prints nothing once the agent-doable issues merge. Then `/shinstack:uat`; Shin closes the milestone. Escape hatch: `/goal clear`.
+- **Unattended run:** the exit command `gh issue list --milestone "<name>" --state open --search "-label:hands-on -label:epic -label:live-check"` prints nothing once the agent-doable issues merge. Then `/shinstack:uat`; Shin closes the milestone. Escape hatch: `/goal clear`.
 
 ## Commands
 
@@ -72,18 +74,35 @@ Every milestone description has these parts, so `/shinstack:coordinate` can run 
 
 ## Scope (from the PRD)
 
-- GRL builds: recorder, replay executor, task library, approval experience,
-  thin orchestrator. Drafting, audit and the library store are interim builds
-  behind adapters, consolidated with Desk, Harness, Muninn and Assistant Desk
-  later. Reuse their inner-source code where access is granted; never depend on
-  that access until it is.
+- GRL builds: the item list, reminder rules, notifications, today view and task
+  list. Chat, drafting, connectors, the background service, audit and the library
+  store are interim builds behind adapters, consolidated with Desk, Harness,
+  Muninn and Assistant Desk later. Reuse their inner-source code where access is
+  granted; never depend on that access until it is.
+- Milestones, in order: M1 core (chat, tasks, today, notifications), M2
+  connectors (Gmail, Google Calendar, Google Tasks), M3 feed, idea cards and
+  dashboards, M4 hosted service and iOS app. Current: M1, on made-up data. No
+  hosted server before M4. Nothing may depend on COMET access.
+- Building on the prototype before the 7 Dec review agrees to it is allowed only
+  until that review, which sets a time limit and end condition. If it sets
+  none, stop and ask Shin.
+- A feature is in scope only if it helps the assistant catch an item, remind the
+  user about it or get it done, and belongs to M1 to M4.
+- Record and replay is good to have. Keep what is built; safety fixes only.
 - Model calls go only through one adapter, to a route cleared for the data's
-  classification. The client never holds model credentials.
-- Current phase: Phase 0, one task recorded and replayed on a SEED MacBook
-  against a stand-in app with synthetic data, captured on video. No model, no
-  server. Nothing may depend on COMET access.
-- Until Phase 2 ends, every feature must improve recording, replay or the
-  library. The one exception is drafting and summarising.
+  classification. The app window never holds a model credential or token. A
+  user's own API key stays in the keychain, used only by the local background
+  process; no code may do this before its decision record (TD Section 3.3).
+- UI uses the design, animation and library-choice skills from
+  `emilkowalski/skills` (Swift and mobile ones for iOS). Read each before adding
+  it; none is installed yet. Where they overlap shinstack design skills, Emil's
+  come first in this repo.
+- The assistant starts a task only when told. It sends or changes nothing
+  outside the app without approval; only the user's own task edits sync
+  unasked, and a delete in a connected system always asks (TD Sections 2E, 2I).
+- The prototype has its own build, store and model route. No government or work
+  data, and work accounts stay off. No real mail, token, key, fixture from real
+  data or screenshot of personal data is committed: this repo is public.
 
 ## Performance rules (laggy managed laptops)
 
@@ -97,6 +116,12 @@ in `docs/decisions/`.
 Recordings may capture student, staff or citizen data (PDPA). Redact at
 capture; store steps and field references, not values. Never send recordings
 or captured data to external services, gists, pastes or public repos.
+
+Mail, calendar and task data is personal data, including other people's. Build
+and test on made-up data. No real account or real information through a model
+until Shin has chosen the account and the checks in TD Section 9 are done. Mail
+passes the work-mail filter and preview before any model call, and bodies are
+never stored.
 
 ## Gates
 
