@@ -910,12 +910,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("build app");
 
-    app.run(|_app, event| {
+    app.run(|app, event| match event {
         // The canvas closing must not end the app: it lives in the menu bar.
-        if let RunEvent::ExitRequested { api, code, .. } = event {
-            if code.is_none() {
-                api.prevent_exit();
-            }
-        }
+        RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+        // However the app is quit. A crash or a kill never gets here; the recorder sees that itself.
+        RunEvent::Exit => recording::quit(&app.state::<Session>().recording),
+        _ => {}
     });
 }

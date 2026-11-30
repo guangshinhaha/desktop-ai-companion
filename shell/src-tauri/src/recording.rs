@@ -1,11 +1,17 @@
 //! Runs the executor's `record` run (TD 5.1). The executor owns the event tap and the recording
 //! indicator. The shell starts it, waits for it to exit, and puts what it wrote under review.
 //! The officer stops it from the REC menu, so the exit is the one signal that a recording ended.
-//! The file is written by the executor only at stop, descriptors and input names only.
+//! The file is written by the executor only at stop, descriptors and input names only. The shell
+//! reads it once and deletes it, so a draft under review is in memory only.
+//! The recorder's stdin is a pipe the shell holds open and never writes to. When it closes, because
+//! the shell quit or died however it died, the recorder stops and writes nothing. It has its own
+//! process group, so Ctrl-C or a closed terminal reaches it only that way: a signal to the shell's
+//! group would read as the officer's stop and save a draft.
 
 use crate::review::Draft;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -24,6 +30,8 @@ pub struct Stopper(Arc<Watched>);
 /// and the lock is held: the watcher sets it before it reaps, so the pid cannot have been reused.
 struct Watched {
     pid: libc::pid_t,
+    /// The file the recorder writes at stop.
+    out: PathBuf,
     end: Mutex<End>,
     ended: Condvar,
 }
@@ -31,6 +39,9 @@ struct Watched {
 #[derive(Default)]
 struct End {
     exited: bool,
+    /// The write end of the recorder's stdin. Closing it, or this process dying, tells the recorder
+    /// to stop and keep nothing. Held until it exits.
+    lifeline: Option<ChildStdin>,
     /// The recorder ignored a stop and was killed. Nothing it left is kept.
     forced: bool,
 }
@@ -123,9 +134,10 @@ pub fn begin(
     let shared = Arc::clone(phase);
     let run = start(bin, app_bundle, dir, move |written| {
         let reviewed = written.and_then(|path| {
-            Draft::from_file(&path).inspect_err(|_| {
-                let _ = std::fs::remove_file(&path); // a refused recording does not linger
-            })
+            let draft = Draft::from_file(&path);
+            // Read or refused, the file goes now: an app killed during review leaves nothing.
+            let _ = std::fs::remove_file(&path);
+            draft
         });
         *lock(&shared) = match reviewed {
             Ok(draft) => Phase::Review(draft),
@@ -156,47 +168,52 @@ pub fn start(
         .unwrap_or(0);
     let out = dir.join(format!("draft-{}-{nanos}.json", std::process::id()));
     // The watcher exists before the recorder does: a recorder with nothing watching it would run on.
-    let (hand_over, run) = mpsc::channel::<(Arc<Watched>, Child, PathBuf)>();
+    let (hand_over, run) = mpsc::channel::<(Arc<Watched>, Child)>();
     std::thread::Builder::new()
         .spawn(move || {
             // No run arrives when the recorder never started.
-            if let Ok((watched, child, out)) = run.recv() {
-                on_exit(watch(&watched, child, out));
+            if let Ok((watched, child)) = run.recv() {
+                on_exit(watch(&watched, child));
             }
         })
         .map_err(|e| format!("cannot start the recorder: {}", e.kind()))?;
-    let child = Command::new(bin)
+    let mut child = Command::new(bin)
+        .process_group(0)
         .args(["record", "--app", app_bundle, "--out"])
         .arg(&out)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("cannot start the recorder: {}", e.kind()))?;
     let watched = Arc::new(Watched {
         pid: child.id() as libc::pid_t,
-        end: Mutex::default(),
+        out,
+        // Taken from the child: the watcher's `wait` would otherwise be what closes it.
+        end: Mutex::new(End { lifeline: child.stdin.take(), ..End::default() }),
         ended: Condvar::new(),
     });
     // The watcher is blocked on this channel, so the send has a receiver.
-    let _ = hand_over.send((Arc::clone(&watched), child, out));
+    let _ = hand_over.send((Arc::clone(&watched), child));
     Ok(Recording { watched })
 }
 
 /// Blocks until the recorder exits, then reaps it and judges what it left.
-fn watch(watched: &Watched, mut child: Child, out: PathBuf) -> Result<PathBuf, String> {
+fn watch(watched: &Watched, mut child: Child) -> Result<PathBuf, String> {
+    let out = &watched.out;
     wait_without_reaping(watched.pid);
     let forced = {
         let mut end = lock(&watched.end);
         end.exited = true;
+        end.lifeline = None;
         watched.ended.notify_all();
         end.forced
     };
     let succeeded = child.wait().is_ok_and(|s| s.success());
     if !forced && succeeded && out.exists() {
-        return Ok(out);
+        return Ok(out.clone());
     }
-    let _ = std::fs::remove_file(&out);
+    let _ = std::fs::remove_file(out);
     Err(if forced {
         "the recorder did not stop in time and was ended".into()
     } else {
@@ -238,6 +255,46 @@ fn wait_without_reaping(pid: libc::pid_t) {
 impl Recording {
     pub fn stopper(&self) -> Stopper {
         Stopper(Arc::clone(&self.watched))
+    }
+
+    /// Ends the run and keeps nothing. Returns once the recorder has exited and its file is gone.
+    /// One still running after `ceiling` is killed. The file is removed here, not left to the
+    /// watcher: at quit the process may end before the watcher gets to it.
+    fn abandon_within(self, ceiling: Duration) {
+        let w = &*self.watched;
+        let mut end = lock(&w.end);
+        end.forced = true;
+        end.lifeline = None;
+        let (end, waited) = w
+            .ended
+            .wait_timeout_while(end, ceiling, |e| !e.exited)
+            .unwrap_or_else(|e| e.into_inner());
+        if waited.timed_out() && !end.exited {
+            // SAFETY: not yet reaped while `exited` is false under this lock.
+            unsafe { libc::kill(w.pid, libc::SIGKILL) };
+            // So it cannot write after the removal below.
+            let _ = w.ended.wait_timeout_while(end, ceiling, |e| !e.exited);
+        } else {
+            drop(end);
+        }
+        let _ = std::fs::remove_file(&w.out);
+    }
+}
+
+/// The app is quitting: a recording in progress is stopped and, like a draft under review, leaves
+/// no file behind.
+pub fn quit(phase: &Mutex<Phase>) {
+    quit_within(phase, STOP_CEILING)
+}
+
+/// `quit` with its own bound.
+pub fn quit_within(phase: &Mutex<Phase>, ceiling: Duration) {
+    // Taken out first: the lock is not held while waiting.
+    let now = std::mem::take(&mut *lock(phase));
+    match now {
+        Phase::Recording(r) => r.abandon_within(ceiling),
+        Phase::Review(d) => d.discard(),
+        Phase::Idle | Phase::Failed(_) => {}
     }
 }
 
