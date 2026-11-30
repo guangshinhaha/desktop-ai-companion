@@ -134,8 +134,13 @@ CI runs every check even when an earlier one fails, so read the whole run.
 
 ## Review rules
 
-- Auth, permissions, personal data, recording/redaction and deploy scripts: a
-  human reviews line by line.
+- Auth, permissions, personal data, recording/redaction and deploy scripts:
+  while the prototype uses only made-up data, a High-risk PR may merge once its
+  checks pass and an independent strong-model review (a fresh Opus or stronger
+  agent that did not see the build) passes at its head. Shin reviews it line by
+  line later; add it to the list in #195. Before any real account or real data,
+  human line-by-line review is required again. This does not change what asks
+  first (deploy, shared writes, credentials).
 - UI: review by screenshot.
 
 ## Knowledge

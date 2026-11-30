@@ -58,7 +58,7 @@ If the key leaks, the cost is spend and access on that account. Use a key made o
 
 ## Consequences
 
-- #168 can build once this is accepted. It is `risk:high`: Shin reviews the key path line by line.
+- #168 can build once this is accepted. It is `risk:high`: Shin reviews the key path line by line before a real key or account is used (CLAUDE.md, Review rules; #195).
 - The model adapter still checks and shapes every call. It no longer holds the route's credential in the prototype. It does in the later service.
 - M4 moves the background process to a hosted service. This record does not cover a key held there. #186 does.
 - Bringing your own key for other users, and signing in with a provider account, stay undecided.
