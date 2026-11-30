@@ -1,10 +1,10 @@
 # Desktop AI Companion (working title)
 
-A thin desktop companion for Singapore public officers, built by GRL (GovTech).
-It does the operating work Desk can't: the officer records a task once, and the
-companion replays it by driving the real app's UI, verifying each step and
-pausing for a named officer's approval before consequential steps. It also
-drafts and summarises, built in as an interim until it consolidates with Desk.
+A thin desktop assistant for Singapore public officers, built by GRL (GovTech).
+It keeps track of the officer's work, reminds them before something slips and
+does the parts it can. Recording a task and replaying it (verified steps, a named
+officer's approval before consequential ones) is one optional way it gets work
+done. Chat and drafting are interim until they build on Desk.
 Spec: `docs/prd.md` (source; regenerate `docs/prd.docx` with
 `python3 scripts/md2docx.py docs/prd.md docs/prd.docx`). Technical
 design: `docs/td.md`.
@@ -72,8 +72,8 @@ Every milestone description has these parts, so `/shinstack:coordinate` can run 
 
 ## Scope (from the PRD)
 
-- GRL builds: recorder, replay executor, task library, approval experience,
-  thin orchestrator. Drafting, audit and the library store are interim builds
+- GRL builds: the item list, reminder rules, recorder, replay executor, task
+  library, approval experience, thin orchestrator. Drafting, audit and the library store are interim builds
   behind adapters, consolidated with Desk, Harness, Muninn and Assistant Desk
   later. Reuse their inner-source code where access is granted; never depend on
   that access until it is.
@@ -82,8 +82,16 @@ Every milestone description has these parts, so `/shinstack:coordinate` can run 
 - Current phase: Phase 0, one task recorded and replayed on a SEED MacBook
   against a stand-in app with synthetic data, captured on video. No model, no
   server. Nothing may depend on COMET access.
-- Until Phase 2 ends, every feature must improve recording, replay or the
-  library. The one exception is drafting and summarising.
+- Until Phase 2 ends, a feature is in scope only if it helps the assistant catch
+  an item, remind the officer about it or get it done. Features that need data
+  the officer product cannot yet reach are built only in the prototype.
+- Prototype: its own build, store and model route, used only by Shin on personal
+  accounts. No government or work data. Nothing from a real mailbox (mail,
+  tokens, fixtures) is ever committed: this repo is public.
+- The recorder is good to have. Keep what is built; safety fixes still apply.
+- Nothing the assistant raises runs by itself (TD Sections 2A and 2I).
+- No assistant issue is filed or `ready` yet (decision 0008, pending the 7 Dec
+  review).
 
 ## Performance rules (laggy managed laptops)
 
