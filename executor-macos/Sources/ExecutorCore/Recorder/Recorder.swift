@@ -38,6 +38,7 @@ public final class Recorder {
     let session: CaptureSession
     private var signalSources: [DispatchSourceSignal] = []
     private var starterSource: DispatchSourceRead?
+    private var starterFD: Int32?
     private var stopped = false
     private(set) var discarded = false
     private var woken: [(AXUIElement, String)] = []
@@ -119,14 +120,33 @@ public final class Recorder {
         }
         s.resume()
         starterSource = s
+        starterFD = fd
+    }
+
+    /// Whether the watched pipe is at end of input now, without blocking. A stop ends the watch above
+    /// before the file is written, and the starter can go in between.
+    private func starterIsGone() -> Bool {
+        guard let fd = starterFD else { return false }
+        var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        var buf = [UInt8](repeating: 0, count: 64)
+        while poll(&p, 1, 0) > 0 {
+            let n = read(fd, &buf, buf.count)
+            if n == 0 { return true }
+            if n < 0 && errno != EINTR { return errno != EAGAIN }
+        }
+        return false
     }
 
     /// Writes what was recorded, unless this run is to keep nothing.
     func finish() throws -> Int {
-        guard !discarded else { throw Failure.starterGone }
+        guard !discarded, !starterIsGone() else { throw Failure.starterGone }
         guard session.builder.stepCount > 0 else { throw Failure.noSteps }
         let data = try session.builder.json()
         try Self.writePrivate(data, to: options.out)
+        if starterIsGone() {   // gone while writing
+            unlink(options.out)
+            throw Failure.starterGone
+        }
         if session.uncapturedSubmitKeys > 0 {
             log("note: Return pressed in a field \(session.uncapturedSubmitKeys) time(s) is not recorded; click the button instead.")
         }

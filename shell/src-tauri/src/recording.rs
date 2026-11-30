@@ -1,11 +1,15 @@
 //! Runs the executor's `record` run (TD 5.1). The executor owns the event tap and the recording
 //! indicator. The shell starts it, waits for it to exit, and puts what it wrote under review.
 //! The officer stops it from the REC menu, so the exit is the one signal that a recording ended.
-//! The file is written by the executor only at stop, descriptors and input names only.
+//! The file is written by the executor only at stop, descriptors and input names only. The shell
+//! reads it once and deletes it, so a draft under review is in memory only.
 //! The recorder's stdin is a pipe the shell holds open and never writes to. When it closes, because
-//! the shell quit or died however it died, the recorder stops and writes nothing.
+//! the shell quit or died however it died, the recorder stops and writes nothing. It has its own
+//! process group, so Ctrl-C or a closed terminal reaches it only that way: a signal to the shell's
+//! group would read as the officer's stop and save a draft.
 
 use crate::review::Draft;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
@@ -130,9 +134,10 @@ pub fn begin(
     let shared = Arc::clone(phase);
     let run = start(bin, app_bundle, dir, move |written| {
         let reviewed = written.and_then(|path| {
-            Draft::from_file(&path).inspect_err(|_| {
-                let _ = std::fs::remove_file(&path); // a refused recording does not linger
-            })
+            let draft = Draft::from_file(&path);
+            // Read or refused, the file goes now: an app killed during review leaves nothing.
+            let _ = std::fs::remove_file(&path);
+            draft
         });
         *lock(&shared) = match reviewed {
             Ok(draft) => Phase::Review(draft),
@@ -173,6 +178,7 @@ pub fn start(
         })
         .map_err(|e| format!("cannot start the recorder: {}", e.kind()))?;
     let mut child = Command::new(bin)
+        .process_group(0)
         .args(["record", "--app", app_bundle, "--out"])
         .arg(&out)
         .stdin(Stdio::piped())
