@@ -1,0 +1,64 @@
+# 0009: The prototype may use your own model key, held on the Mac
+
+Status: proposed, 30 Nov 2026. Accepted only when Shin says so on #167. No code uses a key before that. Refs #167, #168, PRD P-2 and O-6, TD Sections 2H and 3.3, decision 0003.
+
+## Context
+
+0003 says the client never holds model credentials: officers' calls go through a service that holds them. The prototype has no hosted service until M4, and its only user is its author. Chat with a real model in M1 therefore needs a key on the Mac. This is a bend in the rule, limited to the prototype.
+
+## Decision
+
+The key stays in the shell's native code. The background process builds each model request, and the shell sends it. The background process and the chat engine never see the key.
+
+```
+web view ─▶ shell (native) ◀─ stdin/stdout ─▶ background process
+              │ adds the key                    chat engine ─▶ model adapter
+              ▼                                 (builds the request, checks the data's class)
+           provider (HTTPS)
+```
+
+1. **Prototype only.** All key code sits behind a Cargo feature, `own-key`, which is off by default. A test shows the default build has no key prompt, no key read and no key route. Officer data never goes on this route.
+2. **Native entry.** The user types the key into a macOS secure field, never into the web view. No command exposed to the web view returns it. The web view learns only whether a key is set.
+3. **The endpoint is stored with the key.** The same prompt takes the provider and, for an OpenAI-compatible provider, the base URL. Key, provider and URL are all kept in the secret data of one keychain item, never in its attributes (service, account, label, comment). The service name differs from the officer store's. Changing the URL means typing the key again.
+4. **Only the shell reads the key and sends with it.** It builds the address from the stored base URL plus one fixed path per provider, and sets the headers itself. The background process supplies only the request body. HTTPS only. Redirects are not followed. The reply is streamed back to the background process without request headers.
+5. **Who can ask for a call.** Only the background process the shell started, over that process's standard input and output. The web view cannot send a request body to this route. Neither side opens a listening port. #168 replaces today's HTTP service for this route, and a set key turns `COMPANION_SERVICE_URL` off. A test shows the background process holds no listening socket.
+6. **Starting the background process.** Node is run from a fixed absolute path, never found through `PATH`. The environment is cleared and only a short list of variables is passed, so `NODE_OPTIONS` never gets through. A test shows a fake `node` earlier in `PATH` is never run.
+7. **Chat only.** In M1 the route serves chat. A replay recovery request is refused, with a test, because it carries UI content from real apps. Mail extraction in M2 needs the connector record (#172) first.
+8. **What may be sent.** The model adapter accepts `personal` and `synthetic` and nothing else. This is a check against a set. The adapter's current ceiling compares positions on the government ladder, so this is new code. The chat engine gets a function that calls the adapter. Its shell and file tools stay off (TD 2H).
+9. **The key is never in** arguments, environment variables, files, the local store, logs or error messages. Errors carry a kind and a status code, not the provider's response body. A test sets a marker key and searches both processes' output and error streams, the store file, any log files and every reply to the web view.
+10. **Removal.** "Remove key" deletes the keychain item, drops the copy in memory and returns chat to the mock. The app tells the user to revoke the key at the provider too.
+11. **No key, no calls.** The mock answers and says it is a mock.
+12. **Data.** A key does not clear any data. Until the model account is chosen (#179), use made-up text only. The app says so, and cannot check it.
+13. **People type keys.** No agent enters, reads or copies a key. Tests use marker strings and a fake provider.
+
+## This changes the spec
+
+PRD P-2 says a user's own key "is used only by a separate local process". TD 2H and 3.3 say only the background process reads it. Under this record the shell's native process reads and uses it. The app window and web view still never hold it. If this record is accepted, #168 updates P-2, TD 2H, 3.3 and the data table in TD 9.
+
+| Option | Why or why not |
+|---|---|
+| **Shell sends the request (chosen)** | The key never enters the process that runs third-party code. The shell already has keychain code and an HTTPS client that follows no redirects. Cost: a request and reply relay to build, and the spec change |
+| Shell reads the key and passes it to the background process | Keeps "the background process makes the call", but the engine and every package it pulls in share memory with the key |
+| Node runs `/usr/bin/security` | If the user picks "Always Allow", `security` is trusted for the item, and other programs running as the user can then use it to read the key |
+| A native keychain package for Node | New third-party native code, and access would be tied to the `node` binary, which other Node scripts also use |
+| A signed helper | Needs a signing identity, and a helper that returns the key must check who is asking |
+
+Statements here about how macOS keychain access behaves are not tested on this app. #168 tests them on a real Mac and reports what it finds before the key path merges.
+
+## What this does not protect against
+
+- A bad dependency in the background process can still make model calls and spend on the account while it runs, though it cannot read the key.
+- Software running as you with enough access to read the shell's memory, to replace the app or Node itself, or to get you to approve a keychain prompt.
+- A network proxy that inspects HTTPS, as some managed laptops have, sees the key.
+- The app is not signed. Each rebuild changes its identity, so macOS may ask again for keychain access, as it can for the existing store key. Repeated prompts teach the user to click "Allow". The notification spike (#165) looks at signing.
+- A crash report or memory dump that contains the key.
+- The provider. What it keeps and trains on is settled when the account is chosen (#179).
+
+If the key leaks, the cost is spend and access on that account. Use a key made only for this app, with a spending limit if the provider offers one.
+
+## Consequences
+
+- #168 can build once this is accepted. It is `risk:high`: Shin reviews the key path line by line.
+- The model adapter still checks and shapes every call. It no longer holds the route's credential in the prototype. It does in the later service.
+- M4 moves the background process to a hosted service. This record does not cover a key held there. #186 does.
+- Bringing your own key for other users, and signing in with a provider account, stay undecided.
