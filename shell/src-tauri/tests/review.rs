@@ -779,6 +779,24 @@ fn quitting_kills_a_recorder_that_will_not_end_and_removes_what_it_wrote() {
     finished.recv_timeout(BOUND).expect("the recorder that would not end was left running");
 }
 
+/// The recorder has saved and exited, but the shell has not yet put the draft under review.
+#[test]
+fn quitting_just_after_the_recorder_saved_leaves_no_draft() {
+    let dir = tmp("rec-quit-saved");
+    let bin = fake_executor(&dir, &recorded().to_string(), true);
+    let drafts = dir.join("drafts");
+    // `start` leaves the phase to the caller, so it can be held at "recording".
+    let (run, exit) = start(&bin, &drafts);
+    wait_ready(&dir);
+    choose_stop_in_rec_menu(&dir);
+    assert!(exit.recv_timeout(BOUND).unwrap().is_ok());
+    assert_eq!(drafts_in(&drafts), 1);
+
+    recording::quit_within(&Mutex::new(Phase::Recording(run)), BOUND);
+
+    assert_eq!(drafts_in(&drafts), 0);
+}
+
 #[test]
 fn quitting_with_a_draft_under_review_leaves_no_draft() {
     let dir = tmp("rec-quit-review");
