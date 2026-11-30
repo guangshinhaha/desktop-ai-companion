@@ -10,3 +10,5 @@ prisma/schema.prisma
 **/api-keys/**
 lefthook.yml
 .github/workflows/**
+.github/gantry-risky-paths
+scripts/test.sh
