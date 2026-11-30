@@ -4,60 +4,54 @@
 |---|---|
 | Author | Shin, Pilot, Giant Robot Lab (GRL) |
 | Date | 30 November 2026 |
-| Status | Draft v2, for review alongside PRD v3 |
+| Status | Draft v2, revised 30 November, for review alongside PRD v3 |
 | Product requirements | `docs/prd.md`. Requirement IDs (R-2, E-5 and so on) refer to it |
 
-This document says how the companion is built: the item list and reminder rules, connectors, background work, channels, the recorded-task format and replay, where data goes, and what each phase builds. Choices marked **Recommended** still need a decision record in `docs/decisions/` before code depends on them.
+This document says how the companion is built: the item list and reminder rules, connectors, background work, the phone app, the chat engine, the recorded-task format and replay, where data goes, and what each milestone builds. Choices marked **Recommended** still need a decision record in `docs/decisions/` before code depends on them.
 
-PRD v3 makes the product an assistant first. Sections 2A to 2I design the assistant. Sections 3 to 8 keep their numbers, because code and decision records cite them. Record and replay (Sections 4 to 6) is one way the assistant gets work done.
+PRD v3 makes the product an assistant first. Sections 2A to 2I design the assistant. Sections 3 to 8 keep their numbers, because code and decision records cite them. Record and replay (Sections 4 to 6) is good to have. Its code is kept, with safety fixes only. Where Sections 4 to 11 name Phase 0, 1 or 2, they mean the earlier record-and-replay plan.
 
-**Built today:** the shell, executor, local store, record and replay, approval and audit trail, list runs, recovery, task notes and versioning, and chat against a stub route. **Not built:** everything in Sections 2A to 2I, and the companion service as a deployed service.
+**Built today:** the shell, executor, local store, record and replay, approval and audit trail, list runs, recovery, task notes and versioning, and chat against a stub route. **Not built:** everything in Sections 2A to 2I, and the background process they need.
 
 ## 1. Design goals
 
-1. **A reminder is explainable and arrives once.** Phase 1 rules are fixed code with a stated reason, and running them again changes nothing.
+1. **A reminder is explainable and arrives once.** The rules are fixed code with a stated reason, and running them again changes nothing.
 2. **Replay is reliable on slow managed laptops.** Elements are found by what they are (role and label), not where they sit on screen. Every step waits for a verified state.
 3. **Stored recordings hold no personal data.** Typed values become named inputs at capture. The recording keeps the name, never the value.
-4. **The client costs nothing when idle.** No event taps, observers, timers or model calls while the officer is not recording or replaying. Reminders are scheduled with the operating system (Section 2C).
-5. **Every interim component sits behind an adapter.** Model route, chat backend, task store and audit store each change by configuration, so consolidation with Harness, Muninn or Assistant Desk is a swap, not a rewrite.
-6. **One person can build Phase 0 and Phase 1.** Few moving parts. Phase 0 has no server and no model, and Phase 1 reminders need neither.
+4. **The client costs nothing when idle.** No event taps, observers, timers or model calls while idle (no window open and no work the user started). Reminders are scheduled with the operating system (Section 2C).
+5. **Every interim component sits behind an adapter.** Model route, chat engine, task store and audit store each change by configuration, so consolidation with Desk, Harness, Muninn or Assistant Desk is a swap, not a rewrite.
+6. **One person can build it.** Few moving parts. M1 to M3 need no hosted server, and reminders need no model.
 
 ## 2. System overview
 
 ```
-┌──────────────────────── officer's machine ────────────────────────┐
-│                                                                    │
-│  shell app (menu bar, one input, today list, progress, approvals)  │
-│     │  reminder rules ─▶ item list ─▶ OS notifications              │
-│     │  JSON-RPC over stdio                                         │
-│  executor process (native: recorder + replay + resolver)           │
-│     │  accessibility API + input events                            │
-│  target apps (browser, spreadsheet, mail, agency desktop clients)  │
-│                                                                    │
-│  local store (SQLite): items, tasks, run log, audit, chat history  │
-└────────────────────────────┬───────────────────────────────────────┘
-                             │ HTTPS, officer's sign-in (Phase 1)
-┌────────────────────────────┴───────────── GCC ─────────────────────┐
-│  companion service: model adapter, chat backend, audit sync,       │
-│  agent registration; later task and item sync, connectors,         │
-│  background worker, channels                                       │
-│     │                                                              │
-│  cleared model route (Bedrock in GCC, or Harness)                  │
-└────────────────────────────────────────────────────────────────────┘
+┌──────────────────────── user's Mac ───────────────────────────────┐
+│  shell app (menu bar: chat, today, task list, approvals)          │
+│    ├─ reminder rules ─▶ item list ─▶ OS notifications             │
+│    ├─ local store (SQLite, encrypted)                             │
+│    ├─ executor process (record and replay, good to have)          │
+│    └─ local background process (started when needed)              │
+│         chat engine adapter, model adapter, connectors (M2)       │
+└────────────────────────────┬──────────────────────────────────────┘
+                             │ HTTPS
+          model route (the user's own API key) and connected accounts
+
+M4:      the background process also runs on a hosted service ─▶ iOS app
+Officer: the same parts, with the service in GCC and a cleared route
 ```
 
-The client never holds model credentials. All model calls go through the companion service, which holds the route's credentials and enforces the classification ceiling.
+The app window never holds a model credential or a connector token. All model calls go through one model adapter, which enforces the classification ceiling. For officers the adapter runs in the companion service in GCC, which holds the route's credentials. In the prototype it runs in the local background process, with the user's own key (Section 3.3). That bends "the client never holds model credentials", so it needs a decision record before any key is used.
 
-There are two deployments, and they share code but no data:
+There are two versions, and they share code but no data:
 
-| | Officer product | Prototype |
+| | Officer version | Prototype (main build) |
 |---|---|---|
 | Users | Officers | The author only |
-| Data | Government data | The author's personal mail and calendar, and synthetic data. No government data |
+| Data | Government data | Made-up data in M1. Then the author's personal accounts. No government data |
 | Local store | Its own | A separate file and key, chosen by build profile |
-| Service | GCC, once it exists | The author's own Mac, then a small host (PRD Section 13, question 8) |
-| Model route | A cleared route | Its own route and ceiling configuration, never shared with the officer product |
-| Connectors, channels, background work | None before approval | Yes |
+| Service | GCC, once it exists | A local background process through M3. A hosted service from M4 (host not chosen) |
+| Model route | A cleared route | Its own route and ceiling configuration, never shared with the officer version |
+| Connectors, background work, phone app | None before approval | M2 and M4 |
 
 Classification gains a `personal` value for the prototype. It is not a rung on the government ladder: the prototype route accepts `personal` and `synthetic` only, and an officer route refuses `personal`.
 
@@ -72,6 +66,10 @@ item
   title        text, shown in lists and, unless hidden, in notifications
   why          text, one line: "You ran this the last 3 Mondays"
   rule         which rule or connector made it
+  owner        me | assistant
+  work         assistant's tasks only: not_started | working | waiting_approval | ready | failed
+  account      the connection it came from or syncs with, or null
+  external     provider ids and the last synced values, or null
   subject      what it is about: a task id, to-do series id, run id, thread id or feed URL
   dedupe_key   unique, e.g. todo:<id>, unfinished:run_51, check:run_51:8, due:tsk_8f2c:2026-12-07,
                idea:repeat:<title hash>, followup:gmail:<thread>:<message>
@@ -82,7 +80,7 @@ item
   classification   from the source; unknown is treated as above every ceiling
   created_at, updated_at
 
-item_events    item, at, event, via (shell | rule | channel). Append only
+item_events    item, at, event, via (shell | rule | assistant | channel | sync). Append only
 rule_state     rule, subject (task id or to-do series id), schedule, dismiss_streak, muted
 notifications  item, fire_at, state (scheduled | cancelled)
 ```
@@ -104,7 +102,8 @@ The 14 days are starting values. An undo is an event (`undone`) like any other.
 
 Rules the store enforces:
 
-- An item the officer typed starts `open`. So do reminders about work the officer started or scheduled: unfinished, needs-check and due items. A learned schedule, a follow-up, an idea and an update start `proposed`. So does anything made from outside content.
+- An item the user typed, here or in Google Tasks, starts `open`. So do reminders about work the user started or scheduled. A learned schedule, a follow-up, an idea, an update and a task the assistant proposes start `proposed`. So does anything made from outside content.
+- The assistant works on its own task only after the user starts it, with a button. Accepting a proposal does not start it. What it prepares stays in the app. Anything that would send or change something outside the app shows an approval card first.
 - A `proposed` item has no notification.
 - Writing items is an upsert on `dedupe_key`. A rule can run any number of times, or crash halfway and run again, and the list ends up the same. A dismissed key stays dismissed unless the officer undoes it. A typed to-do with the same title as an open one prompts "you already have this" before it is added.
 - An action is a button. No rule, notification, connector or channel runs one. `open_task` leads to the normal replay path, which asks for inputs and approval. `open_list_run` leads to the existing recovery screen (Section 6).
@@ -114,7 +113,7 @@ Items live in the encrypted local store. Done, dismissed and expired items are p
 
 ## 2B. Reminder rules
 
-This is the core of Phase 1. A rule is a pure function from a snapshot of the store and the current time to the items and notifications that should exist. It needs no model, no network and no new permission. Tests drive it with a fake clock.
+A rule is a pure function from a snapshot of the store and the current time to the items and notifications that should exist. It needs no model, no network and no new permission. Tests drive it with a fake clock. M1 builds `typed`, `task_due` for to-do series, delivery and mute. The rules that read runs (`unfinished_list`, `check_row`, `unfinished_run`, `repeat_offer`, `needs_check`) are good to have, with replay.
 
 **When rules run:** at app launch, when a run ends, when a list-run row changes state, when a task is saved or its verification state changes, when an item changes, when the canvas opens and when the Mac wakes. They never run on a repeating timer. Anything due in the future is computed at the time of the event and scheduled (Section 2C).
 
@@ -128,9 +127,9 @@ This is the core of Phase 1. A rule is a pure function from a snapshot of the st
 | `needs_check` | A task is marked `needs_verification` (verification state, already stored) and is due within 3 days | `open`: "<task>'s application changed. Check it before Monday" | A run of a newer or re-verified version finishes |
 | `typed` | The officer adds a to-do | `open`, with the date they confirmed | The officer marks it done |
 
-**One reminder per task.** When several rules apply to one task, the highest shows, in this order: `check_row`, `unfinished_list` or `unfinished_run`, `needs_check`, `task_due`. The lower items stay in the store, hidden and with no notification, and appear when the higher one closes. A hidden item keeps its state. When `needs_check` or an unfinished item hides a due item, it takes the earlier due time.
+**One reminder per task.** When several rules apply to one task, the highest shows, in this order: `check_row`, `unfinished_list` or `unfinished_run`, `needs_check`, `task_due`. The lower items stay in the store, hidden, and appear when the higher one closes. A hidden item keeps its state. The shown item sends the notifications for the task, and takes the earliest due time among them.
 
-**A deliberate stop is quiet.** When the officer stopped a run or rejected an approval, the unfinished item appears in the list and sends no notification. Earlier steps may have acted, so the list still shows it. A divergence, an error or a crash sends one.
+**A deliberate stop is quiet, but a due date is not.** When the user stopped a run or rejected an approval, the unfinished item appears in the list and sends no notification about the stop. Earlier steps may have acted, so the list still shows it. A divergence, an error or a crash sends one. Hiding an item never silences a due time: each new `task_due` period still notifies, through the shown item, even when that item is a quiet one. `check_row` always notifies.
 
 **Schedules.** A schedule belongs to a task or to a to-do series. Setting one on a typed to-do creates the series from it. Each period has its own item, keyed by subject and date.
 
@@ -142,9 +141,9 @@ The patterns, exactly:
 - A finished run that ended up to 2 days before the due date satisfies that period.
 - Public holidays are not handled. The officer can snooze.
 
-These numbers are starting values in one config file. They are guesses to be tuned in the pilot.
+These numbers are starting values in one config file. They are guesses to be tuned in use.
 
-Where the signals come from: `runs`, `run_items`, the verification tables and `tasks`. The tables exist today, but Phase 1 has to add three things:
+Where the signals come from: `runs`, `run_items`, the verification tables and `tasks`. The tables exist today, but the run rules need three additions:
 
 - **`runs.ended_at`.** A run stores only `started_at`, and a resumed list run keeps it. Every "finishes" and "ends later" test above uses `ended_at`, set each time a run stops. Older rows have none, so rules read `started_at` for them. The weekly and monthly patterns use the date a finished run ended.
 - **`runs.end_reason`**: `officer_stop`, `rejected`, `diverged` or `error`. A single run is recorded today as `finished`, `refused` or `stopped`, and a rejected approval, an officer's stop, a divergence and a lost executor are all `stopped`. A `refused` run raises nothing. With no reason, a stopped run is treated as an error.
@@ -152,7 +151,7 @@ Where the signals come from: `runs`, `run_items`, the verification tables and `t
 
 Whether a run is going is read while building the snapshot, not inside a rule. The only way to read the lock is to take it for a moment, so `lease_run` retries briefly before refusing. Otherwise a check could make a resume in another window fail. `runs.inputs_source` can name a file, so no rule copies it into an item. A run that diverged may already have acted, so the wording never says nothing happened (the same rule as `ReplayReport`).
 
-**What Phase 1 cannot see.** These rules know only about typed items and work run through the companion. A task done by hand leaves no signal, so a `task_due` item can be wrong. The officer marks it done, and the item never claims the work was not done. An officer who records nothing gets typed to-dos only. This is the main product risk in Phase 1 (PRD Section 12).
+**What M1 cannot see.** It knows only what the user typed or scheduled. A task done by hand elsewhere leaves no signal, so a `task_due` item can be wrong. The user marks it done, and the item never claims the work was not done. Until M2 connects mail, M1 is close to a to-do app (PRD Section 12).
 
 **Mute.** Two dismissals in a row for the same rule and task (or to-do series) set `muted`, and a line in the list says so with an undo. Doing the item resets the count. Settings lists every muted rule. `check_row` cannot be muted, because the row may already have been submitted.
 
@@ -179,26 +178,26 @@ Limits:
 - Clicking it opens the canvas on that item. A notification has no button that runs anything.
 - Every change recomputes the schedule. The plan is capped per day when it is built, because no code runs when a notification fires.
 
-The usage log gains content-free events: `reminder_delivered`, `item_acted`, `item_snoozed`, `item_dismissed`, `rule_muted`. A reminder counts as delivered when its time passed and it was not cancelled. This overcounts when the system suppressed it, and the pilot report says so.
+The usage log gains content-free events: `reminder_delivered`, `item_acted`, `item_snoozed`, `item_dismissed`, `rule_muted`. A reminder counts as delivered when its time passed and it was not cancelled. This overcounts when the system suppressed it, and any report of the figures says so.
 
 ## 2D. Today, feed, ideas and dashboards
 
-**Today** (Phase 1) is a fixed ordering of items: unknown outcomes, overdue, due today, proposals. No model ranks it.
+**Today** (M1) is a fixed ordering of items: unknown outcomes, overdue, due today, proposals. No model ranks it. The task list view shows the user's tasks and the assistant's, with the work status of each.
 
-**Feed** (prototype) is the same list plus `update` and `idea` items. Each card has act, snooze, dismiss and discuss. Discuss opens chat with the card's text, which sends that text to the model under the card's classification. For updates, the user picks public RSS or Atom sources and topics. The service fetches them, removes repeats by URL, summarises with the model and adds a limited number a day. Updates never raise a notification.
+**Feed** (M3) is the same list plus `update` and `idea` items. Each card has act, snooze, dismiss and discuss. Discuss opens chat with the card's text, which sends that text to the model under the card's classification. For updates, the user picks public RSS or Atom sources and topics. The background process fetches them, removes repeats by URL, summarises with the model and adds a limited number a day. Updates never raise a notification.
 
 **Ideas.** Each idea offers one action from the closed set in Section 2A, so the assistant cannot offer what it cannot do. At most three are open.
 
-| Idea (Phase 1, rules) | Fires when | Action |
+| Idea (M3, rules) | Fires when | Action |
 |---|---|---|
-| Make it repeat | The officer typed the same to-do title three times | `set_schedule` |
-| Record it | The officer has marked a repeating to-do done three times, and no recorded task is linked to it | `record_task` |
+| Make it repeat | The user typed the same to-do title three times | `set_schedule` |
+| Record it (with replay) | The user has marked a repeating to-do done three times, and no recorded task is linked to it | `record_task` |
 
-"The same title" means equal after lowercasing and collapsing spaces. Noticing that a free-text request describes a task worth recording (O-3) needs a model, so it is not a Phase 1 rule.
+"The same title" means equal after lowercasing and collapsing spaces. Noticing that a free-text request describes a task worth recording (O-3) needs a model, so it is not one of these rules.
 
-In the prototype the model may also propose ideas from connected items. Code checks the action type and its reference, and drops anything else.
+In M3 the model may also propose ideas from connected items. Code checks the action type and its reference, and drops anything else.
 
-**Dashboards** (prototype). The user asks in plain words. The model returns a view description, never HTML or code:
+**Dashboards** (M3). The user asks in plain words. The model returns a view description, never HTML or code:
 
 ```json
 { "title": "Overdue by source",
@@ -215,62 +214,90 @@ In the prototype the model may also propose ideas from connected items. Code che
 
 ## 2E. Connectors
 
-Connectors exist only in the prototype until PRD Section 13 question 11 is answered.
+Connectors exist only in the prototype until PRD Section 13 question 11 is answered. M2 builds Gmail first, then Google Calendar and Google Tasks.
 
 ```
+connection     id, provider, type, address, label (personal | work), enabled
 connector
-  describe()    id, access requested (read only), classification of what it returns
+  describe()    id, access requested, classification of what it returns
   sync(cursor)  candidates, new cursor
+  push(change)  Google Tasks only
   disconnect()  revoke and delete the token, delete derived items
 ```
 
 A connector returns candidate items. It writes through the same upsert as the rules.
 
-**Where they run.** In the companion service, so they keep working with the laptop closed and so the client process never holds a token or a model key. In prototype steps P1 and P2 the service runs on the author's own Mac. Credentials then sit on the same machine as the client, in a different process. That bends the intent of "the client never holds model credentials", so it needs a decision record before P1.
+**Several accounts.** One connector type holds any number of connections, each with its own token, cursor and label. A connection labelled `work` stays disabled until work access is approved. An account whose address the work-mail filter would block is refused whatever its label. An item records its account and never moves to another unless the user chooses it.
 
-**Sign-in.** The user signs in at the provider in the system browser (OAuth with PKCE). The companion never sees a password. The prototype asks for Gmail and Google Calendar read-only access. Google treats Gmail read access as a restricted scope. As the author understands it, an app left in testing mode can be used by listed test users without verification, and its refresh tokens expire after about 7 days. Check this when building P1.
+**Where they run.** In the background process, so the app window never holds a token. Through M3 it runs on the Mac. The performance rules forbid polling on the device, so M2 syncs on events: app launch, canvas open, wake and a manual refresh. Mail that arrives between those waits, so a morning summary can miss it. A scheduled sync of any kind needs a written performance exception. M4 moves sync to the hosted service.
+
+**Sign-in.** The user signs in at the provider in the system browser (OAuth with PKCE). The companion never sees a password. Gmail and Calendar are requested read-only. Google Tasks needs the `tasks` scope, which can create, edit and delete. Google treats Gmail read access as a restricted scope. As the author understands it, an app left in testing mode can be used by listed test users without verification, and its refresh tokens expire after about 7 days. Check this at the start of M2.
 
 **Mail to follow-up:**
 
-1. Fetch messages since the cursor. Attachments are never fetched.
-2. Fixed filters, before any model call:
-   - Drop the whole thread if any sender or recipient, or any address in any message body, is under `gov.sg`.
-   - Drop bulk mail, identified by list headers and the provider's categories.
-3. Send the remaining message text to the model adapter with the `personal` classification. The call has no tools.
-4. The model must answer in a fixed shape: `owed_by` (`me`, `them` or `none`), `what` (up to 120 characters), `due` (a date or null) and `quote` (up to 200 characters).
-5. Code validates the shape and requires the quote to appear in the message. A failure creates nothing.
-6. Upsert a `proposed` follow-up item. Store the thread and message ids, the sender's display name, `what` and `quote`, encrypted. Discard the body.
-7. A later reply in the same thread does not close the item. It adds "you replied, done?" or "they replied".
+1. Fetch messages since the cursor. The cursor starts at the day of connection, so no history is read. Attachments are never fetched.
+2. Fixed filters, before any model call. Drop the whole thread if:
+   - any sender or recipient, or any address in any message body, is under `gov.sg` or `edu.sg`, or on a domain list the user can edit (for example public healthcare clusters and other public bodies);
+   - the subject or body carries a classification marking: Restricted, Official (Closed) or Sensitive. This also drops harmless mail that uses those words, which is the safe error.
+   - Drop bulk mail too, identified by list headers and the provider's categories.
+3. Before the first model call for a connection, show a preview of what would be sent. Nothing is sent until the user confirms it.
+4. Send the remaining message text to the model adapter with the `personal` classification. The call has no tools.
+5. The model must answer in a fixed shape: `owed_by` (`me`, `them` or `none`), `what` (up to 120 characters), `due` (a date or null) and `quote` (up to 200 characters).
+6. Code validates the shape and requires the quote to appear in the message. A failure creates nothing.
+7. Upsert a `proposed` follow-up item. Store the thread and message ids, the sender's display name, `what` and `quote`, encrypted. Discard the body.
+8. A later reply in the same thread does not close the item. It adds "you replied, done?" or "they replied".
 
-The `gov.sg` filter is a guard, not a guarantee. Forwarded or pasted work text with no government address gets through. The author checks the mailbox before connecting it.
+The filter is a guard, not a guarantee. Forwarded or pasted work text with no address or marking gets through. The author checks each mailbox before connecting it.
 
 **Calendar.** Read events for the next two days. Where an open item involves the same people, show it with the meeting. No model is needed.
 
-**Later.** Corporate mail and calendar use the same interface with their own route and clearance. Agency systems with APIs come through the MCP gateway in Phase 3. A wallet or payment connector is out of scope.
+**Google Tasks, two-way from the start.** The companion's list is its own. Google Tasks syncs with it, so the list can later stand alone.
 
-**Settings** lists every connection, the access granted and the last sync, with "pause all" and "disconnect and delete". Connecting and disconnecting are audit events (`connector_connected`, `connector_removed`), which the store's event list must be extended to allow.
+| Change | What happens |
+|---|---|
+| The user adds, edits or completes a task here or in Google Tasks | Syncs both ways, no question asked |
+| The assistant or a rule creates or changes a synced task | Held here as a pending change. It reaches Google only after the user approves it |
+| A delete that would reach Google, whoever started it | Asks first, every time |
+| The user deletes a task in Google Tasks | The item here is dismissed, with undo |
+| Both sides changed the same field since the last sync | The user picks one. Neither is overwritten silently |
 
-## 2F. Work with the laptop closed
+- Synced fields are title, notes, due date and completion. The API stores only a date for `due`, so reminder times stay in the companion and a date change in Google keeps the local time.
+- A task made here reaches Google only when the user picks an account and list for it. It keeps its `dedupe_key` when linked. A task pulled from Google uses `gtask:<account>:<list>:<id>`.
+- A crash between creating a task in Google and saving its id must not make a second copy. The push is written down before it is sent, and the next sync matches an unlinked task against it. Test this on made-up lists before any real one.
+- Task text goes to a model only through the same address and marking filter as mail.
 
-"Laptop closed" means the companion service does the work. Nothing on the device runs.
+**Later.** Corporate mail and calendar use the same interface with their own route and clearance. Agency systems with APIs come through the MCP gateway. A wallet or payment connector is out of scope.
+
+**Limits.** From M2, model calls made during sync have a daily cap, and one switch stops all background work. Extraction over the cap waits, and settings says so.
+
+**Settings** lists every connection, its label, the access granted and the last sync, with "pause all" and "disconnect and delete". Disconnecting deletes the derived items here and changes nothing in the provider. Connecting, disconnecting and each approved or confirmed change to a connected system are audit events (`connector_connected`, `connector_removed`, `external_change_approved`). The store's event list must be extended to allow them.
+
+## 2F. Work with the laptop closed (M4)
+
+"Laptop closed" means the hosted service does the work. Nothing on the device runs.
 
 | The service may | The service may not |
 |---|---|
-| Sync connectors on a schedule | Replay a task. Replay needs the officer's device |
-| Extract follow-ups | Write to a connected system, or send mail |
-| Send due reminders to a channel | Approve anything |
-| Fetch public updates | Sign in anywhere with the user's password |
-| Prepare a draft and store it | Send the draft |
+| Sync connectors on a schedule | Replay a task. Replay needs the user's device |
+| Sync the user's own task edits to Google Tasks, and changes the user already approved | Make any other change in a connected system, or send mail |
+| Extract follow-ups | Approve anything |
+| Send due reminders to the phone | Sign in anywhere with the user's password |
+| Fetch public updates | Start an assistant task |
+| Prepare a draft for a task the user started, and store it | Send the draft |
 
 An item that needs the laptop shows "ready when you open".
 
-**Sync.** The device and the service each add to `item_events`. An item's state is the result of applying its events in time order through the state machine, skipping any that are not valid from the current state. Both sides reach the same state however late an event arrives. Event ids make a repeated delivery harmless. `done` and `dismissed` are final unless the officer undoes them. Time order relies on the two clocks, which is acceptable for one user's list.
+**Sync.** The device and the service each add to `item_events`. An item's state is the result of applying its events in time order through the state machine, skipping any that are not valid from the current state. Both sides reach the same state however late an event arrives. Event ids make a repeated delivery harmless. `done` and `dismissed` are final unless the user undoes them. Time order relies on the two clocks, which is acceptable for one user's list. This covers item state only. Field conflicts with Google Tasks follow Section 2E.
 
 **Limits.** A daily cap on model calls, after which extraction waits for the next day and the settings screen says so. One switch stops all background work.
 
-**Officer data.** Nothing in this section applies to the officer product until the service runs in GCC with a cleared route. Until then, Phase 1 items never leave the device. The one exception to "never leave" is text the officer chooses to send to chat.
+**Before it is built.** Choosing the host is a new decision: it will hold connector tokens, the model key and personal data. It needs its own decision record.
 
-## 2G. Messaging channels
+**Officer data.** Nothing in this section applies to the officer version until the service runs in GCC with a cleared route.
+
+## 2G. Phone app and channels (M4)
+
+The phone channel is the prototype's own iOS app. There is no messaging bot. A web app (PWA) may follow for people who cannot install the Mac app. It needs hosted data, so government use needs approval, and it cannot record or replay.
 
 ```
 channel
@@ -279,59 +306,74 @@ channel
   on_reply       done | snooze (preset lengths) | dismiss
 ```
 
-- A channel cannot approve, start a replay, send mail or take free-text commands. Any other reply is answered with the list of three.
-- Pairing uses a one-time code shown in the companion. Messages from any other account are ignored.
+- The app cannot approve, start a replay, send mail or take free-text commands.
+- Pairing uses a one-time code shown in the companion.
 - A delivery is keyed by item, due time and channel, so a retry does not send twice.
-- A message carries the title and due time only. It carries no quote, body or input value.
-- The service checks the item's classification against the channel's list before sending.
+- A push notification passes through Apple's service. By default it says only that something is due. Item names show on the phone only if the user turns them on. It never carries a quote, body or input value.
+- The service checks the item's classification against the channel's list before sending. The list for the iOS app is `personal` and `synthetic`.
+- Marking a synced task done on the phone is the user's own change, so it syncs.
 
-For the prototype, a Telegram bot is the easy candidate. Bot chats are not end-to-end encrypted and the content reaches a third party, so it may carry `personal` and `synthetic` items only. Email to the user's own address is the alternative. The choice is PRD Section 13 question 9. No channel carries government data until one is approved by name.
+Building it needs an Apple developer account, which is paid as far as the author knows. No channel carries government data until one is approved by name.
 
-## 2H. Building on Desk
+## 2H. Chat engine, and building toward Desk
 
-The assistant owns items, reminders, connectors and actions. Desk, in the end, owns chat and drafting.
+The assistant owns items, reminders, connectors and actions. Desk, in the end, owns chat and drafting. Until then an open-source agent engine does that work behind one adapter, so Desk can replace it.
 
 ```
-shell ─▶ companion service ─▶ assistant backend adapter ─┬─ mock Desk (synthetic replies)
-                                                         ├─ model adapter ─▶ stub route today, a cleared route later
-                                                         └─ Desk (only if access is confirmed)
+shell ─▶ background process ─▶ chat adapter ─┬─ mock (no API key; says it is a mock)
+                                             ├─ open-source engine ─▶ model adapter ─▶ the user's route
+                                             └─ Desk (only if access is confirmed)
 ```
 
-Phase 1 needs one method, `chat(messages, classification) -> stream`, which `POST /chat` already shapes. The mock may also offer `open_asks()`, returning synthetic unfinished requests, to show how Desk work could become items.
+The adapter's first method is `chat(messages, classification) -> stream`, which `POST /chat` already shapes.
 
-Nothing is known yet about what Desk lets another application do (PRD Section 13, question 3). No design here depends on it. The companion does not scrape Desk's web pages or reuse the officer's browser session. If Desk offers nothing, chat stays on the interim route and the assistant still works.
+**Choosing the engine.** M1 starts with a trial. Pi is tried first and is untested here. opencode (MIT), Pi (MIT), Goose (Apache-2.0) and Codex (Apache-2.0) have suitable licences. An engine passes only if:
+
+- its shell and file tools can be turned off, and a test proves a prompt cannot reach them;
+- every model call it makes goes through the model adapter, with no call of its own;
+- it streams replies, and costs nothing when idle;
+- it can be swapped without changing the shell.
+
+If none passes, M1 calls the model adapter directly.
+
+**The user's own key.** The user can add an API key for an OpenAI-compatible endpoint, or an Anthropic API key. The GovTech AI platform says it offers OpenAI-compatible interfaces. Whether its keys may be used this way is not checked. The key is typed into a native prompt, not the web view, kept in the macOS keychain, read only by the background process and never logged. Without a key, chat answers with the mock. Signing in with a Claude.ai account is not planned, because Anthropic requires its prior approval for third-party products. A user's key does not clear work data: the route's classification ceiling still applies.
+
+**Desk.** Nothing is known yet about what Desk lets another application do (PRD Section 13, questions 3 and 5). Ask the Desk team whether they plan proactive tracking and reminders (if they do, this product's case changes), whether another app can open Desk with a prefilled prompt, which model route and clearance they use and whether it can be shared, what mail and calendar connectors they plan, and who owns the conversation. No design here depends on the answers. The companion does not scrape Desk's web pages or reuse the user's browser session.
 
 ## 2I. Content the assistant did not write
 
-Mail, calendar invites, feed articles and Desk text can all contain instructions aimed at the assistant.
+Mail, calendar invites, task text from other people, feed articles and Desk text can all contain instructions aimed at the assistant.
 
-- Model calls that read such content have no tools and return a fixed shape that code validates.
+- Model calls that process mail and other connected or fetched content have no tools and return a fixed shape that code validates. They do not go through the chat engine.
+- The chat engine runs with shell and file tools off. When the user discusses a card in chat, that content gets no tools either.
 - The content can only create `proposed` items.
 - Code chooses the action type. Content cannot name a task to run, an address to send to or a link to open by itself.
 - Everything is drawn as text. Links are shown in full and open only on a click.
-- An input that came from outside content is shown to the officer before a replay uses it, and the approval card still applies.
+- An input that came from outside content is shown to the user before a replay uses it, and the approval card still applies.
 - A test set of synthetic injection messages checks that none of them produces anything but a proposal.
 
-These rules limit what bad content can do. They do not stop a model from writing a misleading title or quote. The officer reads the source before relying on it.
+These rules limit what bad content can do. They do not stop a model from writing a misleading title or quote. The user reads the source before relying on it.
 
 ## 3. Components
 
 ### 3.1 Shell app
 
-The shell is what the officer sees: the menu-bar icon, the one-input canvas with today's list, the replay progress view, the approval card and the review screen. It also runs the reminder rules (Section 2B) and schedules notifications. The rules are a Rust module over the local store, with no UI code in it.
+The shell is what the user sees: the menu-bar icon, chat, today's list, the task list, notifications settings, and for replay the progress view, approval card and review screen. It also runs the reminder rules (Section 2B) and schedules notifications. The rules are a Rust module over the local store, with no UI code in it.
+
+**UI design (plan, not yet installed).** The UI uses the design, animation and library-choice skills from `emilkowalski/skills` (MIT). Each is read before it is added to this repo. The Swift and mobile ones are added when the iOS app starts. Where one overlaps a shinstack design skill, Emil's comes first for this app.
 
 **Recommended: Tauri v2** (Rust core, web UI). One UI codebase for macOS and Windows. Its idle memory is a fraction of Electron's, which matters on slow laptops. It runs the executor as a sidecar process. Alternatives considered:
 
 - Electron: same cross-platform benefit, but it ships a full Chromium per app. It is too heavy for the target laptop.
 - Native SwiftUI, then WinUI later: the best macOS fit, but two UIs to build and maintain for one person.
 
-Phase 0 needs only the recording indicator (R-1) and a terminal approval prompt. The executor draws the indicator itself, so the shell starts in Phase 1.
+The recording indicator (R-1) is drawn by the executor.
 
 ### 3.2 Executor process
 
 The executor is one native process for each operating system. It contains the recorder, the replay engine and the element resolver, and talks to the shell over JSON-RPC on stdio. The task format and the RPC protocol are the same on both operating systems.
 
-| | macOS (Phase 0) | Windows (after Phase 1) |
+| | macOS (built) | Windows (later, with replay) |
 |---|---|---|
 | Language | Swift | C# (.NET) |
 | Read the UI | Accessibility API (`AXUIElement`, `AXObserver`) | UI Automation |
@@ -345,15 +387,19 @@ The executor is one native process for each operating system. It contains the re
 
 ### 3.3 Companion service
 
-A thin service in GCC. **Recommended:** TypeScript on Node, to match the repo's gantry hooks, deployed as a small container or function.
+**Recommended:** TypeScript on Node, to match the repo's gantry hooks. It runs in three places over time:
 
-Phase 1 reminders do not use it. It has three jobs for the officer product's first pilot:
+| Stage | Where | Does |
+|---|---|---|
+| M1 to M3 | A local background process on the Mac, started when needed and stopped when idle | Chat adapter, model adapter, then connectors (2E) and public updates |
+| M4 | A hosted service | The same, plus the background worker (2F) and the phone channel (2G) |
+| Officer rollout | A thin service in GCC | Model adapter, audit sync, agent registration, and what officers are approved to use |
 
-1. **Model adapter**: `POST /chat` (streamed) and `POST /recover`. It holds route credentials, enforces the classification ceiling, and logs each call's metadata, never its content.
-2. **Audit sync**: receives the client's audit records and stores them where the owning team and auditors can read them (A-4).
-3. **Agent registration**: one record describing the companion, its owner and its tools, shaped to move to the Assistant Desk registry.
+Reminders do not use it.
 
-Phase 1 adds the assistant backend adapter with its mock (2H). Reminders do not wait for it. The prototype adds the connectors (2E), the background worker (2F) and channels (2G). Phase 2 adds task and item sync. Sign-in uses the officer's existing government identity. Which provider is an open question (Section 15).
+**The user's key (prototype).** The app window and web view never hold it. It is typed into a native prompt, kept in the macOS keychain and read only by the local background process (Section 2H). A decision record comes before any code that uses it.
+
+The model adapter serves `POST /chat` (streamed) and `POST /recover`, enforces the classification ceiling, and logs each call's metadata, never its content. In GCC it holds the route credentials. Audit sync stores the client's audit records where the owning team and auditors can read them (A-4). Agent registration is one record describing the companion, its owner and its tools, shaped to move to the Assistant Desk registry. Officer sign-in uses the officer's existing government identity. Which provider is an open question (Section 15).
 
 ### 3.4 Local store
 
@@ -366,14 +412,15 @@ SQLite on the device, in the user's application-support folder, encrypted at res
 | `run_items` | One row per list item: state (Section 6), last step reached |
 | `audit` | Append-only, hash-chained records (Section 7) |
 | `chat` | Chat history, kept on the device only |
-| `items`, `item_events`, `rule_state`, `notifications` | The one list and its rules (Section 2A). To be added. `runs` also gains `ended_at` and `end_reason` |
-| `dashboards` | Saved view descriptions, prototype only. To be added |
+| `items`, `item_events`, `rule_state`, `notifications` | The one list and its rules (Section 2A). To be added. For the run rules, `runs` also gains `ended_at` and `end_reason` |
+| `connections`, `sync_state`, `pending_changes` | Connected accounts, cursors, and Google Tasks changes waiting to be sent or approved. Tokens are not in these tables. M2, to be added |
+| `dashboards` | Saved view descriptions, prototype only. M3, to be added |
 
 The store also holds task notes and verification state, which already exist.
 
 ## 4. The recorded-task format
 
-The task format is the product's core asset. Version 1 covers everything up to Phase 2 so later phases add fields without breaking tasks already recorded. It is defined as a JSON Schema in `schema/task.v1.json` (written in Phase 0).
+The task format is the product's core asset. Version 1 is meant to let later work add fields without breaking tasks already recorded. It is defined as a JSON Schema in `schema/task.v1.json`.
 
 ```json
 {
@@ -556,34 +603,35 @@ Progress and stop (#28). The executor sends `run.progress` notifications (`start
 
 Limits. The hashes use no secret. Anyone holding a plain-text export can edit it or cut its tail, recompute the hashes and rewrite the control line, with no key, so `verify-audit` shows only that an export is consistent with itself, not that it matches what was written. On the device (decision 0007), whoever holds the store key can rewrite the live trail, and someone with access to the files, even without the key, can restore an older copy of the store or delete it, and the check still passes. The off-device anchor is audit sync to the service (#29), a copy the device's key holder cannot rewrite. It is not built, and even then records changed before their first sync are outside what it can show.
 
-## 8. Chat (Phase 1)
+## 8. Chat
 
-Chat is deliberately thin: one conversation view, drafting and summarising, and documents dropped in from the officer's machine. The shell sends the conversation to `POST /chat`, and the service streams the reply back through the assistant backend adapter (Section 2H), so Desk can replace the interim route. History stays on the device. Chat adds no tools, retrieval or memory in Phase 1.
+Chat is deliberately thin: one conversation view, drafting and summarising, and documents dropped in from the user's machine. The shell sends the conversation to `POST /chat`, and the reply streams back through the chat adapter (Section 2H), so Desk can replace the interim engine. History stays on the device. Chat adds no shell or file tools, retrieval or memory. It can add a task or propose one through the same upsert as the rules.
 
 ## 9. Data handling
 
 | Data | Where it lives | Leaves the device? |
 |---|---|---|
-| Recorded task (steps, descriptors, input names) | Local store; shared store in Phase 2 | Yes, to the library store. Holds no values |
+| Recorded task (steps, descriptors, input names) | Local store; shared store at officer rollout | Yes, to the library store. Holds no values |
 | Input values (typed at run time, list rows, `read` values) | Memory during a run | Only to the cleared model route during recovery, and masked unless the route is cleared for them |
 | Values the officer approved | Encrypted local audit store (decision 0005), 7 years by default | Central copy later, via #29 |
 | Screenshots | Memory only, vision fallback only | Only to the cleared route. Never stored |
-| Chat content and dropped documents | Local chat history | To the cleared model route |
-| Items typed or made by Phase 1 rules | Encrypted local store | No. Titles can name a task or hold what the officer typed |
+| Chat content and dropped documents | Local chat history | To the model route. With no key, nowhere |
+| The user's model API key | macOS keychain | Only to the provider, as its credential |
+| Items typed or made by rules | Encrypted local store | To Google Tasks only for a linked task, under the rules in 2E. To the model only if the user discusses one in chat. In M4, to the hosted service |
 | Notification text | The operating system's notification store | No. Titles only, or no names with "hide names" |
-| Mail bodies (prototype) | Memory during extraction | To the prototype route, after the filters in 2E. Never stored |
-| Follow-up summary and quote (prototype) | Prototype store and service, encrypted | Item titles and due times to an allowed channel. Quotes do not go |
-| Connector tokens (prototype) | The service's secret store | Only to the provider |
-| Public feed articles (prototype) | Service cache | To the prototype route |
+| Mail bodies (prototype) | Memory during extraction. The M4 service does the same | To the prototype route, after the filters in 2E. Never stored |
+| Follow-up summary and quote (prototype) | Prototype store, encrypted. From M4 also the hosted service | The title and due time to the phone app. Quotes do not go. A title reaches Google Tasks only if the user approves |
+| Connector tokens (prototype) | macOS keychain through M3, then the service's secret store | Only to the provider |
+| Public feed articles (prototype) | Background process cache | To the prototype route |
 | Password fields | Never read | No |
 
-The companion service checks each request against the route's classification ceiling. Each request carries a classification set by the task, or by the officer for chat. A request above the ceiling is refused, never downgraded. Phase 0 uses synthetic data only. The repository is public: no mail content, token or fixture taken from real data is ever committed.
+The companion service checks each request against the route's classification ceiling. Each request carries a classification set by the task, or by the officer for chat. A request above the ceiling is refused, never downgraded. M1 is built and tested on made-up data. Before the author's own key is used on real information, he chooses the model account and checks its data terms. Real mail and Google Tasks also need the Mac chosen, GovTech device policy checked and GRL's data governance view on other people's mail. The repository is public. The prototype's code lives in it, but no mail content, token, key, screenshot of personal data or fixture taken from real data is ever committed.
 
 ## 10. Performance budget
 
 | State | Allowed | Target |
 |---|---|---|
-| Idle | Shell process asleep; executor process not running. Pending reminders are held by the operating system (2C) | 0.0% CPU on average over 60 s. Shell memory held at or under 20 MB physical footprint (`footprint <pid>`, canvas closed, no web view process). Set from #24: first Tauri build measured 11 MB on a dev Mac (RSS 61 MB, which counts shared system libraries). Canvas open adds a web content process of about 30 MB RSS and takes the shell to 17 MB footprint. #25 re-measures on a SEED Mac |
+| Idle | Shell process asleep; executor and background processes not running. Pending reminders are held by the operating system (2C) | 0.0% CPU on average over 60 s. Shell memory held at or under 20 MB physical footprint (`footprint <pid>`, canvas closed, no web view process). Set from #24: first Tauri build measured 11 MB on a dev Mac (RSS 61 MB, which counts shared system libraries). Canvas open adds a web content process of about 30 MB RSS and takes the shell to 17 MB footprint. #25 re-measures on a SEED Mac |
 | Recording | One listen-only event tap; accessibility queries on each event | No input lag the officer can notice on the target laptop |
 | Replay | Accessibility observers on the target app only | Step overhead (resolve plus check, excluding the app's own response time) under 300 ms on SEED. Measured on a slower machine before the pilot |
 
@@ -596,41 +644,34 @@ A known risk: when an assistive technology is active, Chrome and Edge build the 
 - **Stand-in apps** (`stand-in/`): small local web apps rebuilt from DXD workflow shapes, with synthetic data. Phase 0 starts with an account-provisioning form fed from a spreadsheet. Each app has perturbation switches: added latency, reordered lists, an extra confirmation dialog, a renamed button.
 - **Reliability harness**: replays a task N times for each perturbation and reports the success rate, failed runs included. The Phase 0 replay bar comes from this report.
 - **Unit tests**: schema validation, resolver ranking, list-run state transitions (including a crash during `committing`), the audit hash chain, and the classification ceiling.
-- **Reminder rules**: table tests with a fake clock for each rule, the weekly and monthly edges, upsert after a crash, mute and undo, the daily cap, and that a closed item's notification is cancelled.
+- **Reminder rules**: table tests with a fake clock for each rule, the weekly and monthly edges, upsert after a crash, mute and undo, the daily cap, that a closed item's notification is cancelled, and that a quiet stopped item does not silence the next due date.
 - **Items**: the state machine, sync events arriving late and twice.
-- **Prototype guards**: the `gov.sg` filter runs before any model call, the injection set only creates proposals, the dashboard validator rejects unknown parts, a channel rejects approve and run, and the officer route refuses `personal`. All fixtures are synthetic.
-- **Tape**: the Phase 0 artefact, a screen recording of a verified replay on SEED made with the operating system's own recorder. It is not a feature of the companion.
+- **Prototype guards**: the work-mail filter runs before any model call, nothing is sent before the preview is confirmed, a work account stays off, the injection set only creates proposals, the chat engine cannot reach a shell or file, no model call bypasses the adapter, the key never reaches the web view or a log, the dashboard validator rejects unknown parts, the phone channel rejects approve and run, and the officer route refuses `personal`, the spending cap holds and the stop switch stops background work. All fixtures are synthetic.
+- **Google Tasks sync**: an assistant change waits for approval, a delete asks first, a conflict asks, and a crash during a push leaves one copy.
+- **Tape** (good to have, no longer a gate): a screen recording of a verified replay on SEED made with the operating system's own recorder. It is not a feature of the companion.
 
-## 12. What each phase builds
+## 12. What each milestone builds
 
-**Phase 0 (no server, no model, no shell):**
+Milestones run in order. PRD Section 11 has the exit checks. The section keeps its number.
 
-1. A stand-in account-provisioning web app and a spreadsheet of 5 synthetic rows.
-2. `schema/task.v1.json`, the format in Section 4.
-3. A Swift executor command line with `record` and `replay`, the recording indicator, the resolver locators 1 to 4, event-based waits and checks.
-4. A minimal approval stop: the executor pauses before a consequential step and asks for `y` or `n` in the terminal.
-5. The reliability harness and its first report.
-6. The tape.
+**M1: Core.** Made-up data only until the model account is chosen.
 
-**Phase 1 (officer product, on the device), in build order:**
-
-1. Items, item events, typed to-dos and the today list (2A, 2B).
-2. Run end time, end reason and the single-run lock. Then reminder rules in this order: `check_row`, `unfinished_list` and `unfinished_run`, then `repeat_offer` and `task_due`, then `needs_check`. Mute.
+1. Items with owner and work status, typed to-dos, the task list and the today view (2A, 2B).
+2. To-do series, `task_due` and mute.
 3. The notification spike and its decision record, then notifications, limits and usage events (2C).
-4. Rule-based ideas (2D).
-5. The assistant backend adapter with the Desk mock (2H). It needs the companion service only as far as chat does.
-6. Install on the pilot officer's device, then the pilot window.
+4. The decision record for a local process holding the user's key. Then the background process, the model adapter route for that key, and the mock (2H, 3.3).
+5. The chat engine trial and its decision record, then chat and drafting. Assistant tasks that start only on request.
+6. The design skills, added before the first new UI work (3.1).
 
-Steps 1 to 3 need no model, server or accessibility permission. The record and replay work from the earlier Phase 1 is built. If the pilot officer will use replay, finish its live checks, the accessibility approval and the measurement on their real application. A real cleared route, GCC sign-in and audit sync (#19, #20, #29) are needed before the officer product sends real data anywhere.
+**M2: Connectors.** First the decision record on connector data. Connections and several accounts, then Gmail with the filters, preview and injection tests, settings with disconnect and delete, the spending cap and the stop switch, then Calendar, then Google Tasks two-way. Before any real account: the checks in Section 9. The build ends with its UAT. The four-week window (PRD Section 10) then runs alongside M3 as a separate check.
 
-**Prototype (alongside, author only), after Phase 1 steps 1 to 3:**
+**M3: Extras.** Public updates and the feed, rule-based and model-written ideas, dashboards.
 
-- **P1:** decision record for the local service; mail connector; follow-up extraction; the filters and injection tests; settings with disconnect and delete.
-- **P2:** calendar connector.
-- **P3:** hosted service, worker, item sync, one channel.
-- **P4:** public updates and the feed, model-written ideas, dashboards.
+**M4: Always on.** The host decision record, the hosted service and worker, item sync, then the iOS app and push.
 
-**Phase 2:** corporate connectors (only after approval), Desk if available, the service in GCC with background work and approved channels, the feed, model-written ideas and dashboards for officers, task sync and the shared library, handover, mobile view and approvals, Windows executor.
+**Good to have, built:** record, review and replay, approval and audit trail, list runs, recovery, task notes and versioning, chat against a stub route. This code gets safety fixes only. The run-based reminder rules, replay from a reminder, the Windows executor and a shared task library come after M4, if at all.
+
+**Officer rollout, after the prototype and only with approval:** corporate connectors, Desk if available, the service in GCC with a cleared route, GCC sign-in and audit sync (#19, #20, #29), approved channels, task sync and handover.
 
 ## 13. Repository layout
 
@@ -638,7 +679,8 @@ Steps 1 to 3 need no model, server or accessibility permission. The record and r
 executor-macos/     Swift package: recorder, replay, resolver, RPC
 shell/              Tauri app; reminder rules in src-tauri/src/assistant/ (not yet created)
 model-adapter/      Model adapter and classification ceiling, TypeScript
-service/            Companion service, connectors, worker, channels, TypeScript (not yet created)
+service/            Background process, later the hosted service: chat adapter, connectors, worker, TypeScript (not yet created)
+ios/                iOS app, M4 (not yet created)
 schema/             task.v1.json and fixtures
 stand-in/           Stand-in apps, spreadsheets, perturbation switches
 harness/            Reliability harness
@@ -655,19 +697,21 @@ docs/               PRD, this TD, decisions/
 6. `0006-list-run-never-twice.md` and `0007-local-audit-chain-limit.md`: written.
 7. `0008-assistant-first.md`: the product leads with the assistant; record and replay is optional. It changes the scope rule behind 0001.
 
-Still to write, each before the code that depends on it: reminder delivery (after the spike); the prototype's setup, including a service holding credentials on the author's Mac; each messaging channel; connector data handling. Any performance exception gets its own record.
+Still to write, each before the code that depends on it: reminder delivery (after the spike); a local process holding the user's model key; the chat engine (after the trial); connector data handling, including two-way Google Tasks and the sync timing; the M4 host and the phone channel. Any performance exception gets its own record.
 
 ## 15. Open technical questions
 
 | Question | How to find out | Blocks |
 |---|---|---|
-| How good is Excel for Mac's accessibility tree for reading cells? | Spike in week 1 of Phase 0. If it is poor, read the spreadsheet file directly instead of the app | Phase 0 task choice |
-| What does Chrome's full accessibility tree cost in CPU on the stand-in apps and the pilot app? | Measure in Phase 0 | Pilot readiness |
+| Which open-source engine passes the tests in Section 2H? | The M1 trial, Pi first | M1 chat |
+| How good is Excel for Mac's accessibility tree for reading cells? | Spike, if replay work resumes | Replay on spreadsheets |
+| What does Chrome's full accessibility tree cost in CPU on the stand-in apps and a real app? | Measure | Any officer use of replay |
 | Which identity provider does the companion service use for officer sign-in? | Ask the GCC and identity teams | A hosted officer service |
-| Is Bedrock in GCC cleared for the pilot workflow's data, and which models? | PRD Section 13, question 2 | Real chat and recovery for officers |
-| Can the OS hold and fire scheduled notifications for this app? | The spike in Section 2C | Phase 1 step 3 |
-| What does Desk let another application do? | Ask the Desk team (PRD Section 13, question 3) | Real Desk integration, not the mock |
-| Are the repeat patterns and nudge limits right? | Tune on the author's own runs, then in the pilot | Pilot window |
-| Do Gmail testing-mode access and token expiry work as assumed? | Check Google's current rules at P1 | P1 |
+| Which model route is cleared for officer data, and which models? | PRD Section 13, question 2 | Model features for officers |
+| Can the OS hold and fire scheduled notifications for this app? | The spike in Section 2C | M1 notifications |
+| What does Desk let another application do? | Ask the Desk team (Section 2H) | Real Desk integration |
+| Are the repeat patterns and nudge limits right? | Tune during the author's own use | The four-week window |
+| Do Gmail testing-mode access and token expiry work as assumed? | Check Google's current rules | M2 |
 | How often does follow-up extraction miss or invent? | Weekly review on the personal mailbox | Asking for corporate access |
-| Do the pilot officer's agency apps expose usable accessibility trees? | Inspect them with Accessibility Inspector or Inspect.exe once the workflow is named | Pilot window |
+| Can Google Tasks pushes be made safe to repeat? | Test on made-up lists | M2 Google Tasks |
+| Do an officer's agency apps expose usable accessibility trees? | Inspect them with Accessibility Inspector or Inspect.exe | Any officer use of replay |
