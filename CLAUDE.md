@@ -13,6 +13,9 @@ design: `docs/td.md`.
 shinstack-mode: auto
 shinstack-mode.deploy: ask
 shinstack-mode.shared: ask
+factory-concurrency: 2
+factory-sensitive: true
+factory-release-path: #197
 
 ## Factory mode
 
