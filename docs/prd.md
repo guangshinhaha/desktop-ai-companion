@@ -490,7 +490,7 @@ The four-week window runs alongside M3, and M3 does not wait for it. Each milest
 | Desk turf grows | A feed, ideas and chat look like a rival workspace | Brief the Desk team. Keep chat behind the adapter so it can move to Desk |
 | Consumer agents set the expectation | The demo is judged against products with more features | State the difference plainly (Appendix B). Win on being approvable |
 | The interim build becomes permanent | GRL runs its own connectors, service and chat for good | Everything interim sits behind an adapter. Consolidation is a stated stage |
-| Sensitive data in recordings or model calls | Data kept or sent that should not be | Named inputs only, cleared route only, no stored screenshots, line-by-line human review |
+| Sensitive data in recordings or model calls | Data kept or sent that should not be | Named inputs only, cleared route only, no stored screenshots, line-by-line human review before any real account or data |
 
 ## 13. Open questions and decisions needed
 
