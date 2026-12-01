@@ -51,7 +51,7 @@ impl Event {
     }
 }
 
-/// `~/Library/Application Support/sg.gov.grl.companion/usage.db`
+/// `usage.db` beside this build's store ([`crate::store::default_path`]).
 pub fn default_path() -> Option<PathBuf> {
     crate::store::default_path().map(|p| p.with_file_name("usage.db"))
 }
