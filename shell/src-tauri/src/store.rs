@@ -268,7 +268,16 @@ pub struct Store {
 /// the database, so it is released when the holder exits or crashes, and two stores on one database (two
 /// processes, or two threads) cannot both hold it. Without it a run's rows are not touched.
 #[derive(Debug)]
-pub struct RunLease(#[allow(dead_code)] std::fs::File);
+pub struct RunLease(std::fs::File);
+
+/// Closing the file is not enough: a child being spawned on another thread holds a copy of it until it
+/// execs, and the lock would last as long. An unlock frees it for every copy.
+impl Drop for RunLease {
+    fn drop(&mut self) {
+        // If this fails, closing the file still releases the lock.
+        let _ = self.0.unlock();
+    }
+}
 
 const SCHEMA_VERSION: i64 = 1;
 
