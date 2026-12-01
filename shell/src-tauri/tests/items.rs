@@ -258,6 +258,25 @@ fn only_the_officer_can_undo() {
 }
 
 #[test]
+fn only_the_officer_can_accept() {
+    let d = tmp("accept-who");
+    let mut s = open(&d);
+    let id = item_in(&mut s, "k", State::Proposed);
+    let before = events(&d, id);
+    for via in [Via::Rule, Via::Assistant, Via::Sync] {
+        let got = s.apply(id, ItemEvent::Accept, via, Some("made-up reason"), 3);
+        assert!(got.is_err(), "{via:?} accepted a proposal: {got:?}");
+    }
+    assert_eq!(view(&s, id).state, State::Proposed);
+    assert_eq!(events(&d, id), before);
+    assert!(s.schedule_notification(id, 9).is_err());
+    for (key, via) in [("shell", Via::Shell), ("channel", Via::Channel)] {
+        let id = item_in(&mut s, key, State::Proposed);
+        assert_eq!(s.apply(id, ItemEvent::Accept, via, None, 4).unwrap(), State::Open);
+    }
+}
+
+#[test]
 fn a_rule_close_records_why_and_the_list_shows_it() {
     let d = tmp("why");
     let mut s = open(&d);

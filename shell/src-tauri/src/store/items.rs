@@ -361,8 +361,8 @@ impl Store {
     }
 
     /// Moves an item and records the move; returns the new state. A move the TD 2A table does not
-    /// allow changes nothing. A rule or the assistant must say why it closes an item, and cannot
-    /// undo. Undo takes a done or dismissed item back to the state it was closed from.
+    /// allow changes nothing. Only the officer, in the app or on the phone channel, can accept a
+    /// proposal. A rule or the assistant must say why it closes an item, and cannot undo. Undo takes a done or dismissed item back to the state it was closed from.
     pub fn apply(
         &mut self,
         id: i64,
@@ -379,6 +379,9 @@ impl Store {
             .optional()?
             .ok_or_else(|| refused("no such item"))?;
         let from = State::parse(&word)?;
+        if event == ItemEvent::Accept && !matches!(via, Via::Shell | Via::Channel) {
+            return Err(refused("only the officer can accept a proposal"));
+        }
         let to = if event == ItemEvent::Undo {
             if automatic {
                 return Err(refused("only the officer can undo"));
