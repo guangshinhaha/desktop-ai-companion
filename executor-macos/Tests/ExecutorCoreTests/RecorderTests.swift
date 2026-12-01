@@ -92,6 +92,7 @@ func keyEvent(_ text: String) -> CGEvent {
     let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!
     let chars = Array(text.utf16)
     e.keyboardSetUnicodeString(stringLength: chars.count, unicodeString: chars)
+    e.flags = []
     return e
 }
 
@@ -148,6 +149,11 @@ final class RecorderTests: XCTestCase {
         let inputs = obj["inputs"] as! [[String: String]]
         XCTAssertEqual(inputs.map { $0["name"] }, ["full_name", "email"])
         XCTAssertEqual(inputs.map { $0["type"] }, ["text", "email"])
+    }
+
+    // A nil-source event takes its flags from the session, so a held Command or Control would drop a typed key.
+    func testKeyEventCarriesNoFlagsFromTheMachine() {
+        XCTAssertEqual(keyEvent("a").flags.rawValue, 0)
     }
 
     // Done when: keystrokes into one field merge into one set_value step.
