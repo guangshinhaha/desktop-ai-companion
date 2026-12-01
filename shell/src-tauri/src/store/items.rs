@@ -1,0 +1,488 @@
+//! The one list (TD 2A): to-dos, reminders, follow-ups, ideas and updates are all items. Item text is
+//! personal data, so it lives only in this encrypted file and no error or log line carries it.
+
+use super::{Result, Store, StoreError};
+use rusqlite::{params, OptionalExtension, Row};
+
+/// An enum stored as one of a closed set of words.
+macro_rules! words {
+    ($(#[$doc:meta])* $name:ident { $($variant:ident => $word:literal),+ $(,)? }) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum $name { $($variant),+ }
+
+        impl $name {
+            pub fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => $word),+ }
+            }
+
+            #[allow(dead_code)] // not every set of words is read back
+            fn parse(word: &str) -> Result<Self> {
+                match word { $($word => Ok(Self::$variant),)+ _ => Err(unreadable()) }
+            }
+        }
+    };
+}
+
+words!(Kind {
+    Todo => "todo", TaskDue => "task_due", Unfinished => "unfinished", NeedsCheck => "needs_check",
+    FollowUp => "follow_up", Idea => "idea", Update => "update",
+});
+words!(State {
+    Proposed => "proposed", Open => "open", Snoozed => "snoozed", Done => "done",
+    Dismissed => "dismissed", Expired => "expired",
+});
+words!(Owner { Me => "me", Assistant => "assistant" });
+words!(
+    /// Where the assistant is with its own item.
+    Work {
+        NotStarted => "not_started", Working => "working", WaitingApproval => "waiting_approval",
+        Ready => "ready", Failed => "failed",
+    }
+);
+words!(
+    /// Who made a change.
+    Via { Shell => "shell", Rule => "rule", Assistant => "assistant", Channel => "channel", Sync => "sync" }
+);
+
+/// What an item offers to do, with what it acts on (TD 2A, a closed set).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    None,
+    OpenTask(String),
+    OpenListRun(String),
+    Draft(String),
+    OpenLink(String),
+    BuildDashboard(String),
+    RecordTask(String),
+    SetSchedule(String),
+}
+
+impl Action {
+    /// The stored `action` and `action_ref`.
+    fn columns(&self) -> (&'static str, Option<&str>) {
+        match self {
+            Action::None => ("none", Option::None),
+            Action::OpenTask(r) => ("open_task", Some(r)),
+            Action::OpenListRun(r) => ("open_list_run", Some(r)),
+            Action::Draft(r) => ("draft", Some(r)),
+            Action::OpenLink(r) => ("open_link", Some(r)),
+            Action::BuildDashboard(r) => ("build_dashboard", Some(r)),
+            Action::RecordTask(r) => ("record_task", Some(r)),
+            Action::SetSchedule(r) => ("set_schedule", Some(r)),
+        }
+    }
+
+    fn parse(action: &str, reference: Option<String>) -> Result<Self> {
+        let with = |make: fn(String) -> Action| reference.map(make).ok_or_else(unreadable);
+        match action {
+            "none" => Ok(Action::None),
+            "open_task" => with(Action::OpenTask),
+            "open_list_run" => with(Action::OpenListRun),
+            "draft" => with(Action::Draft),
+            "open_link" => with(Action::OpenLink),
+            "build_dashboard" => with(Action::BuildDashboard),
+            "record_task" => with(Action::RecordTask),
+            "set_schedule" => with(Action::SetSchedule),
+            _ => Err(unreadable()),
+        }
+    }
+}
+
+/// How an item came about. It decides the starting state; no caller sets a state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The officer typed it.
+    Typed,
+    /// A reminder about work the officer started or scheduled.
+    UserScheduled,
+    /// The assistant or a rule suggests it.
+    Proposed,
+    /// It comes from outside content, such as mail.
+    Outside,
+}
+
+/// TD 2A: typed items and reminders about the officer's own work start open. Everything else, and
+/// every follow-up, idea and update, waits for the officer to accept it.
+fn start_state(kind: Kind, origin: Origin) -> State {
+    let own = matches!(origin, Origin::Typed | Origin::UserScheduled);
+    if own && !matches!(kind, Kind::FollowUp | Kind::Idea | Kind::Update) {
+        State::Open
+    } else {
+        State::Proposed
+    }
+}
+
+/// Something that happens to an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemEvent {
+    Accept,
+    Dismiss,
+    Expire,
+    Snooze { until: i64 },
+    Wake,
+    Done,
+    Undo,
+}
+
+impl ItemEvent {
+    /// The `event` word in `item_events`.
+    fn recorded(self) -> &'static str {
+        match self {
+            ItemEvent::Accept => "accepted",
+            ItemEvent::Dismiss => "dismissed",
+            ItemEvent::Expire => "expired",
+            ItemEvent::Snooze { .. } => "snoozed",
+            ItemEvent::Wake => "woken",
+            ItemEvent::Done => "done",
+            ItemEvent::Undo => "undone",
+        }
+    }
+}
+
+/// The TD 2A state table. `Undo` is not here: where it goes depends on the item's history
+/// (see [`Store::apply`]).
+pub fn next_state(from: State, event: &ItemEvent) -> Option<State> {
+    use ItemEvent as E;
+    use State::*;
+    match (from, event) {
+        (Proposed, E::Accept) => Some(Open),
+        (Open, E::Snooze { .. }) => Some(Snoozed),
+        (Snoozed, E::Wake) => Some(Open),
+        (Open | Snoozed, E::Done) => Some(Done),
+        (Proposed | Open | Snoozed, E::Dismiss) => Some(Dismissed),
+        (Proposed | Open | Snoozed, E::Expire) => Some(Expired),
+        _ => Option::None,
+    }
+}
+
+fn is_closed(state: State) -> bool {
+    matches!(state, State::Done | State::Dismissed | State::Expired)
+}
+
+/// An item as a rule or the officer writes it. It has no state or work status: the store sets both.
+#[derive(Debug, Clone)]
+pub struct ItemDraft<'a> {
+    pub kind: Kind,
+    pub title: &'a str,
+    pub why: &'a str,
+    /// The rule, or entry path, that made it.
+    pub rule: &'a str,
+    pub owner: Owner,
+    pub account: Option<&'a str>,
+    /// The provider's id, for synced items.
+    pub external: Option<&'a str>,
+    /// A task, task version, run or message id.
+    pub subject: Option<&'a str>,
+    /// One key per real thing, so writing it again updates the same item.
+    pub dedupe_key: &'a str,
+    pub due_at: Option<i64>,
+    pub action: Action,
+    pub classification: &'a str,
+    pub origin: Origin,
+}
+
+/// An item as the list shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemView {
+    pub id: i64,
+    pub kind: Kind,
+    pub title: String,
+    pub why: String,
+    pub rule: String,
+    pub account: Option<String>,
+    pub owner: Owner,
+    pub work: Option<Work>,
+    pub state: State,
+    pub due_at: Option<i64>,
+    pub snooze_until: Option<i64>,
+    pub action: Action,
+    pub classification: String,
+    /// Why a done, dismissed or expired item was closed. Always present when a rule or the
+    /// assistant closed it.
+    pub close_reason: Option<String>,
+}
+
+fn unreadable() -> StoreError {
+    StoreError::Db("the item list holds a value this build does not know".into())
+}
+
+fn refused(why: &str) -> StoreError {
+    StoreError::Db(why.into())
+}
+
+fn known_classification(level: &str) -> bool {
+    crate::chat::LEVELS.contains(&level) || ["personal", "synthetic", "unknown"].contains(&level)
+}
+
+fn read_item(row: &Row<'_>) -> Result<ItemView> {
+    let word = |i: usize| row.get::<_, String>(i);
+    Ok(ItemView {
+        id: row.get(0)?,
+        kind: Kind::parse(&word(1)?)?,
+        title: row.get(2)?,
+        why: row.get(3)?,
+        rule: row.get(4)?,
+        account: row.get(5)?,
+        owner: Owner::parse(&word(6)?)?,
+        work: row.get::<_, Option<String>>(7)?.map(|w| Work::parse(&w)).transpose()?,
+        state: State::parse(&word(8)?)?,
+        due_at: row.get(9)?,
+        snooze_until: row.get(10)?,
+        action: Action::parse(&word(11)?, row.get(12)?)?,
+        classification: row.get(13)?,
+        close_reason: row.get(14)?,
+    })
+}
+
+impl Store {
+    /// The item tables. Additive and idempotent (`IF NOT EXISTS`), kept apart from `migrate` and
+    /// `user_version`. The triggers hold three rules for any writer: the event history is append-only
+    /// until its item is purged, and only an open or snoozed item has a scheduled notification.
+    /// Foreign keys are off, so the notification triggers also refuse an item that does not exist.
+    pub(super) fn migrate_items(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS items (
+               id INTEGER PRIMARY KEY,
+               kind TEXT NOT NULL CHECK (kind IN
+                 ('todo', 'task_due', 'unfinished', 'needs_check', 'follow_up', 'idea', 'update')),
+               title TEXT NOT NULL, why TEXT NOT NULL, rule TEXT NOT NULL,
+               owner TEXT NOT NULL CHECK (owner IN ('me', 'assistant')),
+               work TEXT, account TEXT, external TEXT, subject TEXT,
+               dedupe_key TEXT NOT NULL UNIQUE,
+               state TEXT NOT NULL CHECK (state IN
+                 ('proposed', 'open', 'snoozed', 'done', 'dismissed', 'expired')),
+               due_at INTEGER, snooze_until INTEGER,
+               action TEXT NOT NULL CHECK (action IN
+                 ('none', 'open_task', 'open_list_run', 'draft', 'open_link', 'build_dashboard',
+                  'record_task', 'set_schedule')),
+               action_ref TEXT,
+               classification TEXT NOT NULL CHECK (classification IN
+                 ('official-open', 'official-closed', 'restricted', 'confidential', 'secret',
+                  'personal', 'synthetic', 'unknown')),
+               created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+               -- Set by the retention purge: the row stays, without its text, to hold dedupe_key.
+               purged_at INTEGER,
+               CHECK ((action = 'none') = (action_ref IS NULL)),
+               -- Only the assistant's items have a work status.
+               CHECK ((owner = 'me' AND work IS NULL) OR (owner = 'assistant' AND work IS NOT NULL AND work IN
+                 ('not_started', 'working', 'waiting_approval', 'ready', 'failed'))));
+             CREATE TABLE IF NOT EXISTS item_events (
+               id INTEGER PRIMARY KEY,
+               item INTEGER NOT NULL REFERENCES items(id), at INTEGER NOT NULL, event TEXT NOT NULL,
+               via TEXT NOT NULL CHECK (via IN ('shell', 'rule', 'assistant', 'channel', 'sync')),
+               from_state TEXT, to_state TEXT NOT NULL, reason TEXT);
+             CREATE INDEX IF NOT EXISTS item_events_by_item ON item_events (item, id);
+             CREATE TABLE IF NOT EXISTS rule_state (
+               rule TEXT NOT NULL, subject TEXT NOT NULL, schedule TEXT,
+               dismiss_streak INTEGER NOT NULL DEFAULT 0,
+               muted INTEGER NOT NULL DEFAULT 0 CHECK (muted IN (0, 1)),
+               PRIMARY KEY (rule, subject));
+             CREATE TABLE IF NOT EXISTS notifications (
+               id INTEGER PRIMARY KEY,
+               item INTEGER NOT NULL REFERENCES items(id), fire_at INTEGER NOT NULL,
+               state TEXT NOT NULL CHECK (state IN ('scheduled', 'cancelled')));
+             CREATE INDEX IF NOT EXISTS notifications_by_item ON notifications (item);
+             CREATE TRIGGER IF NOT EXISTS item_events_no_update BEFORE UPDATE ON item_events
+               BEGIN SELECT RAISE(ABORT, 'item events are append-only'); END;
+             CREATE TRIGGER IF NOT EXISTS item_events_no_delete BEFORE DELETE ON item_events
+               WHEN (SELECT purged_at FROM items WHERE id = OLD.item) IS NULL
+               BEGIN SELECT RAISE(ABORT, 'item events are append-only'); END;
+             -- A snoozed item may hold its wake-up notification: the OS holds and fires it (TD 2C).
+             CREATE TRIGGER IF NOT EXISTS notifications_insert_guard BEFORE INSERT ON notifications
+               WHEN NEW.state = 'scheduled' AND COALESCE(
+                 (SELECT state FROM items WHERE id = NEW.item AND purged_at IS NULL), 'missing')
+                 NOT IN ('open', 'snoozed')
+               BEGIN SELECT RAISE(ABORT, 'only an open or snoozed item has a notification'); END;
+             CREATE TRIGGER IF NOT EXISTS notifications_update_guard BEFORE UPDATE OF state, item ON notifications
+               WHEN NEW.state = 'scheduled' AND COALESCE(
+                 (SELECT state FROM items WHERE id = NEW.item AND purged_at IS NULL), 'missing')
+                 NOT IN ('open', 'snoozed')
+               BEGIN SELECT RAISE(ABORT, 'only an open or snoozed item has a notification'); END;",
+        )?;
+        Ok(())
+    }
+
+    /// Writes an item once per `dedupe_key` and returns its id. A new key starts in the state its
+    /// origin gives it. A proposed, open or snoozed item takes the new text, due time, action and
+    /// classification, and keeps its state. A done, dismissed, expired or purged item is left
+    /// alone, so a dismissed key comes back only if the officer undoes it.
+    pub fn upsert_item(&mut self, draft: &ItemDraft<'_>, via: Via, now: i64) -> Result<i64> {
+        let (action, action_ref) = draft.action.columns();
+        if [draft.title, draft.why, draft.rule, draft.dedupe_key].iter().any(|v| v.trim().is_empty())
+            || action_ref.is_some_and(|r| r.trim().is_empty())
+        {
+            return Err(refused("an item needs a title, a reason, a rule, a key and what its action acts on"));
+        }
+        if !known_classification(draft.classification) {
+            return Err(refused("unknown classification"));
+        }
+        let tx = self.write_tx()?;
+        let existing: Option<(i64, String, Option<i64>)> = tx
+            .query_row(
+                "SELECT id, state, purged_at FROM items WHERE dedupe_key = ?1",
+                [draft.dedupe_key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let id = match existing {
+            Some((id, state, purged_at)) => {
+                if purged_at.is_none() && !is_closed(State::parse(&state)?) {
+                    tx.execute(
+                        "UPDATE items SET title = ?2, why = ?3, due_at = ?4, action = ?5, action_ref = ?6,
+                           classification = ?7, updated_at = ?8 WHERE id = ?1",
+                        params![id, draft.title, draft.why, draft.due_at, action, action_ref,
+                            draft.classification, now],
+                    )?;
+                }
+                id
+            }
+            Option::None => {
+                let state = start_state(draft.kind, draft.origin);
+                let work = (draft.owner == Owner::Assistant).then(|| Work::NotStarted.as_str());
+                tx.execute(
+                    "INSERT INTO items (kind, title, why, rule, owner, work, account, external, subject,
+                       dedupe_key, state, due_at, action, action_ref, classification, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)",
+                    params![draft.kind.as_str(), draft.title, draft.why, draft.rule, draft.owner.as_str(),
+                        work, draft.account, draft.external, draft.subject, draft.dedupe_key,
+                        state.as_str(), draft.due_at, action, action_ref, draft.classification, now],
+                )?;
+                let id = tx.last_insert_rowid();
+                tx.execute(
+                    "INSERT INTO item_events (item, at, event, via, to_state) VALUES (?1, ?2, 'created', ?3, ?4)",
+                    params![id, now, via.as_str(), state.as_str()],
+                )?;
+                id
+            }
+        };
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Moves an item and records the move; returns the new state. A move the TD 2A table does not
+    /// allow changes nothing. Only the officer, in the app or on the phone channel, can accept a
+    /// proposal. A rule or the assistant must say why it closes an item, and cannot undo. Undo takes a done or dismissed item back to the state it was closed from.
+    pub fn apply(
+        &mut self,
+        id: i64,
+        event: ItemEvent,
+        via: Via,
+        reason: Option<&str>,
+        now: i64,
+    ) -> Result<State> {
+        let automatic = matches!(via, Via::Rule | Via::Assistant);
+        let reason = reason.map(str::trim).filter(|r| !r.is_empty());
+        let tx = self.write_tx()?;
+        let word: String = tx
+            .query_row("SELECT state FROM items WHERE id = ?1 AND purged_at IS NULL", [id], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| refused("no such item"))?;
+        let from = State::parse(&word)?;
+        if event == ItemEvent::Accept && !matches!(via, Via::Shell | Via::Channel) {
+            return Err(refused("only the officer can accept a proposal"));
+        }
+        let to = if event == ItemEvent::Undo {
+            if automatic {
+                return Err(refused("only the officer can undo"));
+            }
+            if !matches!(from, State::Done | State::Dismissed) {
+                return Err(refused("only a done or dismissed item can be undone"));
+            }
+            let earlier: String = tx.query_row(
+                "SELECT from_state FROM item_events WHERE item = ?1 AND to_state = ?2 ORDER BY id DESC LIMIT 1",
+                params![id, word],
+                |r| r.get(0),
+            )?;
+            State::parse(&earlier)?
+        } else {
+            next_state(from, &event).ok_or_else(|| refused("the item cannot move that way from its state"))?
+        };
+        if is_closed(to) && automatic && reason.is_none() {
+            return Err(refused("a rule or the assistant must say why it closes an item"));
+        }
+        // A closed item keeps its snooze time, so an undo back to snoozed can still wake.
+        tx.execute(
+            "UPDATE items SET state = ?2, updated_at = ?3, snooze_until = CASE
+               WHEN ?4 IS NOT NULL THEN ?4 WHEN ?2 = 'open' THEN NULL ELSE snooze_until END
+             WHERE id = ?1",
+            params![id, to.as_str(), now, match event {
+                ItemEvent::Snooze { until } => Some(until),
+                _ => Option::None,
+            }],
+        )?;
+        tx.execute(
+            "INSERT INTO item_events (item, at, event, via, from_state, to_state, reason)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, now, event.recorded(), via.as_str(), from.as_str(), to.as_str(), reason],
+        )?;
+        if is_closed(to) {
+            tx.execute("UPDATE notifications SET state = 'cancelled' WHERE item = ?1", [id])?;
+        }
+        tx.commit()?;
+        Ok(to)
+    }
+
+    /// Records a notification to fire at `fire_at` and returns its id. Refused for any item that is
+    /// not open or snoozed, so a proposal never notifies.
+    pub fn schedule_notification(&mut self, item: i64, fire_at: i64) -> Result<i64> {
+        let tx = self.write_tx()?;
+        tx.execute(
+            "INSERT INTO notifications (item, fire_at, state) VALUES (?1, ?2, 'scheduled')",
+            params![item, fire_at],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Every item that still has its text, oldest first.
+    pub fn list_items(&self) -> Result<Vec<ItemView>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, kind, title, why, rule, account, owner, work, state, due_at, snooze_until,
+               action, action_ref, classification,
+               CASE WHEN state IN ('done', 'dismissed', 'expired') THEN
+                 (SELECT reason FROM item_events e WHERE e.item = items.id AND e.to_state = items.state
+                  ORDER BY e.id DESC LIMIT 1) END
+             FROM items WHERE purged_at IS NULL ORDER BY id",
+        )?;
+        let mut rows = statement.query([])?;
+        let mut items = Vec::new();
+        while let Some(row) = rows.next()? {
+            items.push(read_item(row)?);
+        }
+        Ok(items)
+    }
+
+    /// Removes the text of items closed more than `retention_days` ago, with their history and
+    /// notifications, and returns how many. Each row stays as a blank holding its `dedupe_key`, so
+    /// the item does not return. There is no undo after this.
+    pub fn purge_items(&mut self, now: i64, retention_days: u32) -> Result<usize> {
+        if retention_days == 0 {
+            return Err(refused("retention must be at least 1 day"));
+        }
+        // A closed item is never updated again, so `updated_at` is when it was closed.
+        let cutoff = now - i64::from(retention_days) * super::SECONDS_PER_DAY;
+        let tx = self.write_tx()?;
+        let due: Vec<i64> = {
+            let mut statement = tx.prepare(
+                "SELECT id FROM items WHERE state IN ('done', 'dismissed', 'expired')
+                   AND purged_at IS NULL AND updated_at < ?1",
+            )?;
+            let ids = statement.query_map([cutoff], |r| r.get(0))?;
+            ids.collect::<std::result::Result<_, _>>()?
+        };
+        for id in &due {
+            // `purged_at` goes first: the history can be deleted only once it is set.
+            tx.execute(
+                "UPDATE items SET purged_at = ?2, title = '', why = '', account = NULL, external = NULL,
+                   subject = NULL, action = 'none', action_ref = NULL WHERE id = ?1",
+                params![id, now],
+            )?;
+            tx.execute("DELETE FROM item_events WHERE item = ?1", [id])?;
+            tx.execute("DELETE FROM notifications WHERE item = ?1", [id])?;
+        }
+        tx.commit()?;
+        Ok(due.len())
+    }
+}

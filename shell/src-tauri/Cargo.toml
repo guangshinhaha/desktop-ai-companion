@@ -13,6 +13,14 @@ path = "src/lib.rs"
 name = "companion-shell"
 path = "src/main.rs"
 
+[features]
+# The prototype build: its own store file and keychain key (TD 2). Off by default, so a plain build is the
+# officer build. Chosen at compile time only, so no prototype binary can be pointed at the officer store.
+prototype = []
+# The user's own model key (decision 0009, built in #168). It implies `prototype`, so the key code can
+# never compile into an officer build.
+own-key = ["prototype"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

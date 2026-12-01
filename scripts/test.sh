@@ -22,6 +22,8 @@ run shell/ui node --test
 
 # The shell's tests are headless (no window, no tray). They ping the real executor, so build it first.
 # Needs Rust (rustup) on PATH; the macOS CI runner has it.
+# The prototype build has its own store and keychain key, so its profile and item tests run again
+# with the feature on.
 # The two real-keychain tests are #[ignore]d so CI never touches the login keychain. Locally:
 #   cd shell/src-tauri && cargo test --test store -- --ignored
 echo "==> shell (cargo test)"
@@ -29,7 +31,8 @@ if ! command -v cargo >/dev/null; then
   echo "cargo not found: install Rust (brew install rustup && rustup-init -y)"
   failed+=("shell")
 elif ! (cd "$root/executor-macos" && swift build) \
-  || ! (cd "$root/shell/src-tauri" && EXECUTOR_BIN="$root/executor-macos/.build/debug/executor-macos" cargo test); then
+  || ! (cd "$root/shell/src-tauri" && EXECUTOR_BIN="$root/executor-macos/.build/debug/executor-macos" cargo test) \
+  || ! (cd "$root/shell/src-tauri" && cargo test --features prototype --test profile --test items); then
   failed+=("shell")
 fi
 

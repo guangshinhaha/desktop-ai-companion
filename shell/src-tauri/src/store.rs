@@ -7,6 +7,9 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 use std::path::Path;
 
+mod items;
+pub use items::*;
+
 /// Default audit retention: 7 years (2555 days), a config value the pilot agency can change.
 /// Callers pass the configured value to `purge_expired`; nothing purges on its own.
 pub const DEFAULT_AUDIT_RETENTION_DAYS: u32 = 2555;
@@ -68,6 +71,27 @@ impl KeySource for Fixed {
     }
 }
 
+/// Which build this is. Each profile has its own store folder and keychain item, so the two share code
+/// and no data (TD 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Profile {
+    Officer,
+    Prototype,
+}
+
+/// Set at compile time by the `prototype` feature. Nothing reads a runtime switch.
+pub const PROFILE: Profile = if cfg!(feature = "prototype") { Profile::Prototype } else { Profile::Officer };
+
+impl Profile {
+    /// Names both the store's folder and the keychain service.
+    const fn id(self) -> &'static str {
+        match self {
+            Profile::Officer => "sg.gov.grl.companion",
+            Profile::Prototype => "sg.gov.grl.companion.prototype",
+        }
+    }
+}
+
 /// The macOS keychain item holding the database key. Created on first use.
 pub struct Keychain {
     pub service: String,
@@ -76,7 +100,11 @@ pub struct Keychain {
 
 impl Keychain {
     pub fn app_default() -> Self {
-        Keychain { service: "sg.gov.grl.companion".into(), account: "local-store-key".into() }
+        Self::for_profile(PROFILE)
+    }
+
+    pub fn for_profile(profile: Profile) -> Self {
+        Keychain { service: profile.id().into(), account: "local-store-key".into() }
     }
 
     /// Removes the item. Used by tests to clean up their throwaway item.
@@ -160,13 +188,15 @@ impl KeySource for Keychain {
     }
 }
 
-/// `~/Library/Application Support/sg.gov.grl.companion/store.db`
+/// `<home>/Library/Application Support/<profile id>/store.db`
+pub fn store_path_in(home: &Path, profile: Profile) -> std::path::PathBuf {
+    home.join("Library/Application Support").join(profile.id()).join("store.db")
+}
+
+/// This build's store, under `HOME`. The usage log and recording drafts sit beside it.
 pub fn default_path() -> Option<std::path::PathBuf> {
     let home = std::env::var_os("HOME")?;
-    Some(
-        std::path::PathBuf::from(home)
-            .join("Library/Application Support/sg.gov.grl.companion/store.db"),
-    )
+    Some(store_path_in(Path::new(&home), PROFILE))
 }
 
 /// Creates the parent directory as 0700 and the database file as 0600 before SQLite touches it.
@@ -261,6 +291,7 @@ impl Store {
         store.migrate()?;
         store.ensure_notes()?;
         store.migrate_verification()?;
+        store.migrate_items()?;
         Ok(store)
     }
 
