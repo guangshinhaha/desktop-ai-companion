@@ -7,6 +7,8 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 use std::path::Path;
 
+mod items;
+
 /// Default audit retention: 7 years (2555 days), a config value the pilot agency can change.
 /// Callers pass the configured value to `purge_expired`; nothing purges on its own.
 pub const DEFAULT_AUDIT_RETENTION_DAYS: u32 = 2555;
@@ -288,6 +290,7 @@ impl Store {
         store.migrate()?;
         store.ensure_notes()?;
         store.migrate_verification()?;
+        store.migrate_items()?;
         Ok(store)
     }
 

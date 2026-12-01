@@ -80,7 +80,7 @@ fn migrations_create_the_tables_and_rerunning_changes_nothing() {
             .unwrap()
             .map(|r| r.unwrap())
             .collect();
-        for want in ["tasks", "runs", "run_items", "audit", "chat"] {
+        for want in ["tasks", "runs", "run_items", "audit", "chat", "items", "item_events", "rule_state", "notifications"] {
             assert!(names.contains(&want.to_string()), "missing {want}");
         }
         schema(&c)
