@@ -11,7 +11,7 @@ This document says how the companion is built: the item list and reminder rules,
 
 PRD v3 makes the product an assistant first. Sections 2A to 2I design the assistant. Sections 3 to 8 keep their numbers, because code and decision records cite them. Record and replay (Sections 4 to 6) is good to have. Its code is kept, with safety fixes only. Where Sections 4 to 11 name Phase 0, 1 or 2, they mean the earlier record-and-replay plan.
 
-**Built today:** the shell, executor, local store, record and replay, approval and audit trail, list runs, recovery, task notes and versioning, and chat against a stub route. **Not built:** everything in Sections 2A to 2I, and the background process they need.
+**Built today:** the shell, executor, local store, record and replay, approval and audit trail, list runs, recovery, task notes and versioning, and chat against a stub route. **Not built:** everything in Sections 2A to 2I and the background process they need, apart from Section 2A's tables, item states and purge in the store. Nothing in the app calls those yet. The prototype build (`--features prototype`) has its own store file and keychain key.
 
 ## 1. Design goals
 
@@ -61,7 +61,7 @@ Everything the assistant raises is an item. To-dos, reminders, follow-ups, ideas
 
 ```
 item
-  id           text
+  id           integer row id
   kind         todo | task_due | unfinished | needs_check | follow_up | idea | update
   title        text, shown in lists and, unless hidden, in notifications
   why          text, one line: "You ran this the last 3 Mondays"
@@ -110,6 +110,8 @@ Rules the store enforces:
 - The action type is chosen by code from the closed set above. Text from a model or a message never names it.
 
 Items live in the encrypted local store. Done, dismissed and expired items are purged after 90 days, a starting value. Their `dedupe_key` is kept so they do not return.
+
+A purged item stays as a row with its text blanked, holding that key. Its history and notifications are deleted, and undo ends there.
 
 ## 2B. Reminder rules
 
@@ -412,7 +414,7 @@ SQLite on the device, in the user's application-support folder, encrypted at res
 | `run_items` | One row per list item: state (Section 6), last step reached |
 | `audit` | Append-only, hash-chained records (Section 7) |
 | `chat` | Chat history, kept on the device only |
-| `items`, `item_events`, `rule_state`, `notifications` | The one list and its rules (Section 2A). To be added. For the run rules, `runs` also gains `ended_at` and `end_reason` |
+| `items`, `item_events`, `rule_state`, `notifications` | The one list and its rules (Section 2A). Built: the tables and the store's item API. The run rules also need `ended_at` and `end_reason` on `runs`, to be added |
 | `connections`, `sync_state`, `pending_changes` | Connected accounts, cursors, and Google Tasks changes waiting to be sent or approved. Tokens are not in these tables. M2, to be added |
 | `dashboards` | Saved view descriptions, prototype only. M3, to be added |
 
