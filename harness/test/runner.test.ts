@@ -6,7 +6,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer as createNetServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,13 +17,28 @@ let base: string;
 let server: ChildProcess;
 let o: Options;
 
-async function startStandIn(port = "3951"): Promise<{ server: ChildProcess; base: string }> {
-  const base = `http://127.0.0.1:${port}`;
-  const server = spawn("node", [join(repo, "stand-in/provisioning/server.ts")], { env: { ...process.env, PORT: port }, stdio: "ignore" });
-  for (let i = 0; i < 50; i++) {
-    try { await standIn(base, "/healthz"); break; } catch { await new Promise((r) => setTimeout(r, 100)); }
-  }
-  return { server, base };
+async function freePort(): Promise<string> {
+  const probe = createNetServer().listen(0, "127.0.0.1");
+  await once(probe, "listening");
+  const { port } = probe.address() as AddressInfo;
+  probe.close();
+  await once(probe, "close");
+  return String(port);
+}
+
+// Ready means our own child says it is listening. /healthz would also be answered by whoever else holds the port.
+async function startStandIn(port?: string): Promise<{ server: ChildProcess; base: string }> {
+  port ??= await freePort();
+  const server = spawn("node", [join(repo, "stand-in/provisioning/server.ts")], { env: { ...process.env, PORT: port }, stdio: ["ignore", "pipe", "pipe"] });
+  let stderr = "";
+  server.stderr!.on("data", (d) => { stderr += d; });
+  await new Promise<void>((ready, fail) => {
+    const timer = setTimeout(() => { server.kill("SIGKILL"); fail(new Error(`stand-in did not start: ${stderr}`)); }, 10000);
+    server.stdout!.on("data", (d) => { if (String(d).includes("listening on")) { clearTimeout(timer); ready(); } });
+    // "close", not "exit": stderr is complete by then.
+    server.once("close", (code) => { clearTimeout(timer); fail(new Error(`stand-in exited (${code}) before listening: ${stderr}`)); });
+  });
+  return { server, base: `http://127.0.0.1:${port}` };
 }
 
 before(async () => {
@@ -52,7 +67,7 @@ process.exit(r.ok ? 0 : 1);
   };
 });
 
-after(() => { server.kill("SIGTERM"); });
+after(() => { server?.kill("SIGTERM"); });
 
 test("two stand-ins started at once each get their own port and server", async () => {
   const [a, b] = await Promise.all([startStandIn(), startStandIn()]);
