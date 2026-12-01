@@ -92,6 +92,7 @@ func keyEvent(_ text: String) -> CGEvent {
     let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!
     let chars = Array(text.utf16)
     e.keyboardSetUnicodeString(stringLength: chars.count, unicodeString: chars)
+    e.flags = []
     return e
 }
 
