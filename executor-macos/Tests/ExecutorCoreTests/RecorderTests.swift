@@ -150,6 +150,11 @@ final class RecorderTests: XCTestCase {
         XCTAssertEqual(inputs.map { $0["type"] }, ["text", "email"])
     }
 
+    // A nil-source event takes its flags from the session, so a held Command or Control would drop a typed key.
+    func testKeyEventCarriesNoFlagsFromTheMachine() {
+        XCTAssertEqual(keyEvent("a").flags.rawValue, 0)
+    }
+
     // Done when: keystrokes into one field merge into one set_value step.
     func testKeystrokesIntoOneFieldMerge() throws {
         let f = Form(); let (s, src) = session(f)
