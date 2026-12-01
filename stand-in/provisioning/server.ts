@@ -1,6 +1,7 @@
 // Stand-in account-provisioning app. Node built-ins only.
 // Run: npm start (from stand-in/). PORT=3000 by default.
 import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { pathToFileURL } from "node:url";
 import { createdPage, errorPage, formPage, parseSwitches, ROLES, SCHOOLS } from "./page.ts";
 
@@ -86,7 +87,8 @@ export function createApp(): Server {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const port = Number(process.env.PORT ?? 3000);
-  createApp().listen(port, "127.0.0.1", () => {
-    console.log(`stand-in provisioning listening on http://127.0.0.1:${port}/`);
+  const server = createApp().listen(port, "127.0.0.1", () => {
+    // The bound port, not `port`: with PORT=0 the OS picks one, and the list-run tests read it from this line.
+    console.log(`stand-in provisioning listening on http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
   });
 }
