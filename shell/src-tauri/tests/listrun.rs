@@ -5,7 +5,9 @@
 //! Needs `node` (the stand-in and the fake executor are Node). Synthetic data only; no network beyond 127.0.0.1.
 
 use companion_shell::approval::{run_replay_observed, Hooks};
-use std::time::Duration;
+use std::io::{BufRead, BufReader};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 use companion_shell::csv;
 use companion_shell::listrun::{self, Answer, Outcome, RunParams};
 use companion_shell::store::{Fixed, Store};
@@ -51,23 +53,68 @@ impl StandIn {
         has_node().then(|| StandIn::spawn(&root().join("stand-in/provisioning/server.ts"), Duration::from_secs(30)))
     }
 
-    fn spawn(script: &Path, _deadline: Duration) -> StandIn {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let child = Command::new("node")
+    /// Runs `script` with `PORT=0`, so node binds a free port itself and prints it on its first line. A start
+    /// that fails panics with the child's exit status and stderr.
+    fn spawn(script: &Path, deadline: Duration) -> StandIn {
+        // A file, not a pipe: nothing has to drain it to keep the child from blocking.
+        let stderr = tmp("standin").join("stderr.log");
+        let started = Instant::now();
+        let mut child = Command::new("node")
             .arg(script)
-            .env("PORT", port.to_string())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .env("PORT", "0")
+            .stdout(Stdio::piped())
+            .stderr(std::fs::File::create(&stderr).unwrap())
             .spawn()
             .unwrap();
-        let s = StandIn { child, url: format!("http://127.0.0.1:{port}") };
-        for _ in 0..100 {
-            if ureq::get(&format!("{}/healthz", s.url)).call().is_ok() {
-                return s;
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let (tx, first_line) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            if stdout.read_line(&mut line).is_ok_and(|n| n > 0) {
+                let _ = tx.send(line);
             }
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            let _ = std::io::copy(&mut stdout, &mut std::io::sink());
+        });
+        // From here, dropping `s` kills the child, panics included.
+        let mut s = StandIn { child, url: String::new() };
+        let line = loop {
+            // Looked at before the wait, so a line sent just before an exit is still read.
+            let exited = s.child.try_wait().unwrap().is_some();
+            match first_line.recv_timeout(Duration::from_millis(100)) {
+                Ok(line) => break line,
+                // Stdout closed with no line: the child is on its way out.
+                Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(100)),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if exited {
+                s.fail("it exited before it was listening", &stderr);
+            }
+            if started.elapsed() >= deadline {
+                s.fail(&format!("it was not listening within {}s", deadline.as_secs()), &stderr);
+            }
+        };
+        let Some(port) = line.trim().strip_suffix('/').and_then(|l| l.rsplit_once(':')?.1.parse::<u16>().ok()) else {
+            s.fail(&format!("no port in its first line {line:?}"), &stderr);
+        };
+        s.url = format!("http://127.0.0.1:{port}");
+        let health = ureq::get(&format!("{}/healthz", s.url))
+            .config()
+            .timeout_global(Some(deadline.saturating_sub(started.elapsed())))
+            .build()
+            .call();
+        if let Err(e) = health {
+            s.fail(&format!("/healthz failed: {e}"), &stderr);
         }
-        panic!("the stand-in did not start");
+        s
+    }
+
+    /// Stops the child and panics with why the start failed. A child that was still running shows the signal
+    /// that stopped it as its status.
+    fn fail(&mut self, why: &str, stderr: &Path) -> ! {
+        let _ = self.child.kill();
+        let status = self.child.wait().map_or_else(|e| e.to_string(), |s| s.to_string());
+        let stderr = std::fs::read_to_string(stderr).unwrap_or_else(|e| format!("(unreadable: {e})"));
+        panic!("the stand-in did not start: {why}\n{status}\nstderr:\n{stderr}");
     }
 
     /// The emails the stand-in has created, in creation order.
