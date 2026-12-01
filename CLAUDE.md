@@ -15,6 +15,7 @@ shinstack-mode.deploy: ask
 shinstack-mode.shared: ask
 factory-concurrency: 2
 factory-sensitive: true
+factory-merge-target: dev
 factory-release-path: #197
 
 ## Factory mode
