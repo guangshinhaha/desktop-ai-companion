@@ -3,23 +3,31 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { oneRun, standIn, type Options } from "../src/runner.ts";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const port = "3951";
-const base = `http://127.0.0.1:${port}`;
+let base: string;
 let server: ChildProcess;
 let o: Options;
 
-before(async () => {
-  server = spawn("node", [join(repo, "stand-in/provisioning/server.ts")], { env: { ...process.env, PORT: port }, stdio: "ignore" });
+async function startStandIn(port = "3951"): Promise<{ server: ChildProcess; base: string }> {
+  const base = `http://127.0.0.1:${port}`;
+  const server = spawn("node", [join(repo, "stand-in/provisioning/server.ts")], { env: { ...process.env, PORT: port }, stdio: "ignore" });
   for (let i = 0; i < 50; i++) {
     try { await standIn(base, "/healthz"); break; } catch { await new Promise((r) => setTimeout(r, 100)); }
   }
+  return { server, base };
+}
+
+before(async () => {
+  ({ server, base } = await startStandIn());
   const dir = mkdtempSync(join(tmpdir(), "fake-exec-"));
   const exe = join(dir, "fake-executor");
   writeFileSync(exe, `#!/usr/bin/env node
@@ -45,6 +53,31 @@ process.exit(r.ok ? 0 : 1);
 });
 
 after(() => { server.kill("SIGTERM"); });
+
+test("two stand-ins started at once each get their own port and server", async () => {
+  const [a, b] = await Promise.all([startStandIn(), startStandIn()]);
+  try {
+    assert.notEqual(a.base, b.base);
+    a.server.kill("SIGTERM");
+    await once(a.server, "exit");
+    assert.deepEqual(await standIn(b.base, "/api/accounts"), { accounts: [] });
+  } finally {
+    a.server.kill("SIGTERM");
+    b.server.kill("SIGTERM");
+  }
+});
+
+test("a port someone else holds fails the start, even when they answer /healthz", async () => {
+  const stranger = createServer((_req, res) => res.end("{}"));
+  stranger.listen(0, "127.0.0.1");
+  await once(stranger, "listening");
+  const taken = String((stranger.address() as AddressInfo).port);
+  try {
+    await assert.rejects(async () => (await startStandIn(taken)).server.kill("SIGTERM"), /stand-in exited.*EADDRINUSE/s);
+  } finally {
+    stranger.close();
+  }
+});
 
 test("a correct run passes and records step times", async () => {
   process.env.FAKE_MODE = "ok";
