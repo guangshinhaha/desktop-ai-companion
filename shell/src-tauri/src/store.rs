@@ -274,7 +274,7 @@ pub struct RunLease(std::fs::File);
 /// execs, and the lock would last as long. An unlock frees it for every copy.
 impl Drop for RunLease {
     fn drop(&mut self) {
-        // If this fails, closing the file still releases the lock.
+        // If this fails, the lock goes when the last copy of the file is closed.
         let _ = self.0.unlock();
     }
 }
