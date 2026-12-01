@@ -268,7 +268,16 @@ pub struct Store {
 /// the database, so it is released when the holder exits or crashes, and two stores on one database (two
 /// processes, or two threads) cannot both hold it. Without it a run's rows are not touched.
 #[derive(Debug)]
-pub struct RunLease(#[allow(dead_code)] std::fs::File);
+pub struct RunLease(std::fs::File);
+
+/// Closing the file is not enough: a child being spawned on another thread holds a copy of it until it
+/// execs, and the lock would last as long. An unlock frees it for every copy.
+impl Drop for RunLease {
+    fn drop(&mut self) {
+        // If this fails, the lock goes when the last copy of the file is closed.
+        let _ = self.0.unlock();
+    }
+}
 
 const SCHEMA_VERSION: i64 = 1;
 
@@ -1044,4 +1053,23 @@ fn audit_hash(
     put(shown);
     put(item.map(|i| i.to_string()).as_deref());
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dropped_lease_is_free_even_while_a_copy_of_its_file_handle_is_still_open() {
+        let dir = std::env::temp_dir().join(format!("companion-lease-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("s.db"), &Fixed([9u8; 32])).unwrap();
+        let lease = store.lease_run("run_1").unwrap().expect("the first holder gets the run");
+        // What a child spawned on another thread holds between fork and exec: the same open file.
+        let copy = lease.0.try_clone().unwrap();
+        drop(lease);
+        assert!(store.lease_run("run_1").unwrap().is_some(), "the run is free once its lease is dropped");
+        drop(copy);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
