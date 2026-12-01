@@ -450,4 +450,36 @@ impl Store {
         }
         Ok(items)
     }
+
+    /// Removes the text of items closed more than `retention_days` ago, with their history and
+    /// notifications, and returns how many. Each row stays as a blank holding its `dedupe_key`, so
+    /// the item does not return. There is no undo after this.
+    pub fn purge_items(&mut self, now: i64, retention_days: u32) -> Result<usize> {
+        if retention_days == 0 {
+            return Err(refused("retention must be at least 1 day"));
+        }
+        // A closed item is never updated again, so `updated_at` is when it was closed.
+        let cutoff = now - i64::from(retention_days) * super::SECONDS_PER_DAY;
+        let tx = self.write_tx()?;
+        let due: Vec<i64> = {
+            let mut statement = tx.prepare(
+                "SELECT id FROM items WHERE state IN ('done', 'dismissed', 'expired')
+                   AND purged_at IS NULL AND updated_at < ?1",
+            )?;
+            let ids = statement.query_map([cutoff], |r| r.get(0))?;
+            ids.collect::<std::result::Result<_, _>>()?
+        };
+        for id in &due {
+            // `purged_at` goes first: the history can be deleted only once it is set.
+            tx.execute(
+                "UPDATE items SET purged_at = ?2, title = '', why = '', account = NULL, external = NULL,
+                   subject = NULL, action = 'none', action_ref = NULL WHERE id = ?1",
+                params![id, now],
+            )?;
+            tx.execute("DELETE FROM item_events WHERE item = ?1", [id])?;
+            tx.execute("DELETE FROM notifications WHERE item = ?1", [id])?;
+        }
+        tx.commit()?;
+        Ok(due.len())
+    }
 }

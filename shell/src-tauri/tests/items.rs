@@ -572,3 +572,84 @@ fn closing_an_item_cancels_its_notifications_and_snoozing_does_not() {
         assert_eq!(notification_states(&d, other), ["scheduled"]);
     }
 }
+
+const DAY: i64 = 86_400;
+
+/// An item with every text field filled, closed at time 0 with a reason, with a notification.
+fn closed_with_text(s: &mut Store, key: &str, close: ItemEvent) -> i64 {
+    let draft = ItemDraft {
+        account: Some("made-up-account"),
+        external: Some("made-up-provider-id"),
+        subject: Some("made-up-subject"),
+        action: Action::OpenLink("https://example.invalid/made-up".into()),
+        ..typed(key)
+    };
+    let id = s.upsert_item(&draft, Via::Shell, 0).unwrap();
+    s.schedule_notification(id, 5).unwrap();
+    s.apply(id, close, Via::Rule, Some("made-up reason"), 0).unwrap();
+    id
+}
+
+#[test]
+fn the_purge_removes_the_text_after_90_days_and_keeps_the_key() {
+    let d = tmp("purge");
+    let mut s = open(&d);
+    let ids: Vec<i64> = [ItemEvent::Done, ItemEvent::Dismiss, ItemEvent::Expire]
+        .into_iter()
+        .enumerate()
+        .map(|(n, close)| closed_with_text(&mut s, &format!("k{n}"), close))
+        .collect();
+    assert_eq!(s.purge_items(91 * DAY, 90).unwrap(), 3);
+    assert!(s.list_items().unwrap().is_empty());
+    assert_eq!(
+        count(
+            &d,
+            "SELECT count(*) FROM items WHERE title = '' AND why = '' AND account IS NULL AND external IS NULL
+               AND subject IS NULL AND action = 'none' AND action_ref IS NULL AND purged_at IS NOT NULL
+               AND dedupe_key IN ('k0', 'k1', 'k2') AND rule = 'typed'"
+        ),
+        3
+    );
+    assert_eq!(count(&d, "SELECT count(*) FROM item_events"), 0);
+    assert_eq!(count(&d, "SELECT count(*) FROM notifications"), 0);
+    assert_eq!(count(&d, "SELECT count(*) FROM items WHERE state IN ('done', 'dismissed', 'expired')"), 3);
+    assert_eq!(s.purge_items(200 * DAY, 90).unwrap(), 0, "a second run changes nothing");
+    for (n, id) in ids.into_iter().enumerate() {
+        // The key still holds: writing it again brings nothing back, and nothing can move it.
+        assert_eq!(s.upsert_item(&typed(&format!("k{n}")), Via::Rule, 92 * DAY).unwrap(), id);
+        assert!(s.apply(id, ItemEvent::Undo, Via::Shell, None, 92 * DAY).is_err());
+        assert!(s.schedule_notification(id, 93 * DAY).is_err());
+    }
+    assert!(s.list_items().unwrap().is_empty());
+    assert_eq!(count(&d, "SELECT count(*) FROM items"), 3);
+    assert_eq!(count(&d, "SELECT count(*) FROM items WHERE title <> ''"), 0);
+    assert_eq!(count(&d, "SELECT count(*) FROM item_events"), 0);
+}
+
+#[test]
+fn the_purge_leaves_recent_and_live_items_alone() {
+    let d = tmp("purge-keep");
+    let mut s = open(&d);
+    let recent = s.upsert_item(&typed("recent"), Via::Shell, 0).unwrap();
+    s.apply(recent, ItemEvent::Done, Via::Shell, None, 61 * DAY).unwrap();
+    // Closed exactly 90 days before the purge: not yet older than the limit.
+    let edge = s.upsert_item(&typed("edge"), Via::Shell, 0).unwrap();
+    s.apply(edge, ItemEvent::Done, Via::Shell, None, DAY).unwrap();
+    for (n, state) in [State::Proposed, State::Open, State::Snoozed].into_iter().enumerate() {
+        item_in(&mut s, &format!("live{n}"), state);
+    }
+    let before = s.list_items().unwrap();
+    assert_eq!(s.purge_items(91 * DAY, 90).unwrap(), 0);
+    assert_eq!(s.list_items().unwrap(), before);
+    s.apply(recent, ItemEvent::Undo, Via::Shell, None, 91 * DAY).unwrap();
+    assert_eq!(view(&s, recent).state, State::Open);
+}
+
+#[test]
+fn the_purge_refuses_a_retention_of_zero_days() {
+    let d = tmp("purge-zero");
+    let mut s = open(&d);
+    let id = closed_with_text(&mut s, "k", ItemEvent::Done);
+    assert!(s.purge_items(91 * DAY, 0).is_err());
+    assert_eq!(view(&s, id).title, "Water the made-up plants");
+}
