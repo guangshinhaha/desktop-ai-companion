@@ -1,8 +1,11 @@
 import { after, before, describe, test } from "node:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
+import { fileURLToPath } from "node:url";
 import { createApp, type Account } from "./server.ts";
 import { schoolList, SCHOOLS } from "./page.ts";
 import { Browser, findChrome } from "./cdp.ts";
@@ -57,6 +60,23 @@ describe("form", () => {
     const res = await post("/accounts", { ...valid, email: "" });
     assert.equal(res.status, 400);
     assert.deepEqual(((await (await fetch(base + "/api/accounts")).json()) as { accounts: Account[] }).accounts, []);
+  });
+});
+
+describe("startup", () => {
+  test("PORT=0 lets the OS pick the port, and the startup line names the one it bound", async () => {
+    const child = spawn(process.execPath, [fileURLToPath(new URL("./server.ts", import.meta.url))], {
+      env: { ...process.env, PORT: "0" },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    try {
+      const [line] = await once(child.stdout, "data", { signal: AbortSignal.timeout(30_000) });
+      const port = Number(/127\.0\.0\.1:(\d+)\//.exec(String(line))?.[1]);
+      assert.ok(port > 0, `startup line: ${line}`);
+      assert.equal((await fetch(`http://127.0.0.1:${port}/healthz`)).status, 200);
+    } finally {
+      child.kill();
+    }
   });
 });
 

@@ -31,6 +31,15 @@ fn tmp(name: &str) -> PathBuf {
     d
 }
 
+fn has_node() -> bool {
+    if Command::new("node").arg("-v").stdout(Stdio::null()).status().is_err() {
+        assert!(std::env::var_os("CI").is_none(), "node is required in CI");
+        eprintln!("node not found: skipping");
+        return false;
+    }
+    true
+}
+
 /// The stand-in app on a free local port. Killed when dropped.
 struct StandIn {
     child: Child,
@@ -39,14 +48,13 @@ struct StandIn {
 
 impl StandIn {
     fn start() -> Option<StandIn> {
-        if Command::new("node").arg("-v").stdout(Stdio::null()).status().is_err() {
-            assert!(std::env::var_os("CI").is_none(), "node is required in CI");
-            eprintln!("node not found: skipping");
-            return None;
-        }
+        has_node().then(|| StandIn::spawn(&root().join("stand-in/provisioning/server.ts"), Duration::from_secs(30)))
+    }
+
+    fn spawn(script: &Path, _deadline: Duration) -> StandIn {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let child = Command::new("node")
-            .arg(root().join("stand-in/provisioning/server.ts"))
+            .arg(script)
             .env("PORT", port.to_string())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -55,7 +63,7 @@ impl StandIn {
         let s = StandIn { child, url: format!("http://127.0.0.1:{port}") };
         for _ in 0..100 {
             if ureq::get(&format!("{}/healthz", s.url)).call().is_ok() {
-                return Some(s);
+                return s;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
@@ -75,6 +83,35 @@ impl Drop for StandIn {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// Starts `source` in place of the stand-in and returns what the failed start panicked with.
+fn failed_start(source: &str, deadline: Duration) -> String {
+    let script = tmp("standin-broken").join("server.mjs");
+    std::fs::write(&script, source).unwrap();
+    let panic = std::panic::catch_unwind(|| StandIn::spawn(&script, deadline)).err().expect("the start should fail");
+    panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|m| m.to_string())).unwrap()
+}
+
+#[test]
+fn a_stand_in_that_exits_on_startup_reports_its_status_and_stderr() {
+    if !has_node() {
+        return;
+    }
+    let msg = failed_start("console.error('boom on startup'); process.exit(3);", Duration::from_secs(30));
+    assert!(msg.contains("exit status: 3"), "{msg}");
+    assert!(msg.contains("boom on startup"), "{msg}");
+}
+
+#[test]
+fn a_stand_in_that_never_listens_is_stopped_at_the_deadline_and_reports_its_stderr() {
+    if !has_node() {
+        return;
+    }
+    let msg = failed_start("console.error('still loading'); setInterval(() => {}, 1000);", Duration::from_secs(3));
+    assert!(msg.contains("within 3s"), "{msg}");
+    assert!(msg.contains("signal: 9"), "{msg}");
+    assert!(msg.contains("still loading"), "{msg}");
 }
 
 struct Fixture {
