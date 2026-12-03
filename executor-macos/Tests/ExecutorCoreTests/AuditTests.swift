@@ -94,7 +94,82 @@ final class AuditVerifierTests: XCTestCase {
 
     func testAKeyNameInsideAValueIsNotARepeat() throws {
         // The fixture's own quoted text, and a key-like string in a value, must not count as keys.
-        XCTAssertEqual(AuditVerifier.topLevelKeys(#"{"a":"\"a\" : 1","b" : ["a",{"a":1}],"c":"x\\"}"#), ["a", "b", "c"])
+        let o = AuditVerifier.object(#"{"a":"\"a\" : 1","b" : "{\"a\":1}","c":"x\\"}"#)
+        XCTAssertEqual(o?.fields.keys.sorted(), ["a", "b", "c"])
+        XCTAssertEqual(o?.repeated, false)
+    }
+
+    func testStringEscapesReadAsTheStoreWouldWriteThem() throws {
+        let escaped = AuditVerifier.object(#"{"a":"\ud83d\ude00 \u00e4\/\b\f\n\r\t\u0000\uFEFF","b":-12,"c":null}"#)
+        XCTAssertEqual(escaped?.fields["a"], .string("\u{1F600} \u{E4}/\u{8}\u{C}\n\r\t\u{0}\u{FEFF}"))
+        XCTAssertEqual(escaped?.fields["b"], .int(-12))
+        XCTAssertEqual(escaped?.fields["c"], .null)
+        XCTAssertEqual(AuditVerifier.object(" { } \r")?.fields.count, 0)
+        // The hash is over the decoded text, so an escape and the raw character are the same record.
+        var l = try fixture()
+        XCTAssertTrue(l[3].contains("\u{4E2D}"))
+        l[3] = l[3].replacingOccurrences(of: "\u{4E2D}", with: "\\u4e2d")
+        XCTAssertEqual(AuditVerifier.verify(lines: l), .ok(records: 5))
+    }
+
+    func testWhatIsNotOneFlatStrictObjectIsRefused() {
+        for bad in [#"{"a":"\ud800"}"#, #"{"a":"\udc00"}"#, #"{"a":"\ud800\u0041"}"#, #"{"a":"\u+041"}"#, #"{"a":"\x"}"#,
+                    "{\"a\":\"\t\"}", #"{"a":"x}"#, #"{"a":01}"#, #"{"a":-}"#, #"{"a":1.0}"#, #"{"a":true}"#, #"{"a":nul}"#,
+                    #"{"a":{}}"#, #"{"a":[]}"#, #"{"a":1,}"#, #"{,}"#, #"{"a":1}x"#, #"{"a":1}{}"#, "\u{FEFF}{}", #"{"a" 1}"#, ""] {
+            XCTAssertNil(AuditVerifier.object(bad), bad)
+        }
+    }
+
+    /// Foundation's JSON parser drops a U+FEFF at the start of a string; other readers keep it.
+    func testALeadingFEFFInAKeyOrValueIsNotDropped() throws {
+        let raw = "\u{FEFF}", escaped = "\\uFEFF"
+        for mark in [raw, escaped] {
+            for (from, to) in [("\"officer\":", "\"\(mark)officer\":"), ("\"officer\":\"", "\"officer\":\"\(mark)"),
+                               ("\"shown\":\"", "\"shown\":\"\(mark)")] {
+                var l = try fixture()
+                XCTAssertTrue(l[2].contains(from), from)
+                l[2] = l[2].replacingOccurrences(of: from, with: to)
+                if case .ok = AuditVerifier.verify(lines: l) { XCTFail("\(to) passed, raw=\(mark == raw)") }
+            }
+            var control = try fixture()
+            control[0] = control[0].replacingOccurrences(of: "\"head_seq\":", with: "\"\(mark)head_seq\":")
+            if case .ok = AuditVerifier.verify(lines: control) { XCTFail("control line key passed, raw=\(mark == raw)") }
+        }
+    }
+
+    func testAControlLineWithAnExtraOrRepeatedKeyIsUnreadable() throws {
+        for tail in [",\"note\":\"hi\"}", ",\"head_seq\":5}", ",\"head_seq\":4}", ",\"\\u0068ead_seq\":5}"] {
+            var l = try fixture()
+            l[0] = String(l[0].dropLast()) + tail
+            guard case .unreadable = AuditVerifier.verify(lines: l) else { return XCTFail(tail) }
+        }
+    }
+
+    func testASequenceNumberAtTheLimitIsUnreadableNotACrash() throws {
+        let f = try fixture()
+        let max = String(Int64.max)
+        for bad in [max, "9223372036854775808", "1e2"] {
+            var l = f
+            XCTAssertTrue(l[0].contains("\"anchor_seq\":0"))
+            l[0] = l[0].replacingOccurrences(of: "\"anchor_seq\":0", with: "\"anchor_seq\":\(bad)")
+            guard case .unreadable = AuditVerifier.verify(lines: l) else { return XCTFail("anchor_seq \(bad)") }
+        }
+        // A record that holds the largest number and otherwise follows the anchor: `seq` is not hashed.
+        var l = [f[0], f[1]]
+        l[0] = l[0].replacingOccurrences(of: "\"anchor_seq\":0", with: "\"anchor_seq\":\(Int64.max - 1)")
+        XCTAssertTrue(l[1].contains("\"seq\":1,"))
+        l[1] = l[1].replacingOccurrences(of: "\"seq\":1,", with: "\"seq\":\(max),")
+        guard case .unreadable = AuditVerifier.verify(lines: l) else { return XCTFail("record seq \(max)") }
+    }
+
+    func testATrailingCommaFails() throws {
+        for line in [0, 2] {
+            for tail in [",}", " , }"] {
+                var l = try fixture()
+                l[line] = String(l[line].dropLast()) + tail
+                if case .ok = AuditVerifier.verify(lines: l) { XCTFail("line \(line) \(tail) passed") }
+            }
+        }
     }
 
     func testDeletingAMiddleRecordAndRenumberingFails() throws {

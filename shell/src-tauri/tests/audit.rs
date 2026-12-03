@@ -85,6 +85,28 @@ fn an_untouched_trail_passes_the_executors_verifier() {
     assert!(out.contains("intact: 5 records"), "{out}");
 }
 
+/// A U+FEFF at the start of a string is part of it: the verifier must hash what the store hashed.
+#[test]
+fn a_genuine_export_with_strings_that_start_with_u_feff_passes() {
+    let Some(bin) = executor() else { return };
+    let d = tmp("feff");
+    let mut s = open(&d);
+    s.append_event(&AuditEntry {
+        at: 1_700_000_000,
+        officer: "\u{feff}Test Officer",
+        event: "approved",
+        task: Some("\u{feff}tsk_x@1"),
+        run: Some("\u{feff}run_1"),
+        item: Some(1),
+        step: Some("\u{feff}s5"),
+        shown: Some("\u{feff}Create a staff account for Test Person"),
+    })
+    .unwrap();
+    s.verify_audit().unwrap();
+    let out = verify_audit(&bin, &s.export_audit().unwrap()).unwrap();
+    assert!(out.contains("intact: 1 records"), "{out}");
+}
+
 #[test]
 fn an_edited_record_fails_and_names_its_sequence_number() {
     let Some(bin) = executor() else { return };
