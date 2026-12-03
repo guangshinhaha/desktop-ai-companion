@@ -1,0 +1,6 @@
+# "this run is already going" right after the previous run returned
+
+**Problem:** `tests/listrun.rs` panics with "this run is already going, here or in another window", or a button press gets "the run is going", just after the same run returned. `lease_run` returns none for a run nothing holds any more. Seen on main CI and in about 1 in 12 local `listrun` runs under load.
+**Cause:** The run lease is an `flock` on `<store>.lease-<run>`, and `flock` belongs to the open file description. A process that spawns a child on another thread copies every open fd into the child until the child execs. Dropping `RunLease` only closed the `File`, so the child's copy kept the lock held until its `exec`.
+**Fix:** `RunLease`'s `Drop` must call `unlock()` on its file explicitly, before the file closes. Keep `flock`. Don't fix this with a retry loop or a sleep: that only shrinks the window. To test it, clone the lease's file handle, drop the lease, and check that `lease_run` takes the run again. Stress checks need a spawn overlapping the lease, so run them under CPU load.
+**Seen in:** #123 (PR #209), and the same refusal on main CI and #129, #193 before it. #100 is a different flake (temp folder collision). The #123 fix is the explicit unlock in `shell/src-tauri/src/store.rs`, guarded by `a_dropped_lease_is_free_even_while_a_copy_of_its_file_handle_is_still_open`.
