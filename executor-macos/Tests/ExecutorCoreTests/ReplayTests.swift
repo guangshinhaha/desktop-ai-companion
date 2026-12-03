@@ -437,10 +437,11 @@ final class ReplayerTests: XCTestCase {
         h.dom["role"] = "form_teacher"
         h.domValueOfLabel = ["Form Teacher": "form_teacher", "Teacher": "teacher"]
         h.reselectClears = true
-        let src = ScriptedApproval([])
+        let src = ScriptedApproval(["y"])
         let r = Replayer(task: t, inputs: try makeInputs(t, name: "Form Teacher"), host: h,
                          gate: ApprovalGate(source: src, out: { _ in }), log: { _ in })
         XCTAssertEqual(r.run().outcome, .finished)
+        XCTAssertEqual(src.asked, 1)
         XCTAssertTrue(h.actions.isEmpty)
         XCTAssertEqual(h.dom["role"], "form_teacher")
     }
@@ -450,10 +451,11 @@ final class ReplayerTests: XCTestCase {
         h.fields["role"] = "Teacher"
         h.dom["role"] = "teacher"
         h.domValueOfLabel = ["Form Teacher": "form_teacher", "Teacher": "teacher"]
-        let src = ScriptedApproval([])
+        let src = ScriptedApproval(["y"])
         let r = Replayer(task: t, inputs: try makeInputs(t, name: "Form Teacher"), host: h,
                          gate: ApprovalGate(source: src, out: { _ in }), log: { _ in })
         XCTAssertEqual(r.run().outcome, .finished)
+        XCTAssertEqual(src.asked, 1)
         XCTAssertEqual(h.actions, ["choose:role"])
         XCTAssertEqual(h.dom["role"], "form_teacher")
     }
@@ -463,10 +465,11 @@ final class ReplayerTests: XCTestCase {
         let t = try selectTask(), h = host()
         h.fields["role"] = "Teacher"
         h.reselectClears = true
-        let src = ScriptedApproval([])
+        let src = ScriptedApproval(["y"])
         let r = Replayer(task: t, inputs: try makeInputs(t, name: "Teacher"), host: h,
                          gate: ApprovalGate(source: src, out: { _ in }), log: { _ in })
         XCTAssertEqual(r.run().outcome, .finished)
+        XCTAssertEqual(src.asked, 1)
         XCTAssertTrue(h.actions.isEmpty, "nothing to do, so nothing is pressed")
     }
 
@@ -475,11 +478,12 @@ final class ReplayerTests: XCTestCase {
         let t = try selectTask(), h = host()
         h.fields["role"] = "Teacher"
         h.chooseIgnored = true
-        let src = ScriptedApproval([])
+        let src = ScriptedApproval(["y"])
         let r = Replayer(task: t, inputs: try makeInputs(t, name: "Admin Clerk"), host: h,
                          gate: ApprovalGate(source: src, out: { _ in }), ceiling: 1, log: { _ in })
         guard case .diverged(let step, _) = r.run().outcome else { return XCTFail("expected a stop") }
         XCTAssertEqual(step, "s1")
+        XCTAssertEqual(src.asked, 1)
     }
 
     /// A window holding just the choice control, and a task that picks the row's option in it, marked not consequential.
@@ -517,6 +521,31 @@ final class ReplayerTests: XCTestCase {
         XCTAssertEqual(src.asked, 1)
         XCTAssertTrue(h.actions.isEmpty, "chosen before any card: \(h.actions)")
         XCTAssertEqual(rep.outcome, .notApproved(step: "s1"))
+    }
+
+    private func notApproved(completed: [String], actionTried: Bool) -> String {
+        ReplayReport(outcome: .notApproved(step: "s3"), completed: completed, notRun: [], actionTried: actionTried)
+            .notApprovedLine(step: "s3")
+    }
+
+    func testNotApprovedLineSaysNothingWasDoneOnlyWhenNoStepActed() {
+        XCTAssertEqual(notApproved(completed: [], actionTried: false), "step s3 was not approved, and nothing was done")
+    }
+
+    func testNotApprovedLineNamesTheStepsAlreadyDone() {
+        let line = notApproved(completed: ["s1", "s2"], actionTried: false)
+        XCTAssertFalse(line.contains("nothing was done"), line)
+        XCTAssertTrue(line.contains("steps already done: s1, s2"), line)
+    }
+
+    func testNotApprovedLineAfterAnAttemptSaysToCheckTheApp() {
+        for completed in [[], ["s1", "s2"]] {
+            let line = notApproved(completed: completed, actionTried: true)
+            XCTAssertTrue(line.contains("check the app"), line)
+            XCTAssertFalse(line.contains("nothing was done"), line)
+            XCTAssertFalse(line.contains("not done"), line)
+            XCTAssertEqual(line.contains("steps already done: s1, s2"), !completed.isEmpty, line)
+        }
     }
 
     func testNoStopsTheRunAndNothingIsPressed() throws {

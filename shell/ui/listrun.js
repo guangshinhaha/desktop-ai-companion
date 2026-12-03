@@ -12,7 +12,7 @@
     committing: "Being submitted",
     done: "Done",
     diverged: "Stopped: the app did not do what the task expected",
-    rejected: "You did not approve this row",
+    rejected: "You did not approve this row: it was not submitted, but fields filled before that may still show in the app",
     unknown: "Unknown: check the app",
     skipped: "Skipped",
   };
