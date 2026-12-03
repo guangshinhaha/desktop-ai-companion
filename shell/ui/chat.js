@@ -536,7 +536,8 @@
       const invoke = tauri.core.invoke;
       const d = root.document;
       const ui = { input: d.getElementById("ask"), select: d.getElementById("classification"), log: d.getElementById("log"), status: d.getElementById("status") };
-      const chat = createChat(d, tauriApi(invoke, tauri.core.Channel), ui);
+      const today = root.CompanionToday.createToday(d, root.CompanionToday.todayApi(invoke), { root: d.getElementById("today") });
+      const chat = createChat(d, tauriApi(invoke, tauri.core.Channel), ui, { onTodoAdded: () => today.refresh() });
       ui.input.addEventListener("keydown", (e) => {
         if (e.key === "Enter" && !e.isComposing) chat.ask();
       });
