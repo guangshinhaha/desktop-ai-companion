@@ -5,7 +5,7 @@
 //! officer closes it. Nothing runs while no replay is on. While one is, the stop shortcut is registered
 //! system-wide (the replayed app has the focus, not this window) and dropped when the run ends.
 
-use crate::progress::{ActiveRun, Progress, RunHandle};
+use crate::progress::{self, ActiveRun, Progress, RunHandle, StopKey};
 use crate::Session;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -18,11 +18,17 @@ pub fn stop_shortcut() -> Shortcut {
     Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::Period)
 }
 
-/// The run slot, even if a run panicked while holding it: a poisoned lock must not leave the slot stuck.
 fn with_slot<T>(app: &AppHandle, f: impl FnOnce(&mut Option<ActiveRun>) -> T) -> T {
-    let session = app.state::<Session>();
-    let mut g = session.run.lock().unwrap_or_else(|p| p.into_inner());
-    f(&mut g)
+    progress::with_slot(&app.state::<Session>().run, f)
+}
+
+impl StopKey for AppHandle {
+    fn register(&self) -> bool {
+        self.global_shortcut().register(stop_shortcut()).is_ok()
+    }
+    fn unregister(&self) {
+        let _ = self.global_shortcut().unregister(stop_shortcut());
+    }
 }
 
 fn view_of(app: &AppHandle) -> Option<Value> {
@@ -62,27 +68,10 @@ fn open_window(app: &AppHandle) {
 /// The returned guard ends the run if dropped without `finish`, so a panic cannot leave the slot taken
 /// or the shortcut registered.
 pub fn begin(app: &AppHandle, progress: Progress) -> Result<RunGuard, String> {
-    // The slot is claimed before the shortcut is touched: a refused run leaves the live run's shortcut alone.
-    let taken = with_slot(app, |s| {
-        if s.as_ref().is_some_and(|r| r.is_live()) {
-            return true;
-        }
-        *s = Some(ActiveRun::new(progress));
-        false
-    });
-    if taken {
-        return Err("a replay is already running".into());
-    }
-    // Made as soon as the slot is ours, so a panic below still gives it back.
-    let handle = app.clone();
-    let guard = RunGuard(Some(crate::progress::OnDrop::new(Box::new(move || end(&handle, &Err("the run ended unexpectedly".into()))))));
-    // Failing to register (another app holds it) leaves the window's Stop button and Escape; the view says so.
-    let registered = app.global_shortcut().register(stop_shortcut()).is_ok();
-    with_slot(app, |s| {
-        if let Some(r) = s.as_mut() {
-            r.progress.set_shortcut(registered);
-        }
-    });
+    let guard = progress::begin_run(&app.state::<Session>().run, progress, app, || {
+        let handle = app.clone();
+        RunGuard(Some(crate::progress::OnDrop::new(Box::new(move || end(&handle, &Err("the run ended unexpectedly".into()))))))
+    })?;
     open_window(app);
     publish(app);
     Ok(guard)
@@ -120,13 +109,7 @@ pub fn on_progress(app: &AppHandle, params: &Value) {
 
 /// The run is over: show its report, and let go of the stop shortcut and the executor's controls.
 pub fn end(app: &AppHandle, result: &Result<Value, String>) {
-    with_slot(app, |s| {
-        if let Some(r) = s.as_mut() {
-            r.progress.finish(result);
-            r.handle = None;
-        }
-    });
-    let _ = app.global_shortcut().unregister(stop_shortcut());
+    progress::end_run(&app.state::<Session>().run, result, app);
     publish(app);
 }
 
