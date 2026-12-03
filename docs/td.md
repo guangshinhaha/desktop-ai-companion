@@ -329,7 +329,7 @@ shell ─▶ background process ─▶ chat adapter ─┬─ mock (no API key; 
 
 The adapter's first method is `chat(messages, classification) -> stream`, which `POST /chat` already shapes.
 
-**Choosing the engine.** M1 starts with a trial. Pi is tried first and is untested here. opencode (MIT), Pi (MIT), Goose (Apache-2.0) and Codex (Apache-2.0) have suitable licences. An engine passes only if:
+**Choosing the engine.** M1 starts with a trial. Pi is tried first. It passed on 3 Dec 2026 (decision 0011). opencode (MIT), Pi (MIT), Goose (Apache-2.0) and Codex (Apache-2.0) have suitable licences. An engine passes only if:
 
 - its shell and file tools can be turned off, and a test proves a prompt cannot reach them;
 - every model call it makes goes through the model adapter, with no call of its own;
@@ -699,14 +699,15 @@ docs/               PRD, this TD, decisions/
 5. `0005-audit-stores-approved-values.md`: the Section 7.2 decision. It needs Shin's review.
 6. `0006-list-run-never-twice.md` and `0007-local-audit-chain-limit.md`: written.
 7. `0008-assistant-first.md`: the product leads with the assistant; record and replay is optional. It changes the scope rule behind 0001.
+8. `0011-chat-engine.md`: chat starts on Pi's agent core, with no tools, behind the chat adapter. Proposed.
 
-Still to write, each before the code that depends on it: reminder delivery (after the spike); a local process holding the user's model key; the chat engine (after the trial); connector data handling, including two-way Google Tasks and the sync timing; the M4 host and the phone channel. Any performance exception gets its own record.
+Still to write, each before the code that depends on it: reminder delivery (after the spike); a local process holding the user's model key; connector data handling, including two-way Google Tasks and the sync timing; the M4 host and the phone channel. Any performance exception gets its own record.
 
 ## 15. Open technical questions
 
 | Question | How to find out | Blocks |
 |---|---|---|
-| Which open-source engine passes the tests in Section 2H? | The M1 trial, Pi first | M1 chat |
+| Which open-source engine passes the tests in Section 2H? | Answered: Pi's agent core passes (decision 0011) | Nothing |
 | How good is Excel for Mac's accessibility tree for reading cells? | Spike, if replay work resumes | Replay on spreadsheets |
 | What does Chrome's full accessibility tree cost in CPU on the stand-in apps and a real app? | Measure | Any officer use of replay |
 | Which identity provider does the companion service use for officer sign-in? | Ask the GCC and identity teams | A hosted officer service |
