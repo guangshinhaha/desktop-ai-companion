@@ -107,7 +107,7 @@ pub fn on_progress(app: &AppHandle, params: &Value) {
     publish(app);
 }
 
-/// The run is over: show its report, and let go of the stop shortcut and the executor's controls.
+/// The run is over: let go of the stop shortcut and the executor's controls, and show its report.
 pub fn end(app: &AppHandle, result: &Result<Value, String>) {
     progress::end_run(&app.state::<Session>().run, result, app);
     publish(app);

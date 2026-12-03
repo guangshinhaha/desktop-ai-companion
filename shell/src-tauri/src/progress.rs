@@ -453,15 +453,19 @@ pub fn begin_run<G>(slot: &Slot, progress: Progress, key: &impl StopKey, guard: 
     Ok(guard)
 }
 
-/// Ends the run in the slot with this result, and lets go of the shortcut and the executor's controls.
+/// Lets go of the shortcut, then ends the run in the slot with this result and drops the executor's controls.
+///
+/// The order matters. The plugin releases a shortcut from macOS before it drops its handler entry, so a run
+/// that registered in between would lose its handler and have a dead shortcut with no warning (#140). The run
+/// stays live, and `begin_run` refuses the next one, until `unregister` has returned.
 pub fn end_run(slot: &Slot, result: &Result<Value, String>, key: &impl StopKey) {
+    key.unregister();
     with_slot(slot, |s| {
         if let Some(r) = s.as_mut() {
             r.progress.finish(result);
             r.handle = None;
         }
     });
-    key.unregister();
 }
 
 #[cfg(test)]
