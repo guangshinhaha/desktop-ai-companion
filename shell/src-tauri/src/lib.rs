@@ -16,6 +16,7 @@ pub mod review;
 pub mod router;
 mod run_ui;
 pub mod store;
+pub mod today;
 pub mod usage;
 pub mod verification;
 
@@ -103,12 +104,45 @@ async fn chat_attach(path: String) -> Result<serde_json::Value, String> {
     .map_err(|_| extract::ExtractError::Unreadable.plain().to_string())?
 }
 
-/// The canvas starts as one input; the first chat message opens it up to show the conversation.
+/// The canvas starts as one input; today's list and the conversation open it up. Centred again, so
+/// the input at the bottom stays on a small screen.
 #[tauri::command]
 fn expand_canvas(app: AppHandle) {
     if let Some(w) = app.get_webview_window(CANVAS) {
         let _ = w.set_size(tauri::LogicalSize::new(560.0, 520.0));
+        let _ = w.center();
     }
+}
+
+/// The one list, for today and the task list (#163). Titles go to the canvas only.
+#[tauri::command]
+async fn items_list() -> Result<Vec<serde_json::Value>, String> {
+    tauri::async_runtime::spawn_blocking(|| today::list(&open_store()?, now_secs()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Adds a to-do the officer typed and confirmed. No model and no network.
+#[tauri::command]
+async fn todo_add(title: String, due_at: Option<i64>, classification: String, allow_duplicate: bool) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        // A key of its own each time, so "add anyway" makes a second item.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        today::add_todo(&mut open_store()?, &title, due_at, &classification, allow_duplicate, &format!("todo:typed:{nanos}"), now_secs())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The officer's one step on an item: done, snooze, dismiss, accept or undo.
+#[tauri::command]
+async fn item_act(id: i64, action: String, until: Option<i64>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || today::act(&mut open_store()?, id, &action, until, now_secs()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Starts the executor on demand, pings it, returns its version, and lets it exit.
@@ -863,7 +897,10 @@ pub fn run() {
             audit_verify,
             task_detail,
             task_note_add,
-            task_note_remove
+            task_note_remove,
+            items_list,
+            todo_add,
+            item_act
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]

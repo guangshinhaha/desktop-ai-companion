@@ -8,11 +8,12 @@
 </head>
 <body>
 <main>
+  <section id="today" aria-label="Today"></section>
   <div id="log" role="log" aria-live="polite" aria-label="Conversation"></div>
   <p id="status" role="status"></p>
   <div class="row">
     <input id="ask" type="text" autofocus autocomplete="off" spellcheck="false"
-           placeholder="Ask, or drop a document to summarise" aria-label="Ask the companion">
+           placeholder="Ask, add a reminder, or drop a document" aria-label="Ask the companion">
     <select id="classification" aria-label="Classification of this chat">
       <option value="" selected>Classification</option>
       <option value="official-open">Official (Open)</option>
@@ -23,7 +24,9 @@
     </select>
   </div>
 </main>
+<script src="dates.js"></script>
 <script src="router.js"></script>
+<script src="today.js"></script>
 <script src="chat.js"></script>
 <script src="canvas.js"></script>
 </body>
