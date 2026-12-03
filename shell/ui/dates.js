@@ -1,0 +1,125 @@
+// The local date parser for typed to-dos (#163, TD 2B). Pure: the time is passed in. No model and
+// no network. When it cannot be sure of a date or time it says so, and the officer is asked.
+(function (root) {
+  "use strict";
+
+  const DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+  const SHORT_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+  const MONTH = "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+  const NTH = "\\d{1,2}(?:st|nd|rd|th)?";
+  const DATE = `(?:today|tomorrow|${DAYS.join("|")}|${NTH}\\s+${MONTH}(?:,?\\s+\\d{4})?|${MONTH}\\s+${NTH}(?:,?\\s+\\d{4})?)`;
+  const TIME = "(?:\\d{1,2}(?:[:.]\\d{2})?\\s*[ap]m|\\d{1,2}:\\d{2})";
+  // A date, with its joining word and a time before or after it.
+  const WHEN = `(?:(?:at\\s+)?(?<before>${TIME}),?\\s+)?(?:(?:on|by|at)\\s+)?(?:this\\s+)?(?<date>${DATE})(?![\\p{L}\\p{N}'’/-])(?:,?\\s+(?:at\\s+)?(?<after>${TIME})(?![\\p{L}\\p{N}]))?`;
+  const BARE_HOUR = "\\s+at\\s+\\d{1,4}(?:\\.\\d{2})?(?![\\p{L}\\p{N}:])"; // "at 3": morning or afternoon?
+  const LEADING = new RegExp(`^${WHEN}`, "iu");
+  const TRAILING = new RegExp(`(?<![\\p{L}\\p{N}'’/-])${WHEN}$`, "iu");
+  const TRAILING_BARE_HOUR = new RegExp(`(?<![\\p{L}\\p{N}'’/-])${WHEN}${BARE_HOUR}$`, "iu");
+  const AFTER_BARE_HOUR = new RegExp(`^${BARE_HOUR}`, "iu");
+
+  const REMIND = /^remind\s+me(?![\p{L}\p{N}])/iu;
+  const QUESTION = /^(what|when|which|who|how|why|is|are|do|does|can|could|will)(?![\p{L}\p{N}])/iu;
+  const CHAT_VERB = /^(?:(?:please|pls|kindly)\s+)?(draft|write|summarise|summarize|explain|translate)(?![\p{L}\p{N}])/iu;
+
+  const midnight = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+
+  /** The day a date phrase names, or null for one that does not exist or has passed with its year given. */
+  function dayOf(phrase, now) {
+    const p = phrase.toLowerCase();
+    const plus = (n) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + n);
+    if (p === "today") return plus(0);
+    if (p === "tomorrow") return plus(1);
+    if (DAYS.includes(p)) return plus((DAYS.indexOf(p) - now.getDay() + 7) % 7 || 7);
+    const day = Number(/(?<!\d)\d{1,2}(?!\d)/.exec(p)[0]);
+    const month = SHORT_MONTHS.findIndex((m) => m.toLowerCase() === /[a-z]{3,}/.exec(p)[0].slice(0, 3));
+    const year = /\d{4}/.exec(p);
+    const on = (y) => {
+      const d = new Date(y, month, day);
+      return d.getMonth() === month && d.getDate() === day && d >= midnight(now) ? d : null;
+    };
+    return year ? on(Number(year[0])) : on(now.getFullYear()) || on(now.getFullYear() + 1);
+  }
+
+  function clock(text) {
+    const m = /^(\d{1,2})(?:[:.](\d{2}))?\s*([ap]m)?$/i.exec(text);
+    let hour = Number(m[1]);
+    const minute = Number(m[2] || 0);
+    if (m[3]) {
+      if (hour < 1 || hour > 12) return null;
+      hour = (hour % 12) + (m[3].toLowerCase() === "pm" ? 12 : 0);
+    }
+    return hour < 24 && minute < 60 ? { hour, minute } : null;
+  }
+
+  /**
+   * A typed line as a to-do, or null when it is not one: it starts "remind me", or ends in a date.
+   *   { title, due, recognised, needsTime, remindMe }
+   * `title` may be empty and `due` (epoch seconds) null: each is then a question for the officer.
+   */
+  function parseTodo(text, now) {
+    let body = String(text).trim();
+    const remindMe = REMIND.test(body);
+    if (remindMe) body = body.replace(REMIND, "").trim();
+    else if (body.endsWith("?") || QUESTION.test(body) || CHAT_VERB.test(body)) return null;
+    body = body.replace(/[\s.!?,;]+$/, "");
+
+    const join = (t) => t.replace(/^[\s,:;-]+|[\s,:;-]+$/g, "").replace(/^(?:to|on|by|at)(?![\p{L}\p{N}])\s*/iu, "").trim();
+    const asked = (title, recognised, needsTime) => ({ title, due: null, recognised, needsTime, remindMe });
+
+    let match = remindMe ? LEADING.exec(body) : null;
+    let rest = null;
+    let bareHour = false;
+    if (match) {
+      rest = body.slice(match[0].length);
+      const hour = AFTER_BARE_HOUR.exec(rest);
+      if (hour) { bareHour = true; rest = rest.slice(hour[0].length); }
+      rest = join(rest);
+    } else {
+      match = TRAILING.exec(body);
+      if (!match && remindMe) { match = TRAILING_BARE_HOUR.exec(body); bareHour = !!match; }
+      if (match) {
+        const before = body.slice(0, match.index);
+        const odd = /(?:^|\s)(next|every|each|last)\s*$/i.exec(before);
+        if (odd) {
+          // "next Friday" could be either of two days. "every" and "last" name no day to be reminded on.
+          if (!remindMe && odd[1].toLowerCase() !== "next") return null;
+          return asked(remindMe ? join(body) : body, false, false);
+        }
+        rest = remindMe ? join(before) : before.replace(/[\s,:;-]+$/, "").trim();
+      }
+    }
+    if (!match) return remindMe ? asked(join(body), false, false) : null;
+
+    const day = dayOf(match.groups.date, now);
+    if (!day) return asked(remindMe ? join(body) : body, false, false);
+    const times = [match.groups.before, match.groups.after].filter(Boolean);
+    const time = times.length ? clock(times[0]) : { hour: 9, minute: 0 };
+    if (bareHour || times.length > 1 || !time) return asked(rest, true, true);
+    const due = new Date(day.getFullYear(), day.getMonth(), day.getDate(), time.hour, time.minute);
+    if (due <= now) return asked(rest, true, true);
+    return { title: rest, due: due.getTime() / 1000, recognised: true, needsTime: false, remindMe };
+  }
+
+  /** "Fri 4 Dec, 3:00 pm", with the year when it is not this one. Local time. */
+  function format(epoch, now = new Date()) {
+    const d = new Date(epoch * 1000);
+    const hour = d.getHours();
+    return `${formatDay(d, now)}, ${hour % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${hour < 12 ? "am" : "pm"}`;
+  }
+
+  function formatDay(d, now = new Date()) {
+    const year = d.getFullYear() === now.getFullYear() ? "" : ` ${d.getFullYear()}`;
+    return `${SHORT_DAYS[d.getDay()]} ${d.getDate()} ${SHORT_MONTHS[d.getMonth()]}${year}`;
+  }
+
+  /** Where one-step Snooze goes: tomorrow at 09:00, local time. */
+  function tomorrowNine(now) {
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0).getTime() / 1000;
+  }
+
+  const api = { parseTodo, format, formatDay, tomorrowNine };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  else root.CompanionDates = api;
+})(typeof window !== "undefined" ? window : globalThis);
