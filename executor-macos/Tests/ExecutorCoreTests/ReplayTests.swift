@@ -131,6 +131,20 @@ final class ReplayTaskTests: XCTestCase {
         XCTAssertTrue(t.steps[2].needsApproval)
     }
 
+    func testConstantCommitOptionAsksAndHarmlessConstantDoesNot() throws {
+        func pick(_ option: String) throws -> Bool {
+            try makeTask { steps(&$0) { s in
+                s = [["id": "s1", "say": "Choose Status", "app": "chrome", "action": "select",
+                      "target": ["role": "AXPopUpButton", "label": "Status", "dom_id": "status"],
+                      "value": ["constant": option, "confirmed_no_personal_data": true],
+                      "expect": [["kind": "exists", "target": ["role": "AXPopUpButton", "dom_id": "status"]]],
+                      "consequential": "no"]]
+            } }.steps[0].needsApproval
+        }
+        XCTAssertTrue(try pick("Delete record"))
+        XCTAssertFalse(try pick("Teacher"), "a plain fixed choice in a field step is not gated")
+    }
+
     func testUnknownCountsAsYes() throws {
         let t = try makeTask { steps(&$0) { $0[2]["consequential"] = "unknown" } }
         XCTAssertTrue(t.steps[2].needsApproval)
@@ -468,6 +482,43 @@ final class ReplayerTests: XCTestCase {
         XCTAssertEqual(step, "s1")
     }
 
+    /// A window holding just the choice control, and a task that picks the row's option in it, marked not consequential.
+    private func optionFromInput(role: String, label: String, domId: String, then: [[String: Any]] = []) throws -> (ReplayTask, FakeHost) {
+        let t = try makeTask { steps(&$0) { s in
+            s = [["id": "s1", "say": "Choose in \(label)", "app": "chrome", "action": "select",
+                  "target": ["role": role, "label": label, "dom_id": domId],
+                  "value": ["input": "full_name"],
+                  "expect": [["kind": "value_equals", "input": "full_name"]], "consequential": "no"]] + then
+        } }
+        let h = FakeHost()
+        h.tree = UINode(role: "AXWindow", label: "W", children: [UINode(role: "AXWebArea", children: [
+            UINode(role: role, label: label, domId: domId), UINode(role: "AXButton", label: "Next", domId: "next")])])
+        return (t, h)
+    }
+
+    func testMenuButtonSelectFromInputAsksBeforeChoosing() throws {
+        let (t, h) = try optionFromInput(role: "AXMenuButton", label: "Actions", domId: "actions", then: [
+            ["id": "s2", "say": "Press Next", "app": "chrome", "action": "press",
+             "target": ["role": "AXButton", "label": "Next", "dom_id": "next"],
+             "expect": [["kind": "exists", "target": ["role": "AXButton", "dom_id": "next"]]], "consequential": "no"]])
+        XCTAssertEqual(t.steps.map(\.needsApproval), [true, true])
+        let (r, _) = try replayer(t, h, answers: ["n"])
+        let rep = r.run()
+        XCTAssertFalse(h.actions.contains { $0.hasPrefix("choose:") }, "chosen before any card: \(h.actions)")
+        XCTAssertEqual(rep.outcome, .notApproved(step: "s1"))
+    }
+
+    func testPopUpSelectFromInputAsksBeforeChoosing() throws {
+        let (t, h) = try optionFromInput(role: "AXPopUpButton", label: "Status", domId: "status")
+        let src = ScriptedApproval(["n"])
+        let r = Replayer(task: t, inputs: try makeInputs(t, name: "Delete record"), host: h,
+                         gate: ApprovalGate(source: src, out: { _ in }), ceiling: 1, log: { _ in })
+        let rep = r.run()
+        XCTAssertEqual(src.asked, 1)
+        XCTAssertTrue(h.actions.isEmpty, "chosen before any card: \(h.actions)")
+        XCTAssertEqual(rep.outcome, .notApproved(step: "s1"))
+    }
+
     func testNoStopsTheRunAndNothingIsPressed() throws {
         let t = try makeTask(), h = host()
         let (r, _) = try replayer(t, h, answers: ["n"])
@@ -598,6 +649,16 @@ final class ReplayerTests: XCTestCase {
         XCTAssertTrue(h.waits.isEmpty, "stopped at once, not at the ceiling")
     }
 
+    func testDialogOpenBeforeALaterStepDoesNotSayNothingWasClicked() throws {
+        let t = try makeTask(), h = host()
+        h.onSet = { n, h in if n.domId == "email" { h.tree = withDialog(h.tree!) } }
+        let (r, _) = try replayer(t, h, answers: ["y"], ceiling: 3)
+        let rep = r.run()
+        guard case .diverged(let step, let why) = rep.outcome else { return XCTFail("\(rep.outcome)") }
+        XCTAssertFalse(rep.completed.isEmpty, "\(step): \(why)")
+        XCTAssertFalse(why.contains("nothing was"), why)
+    }
+
     func testDialogAlreadyOpenBeforeAStepStopsTheRun() throws {
         let t = try makeTask(), h = host()
         h.tree = withDialog(provisioningForm())
@@ -619,6 +680,8 @@ final class ReplayerTests: XCTestCase {
         let rep = r.run()
         guard case .diverged(_, let why) = rep.outcome else { return XCTFail() }
         XCTAssertTrue(why.contains("after approval"))
+        XCTAssertEqual(rep.completed, ["s1", "s2"])
+        XCTAssertFalse(why.contains("nothing was"), "two steps had already acted: \(why)")
         XCTAssertFalse(rep.interfaceChanged, "a dialog is not an interface change")
         XCTAssertFalse(h.actions.contains { $0.hasPrefix("press") })
     }
