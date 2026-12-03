@@ -458,6 +458,18 @@ fn stopping_a_recording_yields_the_file_the_review_opens() {
     assert_eq!(d.view()["steps"].as_array().unwrap().len(), 4);
     d.discard();
     assert!(!path.exists());
+
+    // Both sweeps must know the name and folder the recording was really written under.
+    for (what, sweep) in [
+        ("sweep", (|d: &Path| recording::sweep(d, None)) as fn(&Path)),
+        ("sweep at launch", |d: &Path| recording::sweep_at_launch(Some(d.to_path_buf()))),
+    ] {
+        std::fs::write(&path, "{}").unwrap();
+        recording::sweep(&drafts, Some(&path));
+        assert!(path.exists(), "the file to keep was removed");
+        sweep(&drafts);
+        assert!(!path.exists(), "{what} left a recording behind");
+    }
 }
 
 #[test]
@@ -727,6 +739,155 @@ fn a_value_under_a_key_the_format_does_not_have_is_refused_at_save_at_any_depth(
     t["steps"][0]["target"][SECRET] = json!(1);
     assert_eq!(check_task(&t), ["/steps/0/target: a field the format does not have"]);
     assert!(s.task_versions("tsk_ab12cd34").unwrap().is_empty(), "nothing refused was saved");
+}
+
+/// `check_task` must name `problem` for the edited recording, and `save` must refuse it. Asking for
+/// the exact message keeps another check from standing in for the one under test.
+fn refused_for(what: &str, problem: &str, change: impl Fn(&mut Value)) {
+    let mut t = recorded();
+    change(&mut t);
+    let problems = check_task(&t);
+    assert!(problems.iter().any(|p| p == problem), "{what}: {problems:?}");
+    assert!(saved_valid(t, &tmp("refused-for")).is_err(), "{what} was saved");
+}
+
+#[test]
+fn a_step_or_a_value_with_a_key_too_many_is_refused() {
+    refused_for("step key", "/steps/0: a field the format does not have", |t| t["steps"][0]["extra"] = json!(1));
+    // Both keys of each pair are the format's own, so only the value's own rule can refuse them.
+    for (what, v) in [
+        ("an input with a constant", json!({"input":"full_name","constant":"a"})),
+        ("a constant with an input", json!({"constant":"a","confirmed_no_personal_data":true,"input":"full_name"})),
+    ] {
+        refused_for(what, "/steps/0/value: must be an input or a confirmed constant", |t| t["steps"][0]["value"] = v.clone());
+    }
+}
+
+#[test]
+fn each_approval_and_value_rule_refuses_what_breaks_it() {
+    refused_for("consequential", "/steps/2/consequential: must be yes, no or unknown", |t| {
+        t["steps"][2]["consequential"] = json!("maybe")
+    });
+    for (what, approval) in [
+        ("no undoable", json!({"summary":"Press Next"})),
+        ("undoable not a flag", json!({"summary":"Press Next","undoable":"no"})),
+        ("blank summary", json!({"summary":"  ","undoable":false})),
+    ] {
+        refused_for(what, "/steps/2/approval: needs a summary and an undoable flag", |t| {
+            t["steps"][2]["approval"] = approval.clone()
+        });
+    }
+    refused_for("undeclared value input", "/steps/0: uses an input that is not declared", |t| {
+        t["steps"][0]["value"] = json!({"input":"ghost"})
+    });
+    refused_for("undeclared summary input", "/steps/2/approval/summary: names an input that is not declared", |t| {
+        t["steps"][2]["approval"]["summary"] = json!("Press Next with {ghost}")
+    });
+    refused_for("constant with no confirmation", "/steps/0/value: must be an input or a confirmed constant", |t| {
+        t["steps"][0]["value"] = json!({"constant":"a","confirmed_no_personal_data":false})
+    });
+    refused_for("blank constant", "/steps/0/value: a constant cannot be blank", |t| {
+        t["steps"][0]["value"] = json!({"constant":"  ","confirmed_no_personal_data":true})
+    });
+    refused_for("check constant with no confirmation", "/steps/0/expect/0: a constant needs the no-personal-data confirmation", |t| {
+        t["steps"][0]["expect"] = json!([{"kind":"value_equals","constant":"a"}])
+    });
+}
+
+/// The task as `save` would write it now, in a store of its own.
+fn saved(d: &Draft) -> Value {
+    let mut s = open(&tmp("saved"));
+    let (id, v) = d.clone_for_retry().save(&mut s, "officer", NOW).unwrap();
+    serde_json::from_str(&s.task_body(&id, v).unwrap().unwrap()).unwrap()
+}
+
+#[test]
+fn changing_the_mark_builds_keeps_or_removes_the_approval() {
+    let mut d = draft();
+    let mark = |d: &mut Draft, step: &str, value: &str| {
+        edit(d, json!({"op":"set_consequential","step":step,"value":value})).unwrap()
+    };
+    mark(&mut d, "s1", "yes");
+    assert_eq!(step(&saved(&d), "s1")["approval"], json!({"summary":"Type into Full name","undoable":false}));
+
+    let mut t = recorded();
+    t["steps"][3]["approval"] = json!({"summary":"Create it","undoable":true});
+    let mut d = Draft::from_json(&t.to_string(), None).unwrap();
+    mark(&mut d, "s4", "yes");
+    assert_eq!(step(&saved(&d), "s4")["approval"], json!({"summary":"Create it","undoable":true}), "kept");
+    mark(&mut d, "s4", "no");
+    assert!(step(&saved(&d), "s4").get("approval").is_none(), "removed");
+    mark(&mut d, "s4", "yes");
+    assert_eq!(step(&saved(&d), "s4")["approval"], json!({"summary":"Press Create account","undoable":false}));
+}
+
+#[test]
+fn only_a_typed_or_chosen_value_becomes_a_constant() {
+    for (action, change) in [
+        // A value on a press is the wrong shape, but only the action rule may be what answers.
+        ("press", json!({"value":{"input":"full_name"}})),
+        ("read_value", json!({"into":"full_name"})),
+    ] {
+        let mut t = recorded();
+        t["steps"][2]["action"] = json!(action);
+        for (k, v) in change.as_object().unwrap() {
+            t["steps"][2][k] = v.clone();
+        }
+        let mut d = Draft::from_json(&t.to_string(), None).unwrap();
+        let err = edit(&mut d, json!({"op":"mark_constant","step":"s3","value":"a","confirmed_no_personal_data":true}));
+        assert_eq!(err.unwrap_err(), "only a typed or chosen value can be a constant", "{action}");
+    }
+}
+
+/// Every place in `v`, as a JSON path, whose key or text holds `needle`.
+fn holders(v: &Value, needle: &str, at: &str, out: &mut Vec<String>) {
+    match v {
+        Value::String(s) if s.contains(needle) => out.push(at.to_string()),
+        Value::Array(a) => a.iter().enumerate().for_each(|(i, c)| holders(c, needle, &format!("{at}/{i}"), out)),
+        Value::Object(o) => {
+            for (k, c) in o {
+                assert!(!k.contains(needle), "a key under {at} holds the value");
+                holders(c, needle, &format!("{at}/{k}"), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn a_new_constant_is_saved_in_its_own_value_and_check_and_nowhere_else() {
+    let mut t = recorded();
+    // A summary on the same step, and one that the removed input leaves empty.
+    t["steps"][0]["consequential"] = json!("yes");
+    t["steps"][0]["approval"] = json!({"summary":"Fill in {full_name}","undoable":false});
+    t["steps"][2]["approval"]["summary"] = json!("{full_name}");
+    let mut d = Draft::from_json(&t.to_string(), None).unwrap();
+    edit(&mut d, json!({"op":"mark_constant","step":"s1","value":SECRET,"confirmed_no_personal_data":true})).unwrap();
+    let body = saved(&d);
+    let mut at = vec![];
+    holders(&body, SECRET, "", &mut at);
+    at.sort();
+    assert_eq!(at, ["/steps/0/expect/0/constant", "/steps/0/value/constant"]);
+    // The check now compares with the constant, and the input nothing uses is gone.
+    assert_eq!(
+        step(&body, "s1")["expect"],
+        json!([{"kind":"value_equals","constant":SECRET,"confirmed_no_personal_data":true}])
+    );
+    let names: Vec<&str> = body["inputs"].as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["email"]);
+    assert!(validate(&body.to_string(), &tmp("constant-places")).0);
+}
+
+/// Without this, a validator that passes everything would leave the checks above looking green.
+#[test]
+fn the_validator_these_tests_rely_on_refuses_a_typed_value() {
+    let dir = tmp("validator");
+    let mut t = recorded();
+    assert!(validate(&t.to_string(), &dir).0);
+    t["steps"][0]["target"]["value"] = json!(SECRET);
+    let (ok, text) = validate(&t.to_string(), &dir);
+    assert!(!ok, "{text}");
+    assert!(text.contains("/steps/0/target/value"), "{text}");
 }
 
 #[test]
