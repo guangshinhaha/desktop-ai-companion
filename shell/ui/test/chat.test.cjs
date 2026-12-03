@@ -295,6 +295,7 @@ test("a typed answer to 'When?' is read by the same parser; anything else asks a
   await t.say("remind me to water the plants");
   await t.say("next Friday");
   assert.match(t.log(), /did not catch a date/);
+  assert.ok(t.ui.log.children.at(-1).children.includes(t.field("Day")), "the picker stays at the bottom");
   await t.say("on Friday");
   assert.ok(t.log().includes("Fri 4 Dec, 9:00 am"), t.log());
   await t.say("yes");

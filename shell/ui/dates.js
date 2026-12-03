@@ -61,7 +61,7 @@
   function parseTodo(text, now) {
     let body = String(text).trim();
     const remindMe = REMIND.test(body);
-    if (remindMe) body = body.replace(REMIND, "").trim();
+    if (remindMe) body = body.replace(REMIND, "").replace(/^[\s,:;-]+/, "").trim();
     else if (body.endsWith("?") || QUESTION.test(body) || CHAT_VERB.test(body)) return null;
     body = body.replace(/[\s.!?,;]+$/, "");
 

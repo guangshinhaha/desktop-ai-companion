@@ -18,6 +18,8 @@
 
   const SUMMARY_PROMPT = (name, text) => `Summarise this document in a few short paragraphs, then list any actions or deadlines it mentions.\n\nDocument: ${name}\n\n---\n${text}`;
 
+  const CARDS = ["todo_when", "todo_confirm", "todo_duplicate"];
+
   function createChat(doc, api, ui, opts = {}) {
     // ui: { input, select, log, status }. opts: { now, onTodoAdded }
     const now = opts.now || (() => new Date());
@@ -44,12 +46,9 @@
     }
 
     function draw() {
-      const nodes = [];
-      for (const t of turns) {
-        nodes.push(el("p", t.text, { "data-role": t.role }));
-        // Only the question still being asked has controls.
-        if (t.card && t.card === flow) nodes.push(card(t.card));
-      }
+      const nodes = turns.map((t) => el("p", t.text, { "data-role": t.role }));
+      // Only the question still being asked has controls, and they stay at the bottom.
+      if (flow && CARDS.includes(flow.kind)) nodes.push(card(flow));
       ui.log.replaceChildren(...nodes);
       ui.log.scrollTop = ui.log.scrollHeight;
       if (turns.length) open();
@@ -248,8 +247,8 @@
     // A to-do flow is { kind, title, due, dated }. `dated` is true once the officer has given a date
     // or chosen none.
 
-    function reply(text, card) {
-      turns.push({ role: "assistant", text, card });
+    function reply(text) {
+      turns.push({ role: "assistant", text });
       draw();
     }
 
@@ -258,8 +257,8 @@
       const kind = !todo.title ? "todo_title" : !todo.dated ? "todo_when" : "todo_confirm";
       flow = { kind, title: todo.title, due: todo.due, dated: todo.dated };
       if (kind === "todo_title") return reply("What should I remind you about?");
-      if (kind === "todo_when") return reply("When? Pick a day and time, or type one such as Friday, tomorrow 3pm or 5 Dec.", flow);
-      reply(`Add this to-do? ${flow.due === null ? "No date" : D.format(flow.due, now())}.`, flow);
+      if (kind === "todo_when") return reply("When? Pick a day and time, or type one such as Friday, tomorrow 3pm or 5 Dec.");
+      reply(`Add this to-do? ${flow.due === null ? "No date" : D.format(flow.due, now())}.`);
     }
 
     function startTodo(todo, text) {
@@ -293,7 +292,7 @@
       busy = false;
       if (r.duplicate) {
         flow = { kind: "todo_duplicate", title, due: f.due, dated: true };
-        reply("You already have this.", flow);
+        reply("You already have this.");
         return true;
       }
       flow = null;

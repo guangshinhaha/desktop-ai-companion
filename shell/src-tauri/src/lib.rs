@@ -104,11 +104,13 @@ async fn chat_attach(path: String) -> Result<serde_json::Value, String> {
     .map_err(|_| extract::ExtractError::Unreadable.plain().to_string())?
 }
 
-/// The canvas starts as one input; the first chat message opens it up to show the conversation.
+/// The canvas starts as one input; today's list and the conversation open it up. Centred again, so
+/// the input at the bottom stays on a small screen.
 #[tauri::command]
 fn expand_canvas(app: AppHandle) {
     if let Some(w) = app.get_webview_window(CANVAS) {
         let _ = w.set_size(tauri::LogicalSize::new(560.0, 520.0));
+        let _ = w.center();
     }
 }
 

@@ -18,6 +18,7 @@ const is = (text, title, due, now) => {
 test("remind me with a weekday: title, and 09:00 that day", () => {
   is("remind me Friday to send the return", "send the return", [2026, 12, 4, 9, 0]);
   is("Remind me to send the return on Friday.", "send the return", [2026, 12, 4, 9, 0]);
+  is("Remind me, tomorrow at 3pm, to send the return", "send the return", [2026, 12, 4, 15, 0]);
 });
 
 test("a line ending in a date is a to-do", () => {
