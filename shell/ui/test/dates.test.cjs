@@ -69,6 +69,54 @@ test("what the parser cannot be sure of is a question, never a guess", () => {
   }
 });
 
+test("a time that cannot be read is asked for, never turned into 09:00", () => {
+  for (const [t, title] of [
+    ["remind me tomorrow 3 to call mum", "call mum"],
+    ["remind me tomorrow, 3, to call mum", "call mum"],
+    ["remind me tomorrow 1500 to call mum", "call mum"],
+    ["remind me tomorrow 3ish to call mum", "call mum"],
+    ["remind me tomorrow around 3 to call mum", "call mum"],
+    ["remind me tomorrow morning to call mum", "call mum"],
+    ["remind me Friday in the afternoon to call mum", "call mum"],
+    ["remind me tomorrow at noon to call mum", "call mum"],
+    ["remind me to call mum tomorrow morning", "call mum"],
+    ["remind me to call mum tomorrow 3", "call mum"],
+    ["call mum tomorrow at 3", "call mum"],
+    ["call mum tomorrow 3", "call mum"],
+    ["call mum Friday evening", "call mum"],
+    // Not clearly apart from the rest, so the words stay in the title for the officer to see.
+    ["remind me tomorrow 3 forms are due", "3 forms are due"],
+    ["remind me Friday morning briefing prep", "morning briefing prep"],
+    // A time said away from the date is not dropped for 09:00 either.
+    ["remind me tomorrow to call mum at 3", "call mum at 3"],
+    ["remind me tomorrow to call mum at 3pm", "call mum at 3pm"],
+    ["remind me tomorrow to call mum in the evening", "call mum in the evening"],
+    ["call mum at 3 on Friday", "call mum at 3"],
+  ]) {
+    const p = parse(t);
+    assert.ok(p, `${t}: a to-do`);
+    assert.deepEqual([p.title, p.due, p.recognised, p.needsTime], [title, null, true, true], t);
+  }
+  assert.deepEqual([parse("tomorrow morning").title, parse("tomorrow at 3").title], ["", ""]);
+});
+
+test("a number that is plainly not a time leaves 09:00 alone", () => {
+  is("remind me Friday 3rd floor booking", "3rd floor booking", [2026, 12, 4, 9, 0]);
+  is("remind me tomorrow to buy 3 made-up pens", "buy 3 made-up pens", [2026, 12, 4, 9, 0]);
+  is("review made-up chapter 3 tomorrow", "review made-up chapter 3", [2026, 12, 4, 9, 0]);
+});
+
+test("a request to chat that ends in a date is not a to-do", () => {
+  for (const t of [
+    "look up the weather for tomorrow", "help me plan tomorrow", "see you tomorrow", "tell me about today",
+    "please show me the plan for Friday", "give us ideas for 5 Dec", "find me a slot tomorrow at 3",
+    "search the notes from today", "list what I owe on Friday", "help with the agenda for Friday",
+  ]) assert.equal(parse(t), null, t);
+  // Only as an opener to the assistant: "tell" or "help" someone else is still a to-do.
+  for (const t of ["tell Sam about the made-up meeting tomorrow", "help Sam move the made-up desk Friday"]) assert.ok(parse(t), t);
+  assert.ok(parse("remind me tomorrow to look up the weather"), "'remind me' is always a to-do");
+});
+
 test("today with no time, or a time already gone, asks for the time", () => {
   const late = parse("remind me today to water the plants");
   assert.deepEqual([late.title, late.due, late.recognised, late.needsTime], ["water the plants", null, true, true]);

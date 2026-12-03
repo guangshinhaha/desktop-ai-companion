@@ -195,10 +195,11 @@ const tick = () => new Promise((r) => setImmediate(r));
 function todos({ reply } = {}) {
   const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
   const calls = { send: [], add: [], added: 0 };
+  const sent = [];
   const api = {
     expand() {},
     tasks: async () => [],
-    send: async (c, m, on) => { calls.send.push(c); on("Sure."); return { ok: true }; },
+    send: async (c, m, on) => { calls.send.push(c); sent.push(m.at(-1).content); on("Sure."); return { ok: true }; },
     todoAdd: async (todo) => { calls.add.push({ ...todo }); return reply ? reply(todo, calls.add.length) : { added: calls.add.length }; },
   };
   const chat = createChat(fakeDoc, api, ui, { now: () => NOW, onTodoAdded: () => { calls.added++; } });
@@ -208,7 +209,7 @@ function todos({ reply } = {}) {
   const press = async (label) => { const b = button(label); assert.ok(b, `a ${label} button`); b.click(); await tick(); };
   const field = (label) => nodes().find((n) => n.attrs["aria-label"] === label);
   const log = () => ui.log.children.map((c) => c.textContent).join("\n");
-  return { chat, ui, calls, say, button, press, field, log };
+  return { chat, ui, calls, sent, say, button, press, field, log };
 }
 
 for (const [typed, title, date] of [
@@ -397,6 +398,55 @@ test("a new request instead of an answer drops the card and says nothing was add
   await t.say("hello");
   assert.equal(t.calls.add.length, 0);
   assert.equal(t.ui.input.value, "hello", "chat refused it for want of a classification: the text is kept");
+  assert.equal(t.calls.send.length, 0);
+});
+
+test("a line taken for a to-do only by its date can be sent to chat instead, as typed", async () => {
+  for (const choose of [(t) => t.press("Ask chat instead"), (t) => t.say("chat")]) {
+    const t = todos();
+    t.ui.select.value = "official-open";
+    await t.say("book the made-up room tomorrow");
+    await choose(t);
+    await tick();
+    assert.equal(t.calls.send.length, 1);
+    assert.equal(t.sent[0], "book the made-up room tomorrow");
+    assert.equal(t.button("Add"), undefined, "the card is gone");
+    assert.equal(t.calls.add.length, 0);
+    await t.say("what did you do?");
+    assert.match(t.ui.log.children.at(-1).textContent, /chat path: your request went to chat/);
+  }
+});
+
+test("'Ask chat instead' with no classification sends nothing and keeps the card", async () => {
+  const t = todos();
+  await t.say("book the made-up room tomorrow at 3");
+  await t.press("Ask chat instead");
+  assert.match(t.ui.status.textContent, /classification/);
+  assert.ok(t.field("Day"), "still asking");
+  assert.equal(t.calls.send.length, 0);
+  await t.say("what did you do?");
+  assert.match(t.ui.log.children.at(-1).textContent, /to-do path.*not added it/);
+  t.ui.select.value = "official-open";
+  await t.press("Ask chat instead");
+  assert.equal(t.calls.send.length, 1);
+});
+
+test("a 'remind me' line is never offered to chat", async () => {
+  const t = todos();
+  t.ui.select.value = "official-open";
+  await t.say("remind me Friday to send the return");
+  assert.equal(t.button("Ask chat instead"), undefined);
+  await t.say("chat");
+  assert.equal(t.calls.send.length, 0);
+});
+
+test("a time that cannot be read on the 'When?' card says what is needed", async () => {
+  const t = todos();
+  await t.say("remind me to water the plants");
+  await t.say("tomorrow at 3");
+  assert.match(t.ui.log.children.at(-1).textContent + t.log(), /such as 3pm or 15:00/);
+  assert.ok(t.field("Day"));
+  assert.equal(t.calls.add.length, 0);
   assert.equal(t.calls.send.length, 0);
 });
 
