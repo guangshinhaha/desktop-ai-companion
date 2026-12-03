@@ -97,6 +97,58 @@ final class AuditVerifierTests: XCTestCase {
         XCTAssertEqual(AuditVerifier.topLevelKeys(#"{"a":"\"a\" : 1","b" : ["a",{"a":1}],"c":"x\\"}"#), ["a", "b", "c"])
     }
 
+    /// Foundation's JSON parser drops a U+FEFF at the start of a string; other readers keep it.
+    func testALeadingFEFFInAKeyOrValueIsNotDropped() throws {
+        let raw = "\u{FEFF}", escaped = "\\uFEFF"
+        for mark in [raw, escaped] {
+            for (from, to) in [("\"officer\":", "\"\(mark)officer\":"), ("\"officer\":\"", "\"officer\":\"\(mark)"),
+                               ("\"shown\":\"", "\"shown\":\"\(mark)")] {
+                var l = try fixture()
+                XCTAssertTrue(l[2].contains(from), from)
+                l[2] = l[2].replacingOccurrences(of: from, with: to)
+                if case .ok = AuditVerifier.verify(lines: l) { XCTFail("\(to) passed, raw=\(mark == raw)") }
+            }
+            var control = try fixture()
+            control[0] = control[0].replacingOccurrences(of: "\"head_seq\":", with: "\"\(mark)head_seq\":")
+            if case .ok = AuditVerifier.verify(lines: control) { XCTFail("control line key passed, raw=\(mark == raw)") }
+        }
+    }
+
+    func testAControlLineWithAnExtraOrRepeatedKeyIsUnreadable() throws {
+        for tail in [",\"note\":\"hi\"}", ",\"head_seq\":5}", ",\"head_seq\":4}", ",\"\\u0068ead_seq\":5}"] {
+            var l = try fixture()
+            l[0] = String(l[0].dropLast()) + tail
+            guard case .unreadable = AuditVerifier.verify(lines: l) else { return XCTFail(tail) }
+        }
+    }
+
+    func testASequenceNumberAtTheLimitIsUnreadableNotACrash() throws {
+        let f = try fixture()
+        let max = String(Int64.max)
+        for bad in [max, "9223372036854775808", "1e2"] {
+            var l = f
+            XCTAssertTrue(l[0].contains("\"anchor_seq\":0"))
+            l[0] = l[0].replacingOccurrences(of: "\"anchor_seq\":0", with: "\"anchor_seq\":\(bad)")
+            guard case .unreadable = AuditVerifier.verify(lines: l) else { return XCTFail("anchor_seq \(bad)") }
+        }
+        // A record that holds the largest number and otherwise follows the anchor: `seq` is not hashed.
+        var l = [f[0], f[1]]
+        l[0] = l[0].replacingOccurrences(of: "\"anchor_seq\":0", with: "\"anchor_seq\":\(Int64.max - 1)")
+        XCTAssertTrue(l[1].contains("\"seq\":1,"))
+        l[1] = l[1].replacingOccurrences(of: "\"seq\":1,", with: "\"seq\":\(max),")
+        guard case .unreadable = AuditVerifier.verify(lines: l) else { return XCTFail("record seq \(max)") }
+    }
+
+    func testATrailingCommaFails() throws {
+        for line in [0, 2] {
+            for tail in [",}", " , }"] {
+                var l = try fixture()
+                l[line] = String(l[line].dropLast()) + tail
+                if case .ok = AuditVerifier.verify(lines: l) { XCTFail("line \(line) \(tail) passed") }
+            }
+        }
+    }
+
     func testDeletingAMiddleRecordAndRenumberingFails() throws {
         // `seq` is not hashed, so only the `prev_hash` link can see this edit.
         var l = try fixture()
