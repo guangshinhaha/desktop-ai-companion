@@ -61,6 +61,7 @@ test("what the parser cannot be sure of is a question, never a guess", () => {
     assert.deepEqual([p.due, p.recognised], [null, false], t);
     assert.ok(p.title, t);
   }
+  assert.deepEqual([parse("next Friday").title, parse("remind me next Friday").title], ["", ""]);
   for (const t of ["remind me tomorrow at 3 to call", "remind me to call tomorrow at 3"]) {
     const p = parse(t);
     assert.deepEqual([p.due, p.needsTime], [null, true], t);

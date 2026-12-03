@@ -85,6 +85,7 @@
         if (odd) {
           // "next Friday" could be either of two days. "every" and "last" name no day to be reminded on.
           if (!remindMe && odd[1].toLowerCase() !== "next") return null;
+          if (!join(before.slice(0, odd.index))) return asked("", false, false); // nothing but the date phrase
           return asked(remindMe ? join(body) : body, false, false);
         }
         rest = remindMe ? join(before) : before.replace(/[\s,:;-]+$/, "").trim();

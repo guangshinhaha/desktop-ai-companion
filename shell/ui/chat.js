@@ -2,19 +2,25 @@
 // open; the Rust side saves each answered turn to the local chat table. This file keeps nothing in
 // the browser (no web storage, no cookies) and builds the page with text nodes only.
 //
+// A typed to-do (#163) is handled here too: nothing about it goes to chat.
+//
 // Rules the tests pin down:
 // - No classification set: nothing is sent, and what the officer typed stays in the input.
 // - Refused or failed: the turn is taken back off the screen and the input is left as it was.
 // - A dropped document asks for a summary; if it cannot be sent yet it waits for the officer.
+// - A to-do is added only when the officer says so, with a title and a date they gave or declined.
 (function (root) {
   "use strict";
 
-  const R = typeof module !== "undefined" && module.exports ? require("./router.js") : root.CompanionRouter;
+  const node = typeof module !== "undefined" && module.exports;
+  const R = node ? require("./router.js") : root.CompanionRouter;
+  const D = node ? require("./dates.js") : root.CompanionDates;
 
   const SUMMARY_PROMPT = (name, text) => `Summarise this document in a few short paragraphs, then list any actions or deadlines it mentions.\n\nDocument: ${name}\n\n---\n${text}`;
 
-  function createChat(doc, api, ui) {
-    // ui: { input, select, log, status }
+  function createChat(doc, api, ui, opts = {}) {
+    // ui: { input, select, log, status }. opts: { now, onTodoAdded }
+    const now = opts.now || (() => new Date());
     let messages = []; // what the service has seen and answered
     let turns = []; // what the officer sees: { role, text }
     let pendingDoc = null; // a dropped document not yet sent
@@ -38,7 +44,14 @@
     }
 
     function draw() {
-      ui.log.replaceChildren(...turns.map((t) => el("p", t.text, { "data-role": t.role })));
+      const nodes = [];
+      for (const t of turns) {
+        nodes.push(el("p", t.text, { "data-role": t.role }));
+        // Only the question still being asked has controls.
+        if (t.card && t.card === flow) nodes.push(card(t.card));
+      }
+      ui.log.replaceChildren(...nodes);
+      ui.log.scrollTop = ui.log.scrollHeight;
       if (turns.length) open();
     }
 
@@ -231,9 +244,171 @@
       return collect();
     }
 
+    // ---- typed to-dos ----
+    // A to-do flow is { kind, title, due, dated }. `dated` is true once the officer has given a date
+    // or chosen none.
+
+    function reply(text, card) {
+      turns.push({ role: "assistant", text, card });
+      draw();
+    }
+
+    /** Asks for whatever is still missing, or shows the card to confirm. */
+    function askTodo(todo) {
+      const kind = !todo.title ? "todo_title" : !todo.dated ? "todo_when" : "todo_confirm";
+      flow = { kind, title: todo.title, due: todo.due, dated: todo.dated };
+      if (kind === "todo_title") return reply("What should I remind you about?");
+      if (kind === "todo_when") return reply("When? Pick a day and time, or type one such as Friday, tomorrow 3pm or 5 Dec.", flow);
+      reply(`Add this to-do? ${flow.due === null ? "No date" : D.format(flow.due, now())}.`, flow);
+    }
+
+    function startTodo(todo, text) {
+      lastRequest = { path: "todo", state: "waiting" };
+      turns.push({ role: "user", text });
+      askTodo({ title: todo.title, due: todo.due, dated: todo.recognised && !todo.needsTime });
+    }
+
+    function dropTodo(said) {
+      flow = null;
+      lastRequest.state = "dropped";
+      say("");
+      reply(said);
+    }
+
+    async function addTodo(f, allowDuplicate) {
+      if (busy) return false;
+      const title = (f.titleField ? f.titleField.value : f.title).trim();
+      if (!title) { say("A to-do needs a title.", true); return false; }
+      f.title = title;
+      busy = true;
+      say("");
+      let r;
+      try {
+        r = await api.todoAdd({ title, dueAt: f.due, classification: classification(), allowDuplicate });
+      } catch (e) {
+        busy = false;
+        say("Could not add that. Try again.", true);
+        return false;
+      }
+      busy = false;
+      if (r.duplicate) {
+        flow = { kind: "todo_duplicate", title, due: f.due, dated: true };
+        reply("You already have this.", flow);
+        return true;
+      }
+      flow = null;
+      const date = f.due === null ? null : D.format(f.due, now());
+      lastRequest = { path: "todo", state: "added", date };
+      reply(`Added: ${title}, ${date || "no date"}.`);
+      if (opts.onTodoAdded) opts.onTodoAdded();
+      return true;
+    }
+
+    function setDue(f, due) {
+      if (due !== null && due <= now().getTime() / 1000) { say("That time has passed. Pick a later one.", true); return; }
+      say("");
+      askTodo({ title: f.title, due, dated: true });
+    }
+
+    function select(label, options, chosen) {
+      const s = el("select", "", { "aria-label": label });
+      s.replaceChildren(...options.map(([value, text]) => el("option", text, { value })));
+      s.value = chosen;
+      return s;
+    }
+
+    function button(f, label, press) {
+      const b = el("button", label, { type: "button" });
+      // A button on a card that has been replaced does nothing.
+      b.addEventListener("click", () => { if (flow === f && !busy) press(); });
+      return b;
+    }
+
+    // Built once per question, so what the officer has picked survives a redraw.
+    function card(f) {
+      if (f.element) return f.element;
+      const box = el("div", "", { class: "card" });
+      const cancel = button(f, "Cancel", () => dropTodo("OK. I did not add it."));
+      if (f.kind === "todo_when") {
+        const today = now();
+        const days = [];
+        for (let i = 0; i < 60; i++) {
+          const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() + i);
+          days.push([`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`, D.formatDay(d, today)]);
+        }
+        const times = [];
+        for (let m = 0; m < 24 * 60; m += 30) {
+          const value = `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+          times.push([value, value]);
+        }
+        const day = select("Day", days, days[0][0]);
+        const time = select("Time", times, "09:00");
+        const set = button(f, "Set", () => {
+          const [y, mo, d] = day.value.split("-").map(Number);
+          const [h, mi] = time.value.split(":").map(Number);
+          setDue(f, new Date(y, mo, d, h, mi).getTime() / 1000);
+        });
+        box.replaceChildren(day, time, set, button(f, "No date", () => setDue(f, null)), cancel);
+      } else if (f.kind === "todo_confirm") {
+        const title = el("input", "", { type: "text", "aria-label": "To-do title", autocomplete: "off" });
+        title.value = f.title;
+        title.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing && flow === f) addTodo(f, false); });
+        f.titleField = title;
+        const change = button(f, "Change", () => { say(""); askTodo({ title: title.value.trim(), due: null, dated: false }); });
+        box.replaceChildren(title, button(f, "Add", () => addTodo(f, false)), change, cancel);
+      } else {
+        box.replaceChildren(button(f, "Add anyway", () => addTodo(f, true)), cancel);
+      }
+      f.element = box;
+      return box;
+    }
+
+    /** The officer typed instead of pressing a button. */
+    async function continueTodo(text) {
+      const f = flow;
+      if (R.isWhatDidYouDo(text)) { local(text, whatDidYouDo()); return true; }
+      const word = R.norm(text);
+      if (word === "cancel" || (f.kind !== "todo_title" && R.isNo(text))) {
+        turns.push({ role: "user", text });
+        dropTodo("OK. I did not add it.");
+        return true;
+      }
+      const parsed = D.parseTodo(text, now());
+      if (f.kind === "todo_title") {
+        turns.push({ role: "user", text });
+        const own = parsed && parsed.remindMe ? parsed : null;
+        const dated = !!own && own.recognised && !own.needsTime;
+        askTodo({ title: own ? own.title : text, due: dated ? own.due : f.due, dated: dated || f.dated });
+        return true;
+      }
+      if (f.kind === "todo_when") {
+        // A line with its own words in it is a new request, not an answer.
+        if (!(parsed && (parsed.remindMe || (parsed.recognised && parsed.title)))) {
+          turns.push({ role: "user", text });
+          if (word === "no date") { setDue(f, null); return true; }
+          if (parsed && parsed.recognised && !parsed.needsTime) { setDue(f, parsed.due); return true; }
+          reply("I did not catch a date and time. Pick them above, type something like Friday, tomorrow 3pm or 5 Dec, or say cancel.");
+          return true;
+        }
+      } else if (R.isYes(text)) {
+        turns.push({ role: "user", text });
+        return addTodo(f, f.kind === "todo_duplicate");
+      }
+      flow = null;
+      lastRequest.state = "dropped";
+      reply(`I did not add "${f.title}".`);
+      const ok = await ask(text);
+      if (!ok && !ui.input.value) ui.input.value = text;
+      return ok;
+    }
+
     function whatDidYouDo() {
       const r = lastRequest;
       if (!r) return "I have not done anything yet.";
+      if (r.path === "todo") {
+        if (r.state === "added") return `I took the to-do path: I added it ${r.date ? `for ${r.date}` : "with no date"}. Nothing went to chat.`;
+        return `I took the to-do path, but ${r.state === "waiting" ? "I have not added it yet" : "I did not add it"}. Nothing went to chat.`;
+      }
       if (r.path === "chat") return r.sent ? "I took the chat path: your request went to chat." : "I took the chat path, but it was not sent.";
       if (r.path === "task") {
         const how = r.started ? `ran it (${r.outcome})` : r.outcome ? `${r.outcome}, so it did not run` : "offered it, and it has not run";
@@ -248,11 +423,12 @@
       if (!text || busy) return false;
       const clear = () => { if (given === undefined) ui.input.value = ""; };
       say("");
-      if (flow) { clear(); return continueFlow(text); }
+      if (flow) { clear(); return flow.kind.startsWith("todo_") ? continueTodo(text) : continueFlow(text); }
       if (R.isWhatDidYouDo(text)) { clear(); local(text, whatDidYouDo()); return true; }
       let tasks = [];
       try { tasks = (await api.tasks()) || []; } catch (e) { tasks = []; }
-      const r = R.route(text, tasks);
+      const r = R.route(text, tasks, now());
+      if (r.path === "todo") { clear(); startTodo(r.todo, text); return true; }
       if (r.path === "task") { clear(); offerTask(r.task, r.explicit, text); return true; }
       if (r.path === "none") {
         clear();
@@ -308,54 +484,59 @@
     };
   }
 
-  if (typeof module !== "undefined" && module.exports) module.exports = { createChat, SUMMARY_PROMPT };
+  /** The page's calls into Rust. */
+  function tauriApi(invoke, Channel) {
+    return {
+      expand: () => invoke("expand_canvas"),
+      todoAdd: ({ title, dueAt, classification, allowDuplicate }) => invoke("todo_add", { title, dueAt, classification, allowDuplicate }),
+      async send(classification, messages, onChunk) {
+        const ch = new Channel();
+        ch.onmessage = (m) => m && typeof m.text === "string" && onChunk(m.text);
+        try {
+          await invoke("chat_send", { classification, messages, onEvent: ch });
+          return { ok: true };
+        } catch (e) {
+          return { ok: false, error: e && typeof e === "object" ? e : { message: String(e) } };
+        }
+      },
+      async tasks() {
+        return invoke("task_catalog");
+      },
+      async replay(task, inputs, officer) {
+        try {
+          const r = await invoke("replay_start", { taskId: task.id, version: task.version, inputs, officer, pid: null });
+          return { ok: true, outcome: r && r.outcome };
+        } catch (e) {
+          return { ok: false, message: typeof e === "string" ? e : "The task could not be started." };
+        }
+      },
+      async record(bundle) {
+        try {
+          await invoke("record_start", { appBundle: bundle });
+          return { ok: true };
+        } catch (e) {
+          return { ok: false, message: typeof e === "string" ? e : "Recording could not start." };
+        }
+      },
+      async attach(path) {
+        try {
+          const r = await invoke("chat_attach", { path });
+          return { ok: true, name: r.name, text: r.text };
+        } catch (e) {
+          return { ok: false, message: String(e) };
+        }
+      },
+    };
+  }
+
+  if (typeof module !== "undefined" && module.exports) module.exports = { createChat, tauriApi, SUMMARY_PROMPT };
   else {
     root.addEventListener("DOMContentLoaded", () => {
       const tauri = root.__TAURI__;
       const invoke = tauri.core.invoke;
       const d = root.document;
       const ui = { input: d.getElementById("ask"), select: d.getElementById("classification"), log: d.getElementById("log"), status: d.getElementById("status") };
-      const api = {
-        expand: () => invoke("expand_canvas"),
-        async send(classification, messages, onChunk) {
-          const ch = new tauri.core.Channel();
-          ch.onmessage = (m) => m && typeof m.text === "string" && onChunk(m.text);
-          try {
-            await invoke("chat_send", { classification, messages, onEvent: ch });
-            return { ok: true };
-          } catch (e) {
-            return { ok: false, error: e && typeof e === "object" ? e : { message: String(e) } };
-          }
-        },
-        async tasks() {
-          return invoke("task_catalog");
-        },
-        async replay(task, inputs, officer) {
-          try {
-            const r = await invoke("replay_start", { taskId: task.id, version: task.version, inputs, officer, pid: null });
-            return { ok: true, outcome: r && r.outcome };
-          } catch (e) {
-            return { ok: false, message: typeof e === "string" ? e : "The task could not be started." };
-          }
-        },
-        async record(bundle) {
-          try {
-            await invoke("record_start", { appBundle: bundle });
-            return { ok: true };
-          } catch (e) {
-            return { ok: false, message: typeof e === "string" ? e : "Recording could not start." };
-          }
-        },
-        async attach(path) {
-          try {
-            const r = await invoke("chat_attach", { path });
-            return { ok: true, name: r.name, text: r.text };
-          } catch (e) {
-            return { ok: false, message: String(e) };
-          }
-        },
-      };
-      const chat = createChat(d, api, ui);
+      const chat = createChat(d, tauriApi(invoke, tauri.core.Channel), ui);
       ui.input.addEventListener("keydown", (e) => {
         if (e.key === "Enter" && !e.isComposing) chat.ask();
       });
