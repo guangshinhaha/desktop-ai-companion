@@ -412,6 +412,62 @@ impl ActiveRun {
     }
 }
 
+/// Where the shell keeps its one run.
+pub type Slot = Mutex<Option<ActiveRun>>;
+
+/// The run slot, even if a run panicked while holding it: a poisoned lock must not leave the slot stuck.
+pub fn with_slot<T>(slot: &Slot, f: impl FnOnce(&mut Option<ActiveRun>) -> T) -> T {
+    let mut g = slot.lock().unwrap_or_else(|p| p.into_inner());
+    f(&mut g)
+}
+
+/// The system-wide stop shortcut, behind a seam so the order it and the slot are taken in is tested headless.
+/// Neither call may be made with the slot locked: the real ones wait for the main thread, which takes that lock.
+pub trait StopKey {
+    /// False if it could not be registered.
+    fn register(&self) -> bool;
+    fn unregister(&self);
+}
+
+/// Claims the slot for a run, then registers the shortcut. Refused while another run is live, leaving that
+/// run's shortcut alone. `guard` is made as soon as the slot is ours, so a panic after it can give it back.
+pub fn begin_run<G>(slot: &Slot, progress: Progress, key: &impl StopKey, guard: impl FnOnce() -> G) -> Result<G, String> {
+    let taken = with_slot(slot, |s| {
+        if s.as_ref().is_some_and(|r| r.is_live()) {
+            return true;
+        }
+        *s = Some(ActiveRun::new(progress));
+        false
+    });
+    if taken {
+        return Err("a replay is already running".into());
+    }
+    let guard = guard();
+    // Failing to register (another app holds it) leaves the window's Stop button and Escape; the view says so.
+    let registered = key.register();
+    with_slot(slot, |s| {
+        if let Some(r) = s.as_mut() {
+            r.progress.set_shortcut(registered);
+        }
+    });
+    Ok(guard)
+}
+
+/// Lets go of the shortcut, then ends the run in the slot with this result and drops the executor's controls.
+///
+/// The order matters. The plugin releases a shortcut from macOS before it drops its handler entry, so a run
+/// that registered in between would lose its handler and have a dead shortcut with no warning (#140). The run
+/// stays live, and `begin_run` refuses the next one, until `unregister` has returned.
+pub fn end_run(slot: &Slot, result: &Result<Value, String>, key: &impl StopKey) {
+    key.unregister();
+    with_slot(slot, |s| {
+        if let Some(r) = s.as_mut() {
+            r.progress.finish(result);
+            r.handle = None;
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
