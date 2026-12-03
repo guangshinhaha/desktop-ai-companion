@@ -670,6 +670,65 @@ fn a_hand_made_recording_that_breaks_the_format_is_refused_at_save() {
     assert_eq!(saved_valid(recorded(), &dir), Ok(true));
 }
 
+/// A recording that uses every optional field of the format. The shape check must not refuse it.
+fn recorded_with_every_field() -> Value {
+    let mut t = recorded();
+    t["description"] = json!("Made-up task");
+    t["apps"][0]["url"] = json!("https://admin.example.gov.sg/*");
+    t["inputs"][0] = json!({"name":"full_name","type":"choice","source":"ask","choices":["a","b"]});
+    t["steps"][0]["target"] = json!({"role":"AXTextField","label":"Full name","label_matches":"Full*",
+        "dom_id":"fullName","path":["AXWebArea","AXTextField:1"],"anchors":["Create staff account"]});
+    t["steps"][0]["timeout_seconds"] = json!(2.5);
+    t["provenance"] = json!({"recorded_on_app_versions":{"chrome":"Chrome 131"},"last_verified":"2026-12-02"});
+    t
+}
+
+#[test]
+fn a_value_under_a_key_the_format_does_not_have_is_refused_at_save_at_any_depth() {
+    assert_eq!(saved_valid(recorded_with_every_field(), &tmp("every-field")), Ok(true));
+    let places = [
+        "/steps/2/approval/shown",
+        "/inputs/0/default",
+        "/steps/0/target/value",
+        "/steps/0/expect/0/text",
+        "/steps/2/expect/0/target/value",
+        "/apps/0/typed",
+        "/preconditions/0/typed",
+        "/preconditions/0/check/typed",
+        "/preconditions/0/check/target/value",
+        "/provenance/typed",
+        // An object or list where the format has a plain value hides keys just as well.
+        "/description",
+        "/steps/0/target/label",
+        "/steps/0/target/path/0",
+        "/inputs/0/choices/0",
+        "/provenance/recorded_on_app_versions/chrome",
+    ];
+    let dir = tmp("nested-keys");
+    let mut s = open(&dir);
+    for at in places {
+        let mut t = recorded_with_every_field();
+        let (parent, key) = at.rsplit_once('/').unwrap();
+        let hidden = if ["/description", "/label", "/0", "/chrome"].iter().any(|e| at.ends_with(e)) {
+            json!({ "typed": SECRET })
+        } else {
+            json!(SECRET)
+        };
+        match t.pointer_mut(parent).unwrap() {
+            Value::Array(a) => a[key.parse::<usize>().unwrap()] = hidden,
+            o => o[key] = hidden,
+        }
+        let d = Draft::from_json(&t.to_string(), None).unwrap();
+        let err = d.save(&mut s, "officer", NOW).expect_err(at);
+        assert!(!err.contains(SECRET), "{at}: errors never carry a value");
+    }
+    // A key can itself be the typed value, so an error names the place that holds it, not the key.
+    let mut t = recorded();
+    t["steps"][0]["target"][SECRET] = json!(1);
+    assert_eq!(check_task(&t), ["/steps/0/target: a field the format does not have"]);
+    assert!(s.task_versions("tsk_ab12cd34").unwrap().is_empty(), "nothing refused was saved");
+}
+
 #[test]
 fn a_constant_for_a_choice_input_must_be_one_of_its_choices() {
     let mut t = recorded();
