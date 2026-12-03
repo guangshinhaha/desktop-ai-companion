@@ -94,7 +94,30 @@ final class AuditVerifierTests: XCTestCase {
 
     func testAKeyNameInsideAValueIsNotARepeat() throws {
         // The fixture's own quoted text, and a key-like string in a value, must not count as keys.
-        XCTAssertEqual(AuditVerifier.topLevelKeys(#"{"a":"\"a\" : 1","b" : ["a",{"a":1}],"c":"x\\"}"#), ["a", "b", "c"])
+        let o = AuditVerifier.object(#"{"a":"\"a\" : 1","b" : "{\"a\":1}","c":"x\\"}"#)
+        XCTAssertEqual(o?.fields.keys.sorted(), ["a", "b", "c"])
+        XCTAssertEqual(o?.repeated, false)
+    }
+
+    func testStringEscapesReadAsTheStoreWouldWriteThem() throws {
+        let escaped = AuditVerifier.object(#"{"a":"\ud83d\ude00 \u00e4\/\b\f\n\r\t\u0000\uFEFF","b":-12,"c":null}"#)
+        XCTAssertEqual(escaped?.fields["a"], .string("\u{1F600} \u{E4}/\u{8}\u{C}\n\r\t\u{0}\u{FEFF}"))
+        XCTAssertEqual(escaped?.fields["b"], .int(-12))
+        XCTAssertEqual(escaped?.fields["c"], .null)
+        XCTAssertEqual(AuditVerifier.object(" { } \r")?.fields.count, 0)
+        // The hash is over the decoded text, so an escape and the raw character are the same record.
+        var l = try fixture()
+        XCTAssertTrue(l[3].contains("\u{4E2D}"))
+        l[3] = l[3].replacingOccurrences(of: "\u{4E2D}", with: "\\u4e2d")
+        XCTAssertEqual(AuditVerifier.verify(lines: l), .ok(records: 5))
+    }
+
+    func testWhatIsNotOneFlatStrictObjectIsRefused() {
+        for bad in [#"{"a":"\ud800"}"#, #"{"a":"\udc00"}"#, #"{"a":"\ud800\u0041"}"#, #"{"a":"\u+041"}"#, #"{"a":"\x"}"#,
+                    "{\"a\":\"\t\"}", #"{"a":"x}"#, #"{"a":01}"#, #"{"a":-}"#, #"{"a":1.0}"#, #"{"a":true}"#, #"{"a":nul}"#,
+                    #"{"a":{}}"#, #"{"a":[]}"#, #"{"a":1,}"#, #"{,}"#, #"{"a":1}x"#, #"{"a":1}{}"#, "\u{FEFF}{}", #"{"a" 1}"#, ""] {
+            XCTAssertNil(AuditVerifier.object(bad), bad)
+        }
     }
 
     /// Foundation's JSON parser drops a U+FEFF at the start of a string; other readers keep it.
