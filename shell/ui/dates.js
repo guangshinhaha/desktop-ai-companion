@@ -13,15 +13,23 @@
   const TIME = "(?:\\d{1,2}(?:[:.]\\d{2})?\\s*[ap]m|\\d{1,2}:\\d{2})";
   // A date, with its joining word and a time before or after it.
   const WHEN = `(?:(?:at\\s+)?(?<before>${TIME}),?\\s+)?(?:(?:on|by|at)\\s+)?(?:this\\s+)?(?<date>${DATE})(?![\\p{L}\\p{N}'’/-])(?:,?\\s+(?:at\\s+)?(?<after>${TIME})(?![\\p{L}\\p{N}]))?`;
-  const BARE_HOUR = "\\s+at\\s+\\d{1,4}(?:\\.\\d{2})?(?![\\p{L}\\p{N}:])"; // "at 3": morning or afternoon?
+  // A time that cannot be read for sure: an hour with no am or pm ("3", "around 3", "3ish"), or a
+  // part of the day ("morning", "at noon").
+  const HOUR = "(?:(?:at|around|about|before|after|by)\\s+)?\\d{1,4}(?:[.:h]\\d{2})?(?:\\s*(?:ish|o['’]?clock))?";
+  const PART = "(?:(?:in\\s+the\\s+)?(?:early\\s+|late\\s+)?(?:morning|afternoon|evening|night)|(?:at\\s+)?(?:noon|midday|midnight|lunch\\s?time))";
+  const VAGUE = `,?\\s+(?:${HOUR}|${PART})(?![\\p{L}\\p{N}])`;
+  // The same said away from the date, where only wording that is plainly a time counts.
+  const ELSEWHERE = new RegExp(`(?<![\\p{L}\\p{N}])(?:${TIME}|at\\s+\\d{1,4}(?:\\.\\d{2})?|in\\s+the\\s+(?:morning|afternoon|evening|night)|at\\s+(?:noon|midday|midnight|lunch\\s?time))(?![\\p{L}\\p{N}])`, "iu");
   const LEADING = new RegExp(`^${WHEN}`, "iu");
   const TRAILING = new RegExp(`(?<![\\p{L}\\p{N}'’/-])${WHEN}$`, "iu");
-  const TRAILING_BARE_HOUR = new RegExp(`(?<![\\p{L}\\p{N}'’/-])${WHEN}${BARE_HOUR}$`, "iu");
-  const AFTER_BARE_HOUR = new RegExp(`^${BARE_HOUR}`, "iu");
+  const TRAILING_VAGUE = new RegExp(`(?<![\\p{L}\\p{N}'’/-])${WHEN}${VAGUE}$`, "iu");
+  const AFTER_VAGUE = new RegExp(`^${VAGUE}`, "iu");
+  const APART = /^\s*(?:$|[,;:-]|to(?![\p{L}\p{N}]))/iu; // what follows is clearly not part of the time
 
   const REMIND = /^remind\s+me(?![\p{L}\p{N}])/iu;
   const QUESTION = /^(what|when|which|who|how|why|is|are|do|does|can|could|will)(?![\p{L}\p{N}])/iu;
-  const CHAT_VERB = /^(?:(?:please|pls|kindly)\s+)?(draft|write|summarise|summarize|explain|translate)(?![\p{L}\p{N}])/iu;
+  // How a request to the assistant, or a goodbye, opens. Such a line is chat even if it ends in a date.
+  const CHAT_OPENER = /^(?:(?:please|pls|kindly)\s+)?(?:draft|write|summarise|summarize|explain|translate|look\s+up|search|list|(?:help|tell|show|give|find)\s+(?:me|us)|help\s+with|see\s+(?:you|ya))(?![\p{L}\p{N}])/iu;
 
   const midnight = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 
@@ -62,7 +70,7 @@
     let body = String(text).trim();
     const remindMe = REMIND.test(body);
     if (remindMe) body = body.replace(REMIND, "").replace(/^[\s,:;-]+/, "").trim();
-    else if (body.endsWith("?") || QUESTION.test(body) || CHAT_VERB.test(body)) return null;
+    else if (body.endsWith("?") || QUESTION.test(body) || CHAT_OPENER.test(body)) return null;
     body = body.replace(/[\s.!?,;]+$/, "");
 
     const join = (t) => t.replace(/^[\s,:;-]+|[\s,:;-]+$/g, "").replace(/^(?:to|on|by|at)(?![\p{L}\p{N}])\s*/iu, "").trim();
@@ -70,15 +78,19 @@
 
     let match = remindMe ? LEADING.exec(body) : null;
     let rest = null;
-    let bareHour = false;
+    let unsure = false; // a time was said that cannot be read
     if (match) {
       rest = body.slice(match[0].length);
-      const hour = AFTER_BARE_HOUR.exec(rest);
-      if (hour) { bareHour = true; rest = rest.slice(hour[0].length); }
+      const vague = AFTER_VAGUE.exec(rest);
+      if (vague) {
+        unsure = true;
+        const after = rest.slice(vague[0].length);
+        if (APART.test(after)) rest = after;
+      }
       rest = join(rest);
     } else {
       match = TRAILING.exec(body);
-      if (!match && remindMe) { match = TRAILING_BARE_HOUR.exec(body); bareHour = !!match; }
+      if (!match) { match = TRAILING_VAGUE.exec(body); unsure = !!match; }
       if (match) {
         const before = body.slice(0, match.index);
         const odd = /(?:^|\s)(next|every|each|last)\s*$/i.exec(before);
@@ -97,7 +109,8 @@
     if (!day) return asked(remindMe ? join(body) : body, false, false);
     const times = [match.groups.before, match.groups.after].filter(Boolean);
     const time = times.length ? clock(times[0]) : { hour: 9, minute: 0 };
-    if (bareHour || times.length > 1 || !time) return asked(rest, true, true);
+    if (!times.length && ELSEWHERE.test(rest)) unsure = true;
+    if (unsure || times.length > 1 || !time) return asked(rest, true, true);
     const due = new Date(day.getFullYear(), day.getMonth(), day.getDate(), time.hour, time.minute);
     if (due <= now) return asked(rest, true, true);
     return { title: rest, due: due.getTime() / 1000, recognised: true, needsTime: false, remindMe };

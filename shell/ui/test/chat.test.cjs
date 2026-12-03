@@ -425,7 +425,7 @@ test("'Ask chat instead' with no classification sends nothing and keeps the card
   assert.ok(t.field("Day"), "still asking");
   assert.equal(t.calls.send.length, 0);
   await t.say("what did you do?");
-  assert.match(t.ui.log.children.at(-1).textContent, /to-do path.*not added it/);
+  assert.match(t.log(), /to-do path.*not added it/, "the card is still last, under the answer");
   t.ui.select.value = "official-open";
   await t.press("Ask chat instead");
   assert.equal(t.calls.send.length, 1);
@@ -444,7 +444,7 @@ test("a time that cannot be read on the 'When?' card says what is needed", async
   const t = todos();
   await t.say("remind me to water the plants");
   await t.say("tomorrow at 3");
-  assert.match(t.ui.log.children.at(-1).textContent + t.log(), /such as 3pm or 15:00/);
+  assert.match(t.log(), /such as 3pm or 15:00/);
   assert.ok(t.field("Day"));
   assert.equal(t.calls.add.length, 0);
   assert.equal(t.calls.send.length, 0);

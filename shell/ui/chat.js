@@ -2,7 +2,8 @@
 // open; the Rust side saves each answered turn to the local chat table. This file keeps nothing in
 // the browser (no web storage, no cookies) and builds the page with text nodes only.
 //
-// A typed to-do (#163) is handled here too: nothing about it goes to chat.
+// A typed to-do (#163) is handled here too: nothing about it goes to chat. A line taken for one only
+// because it names a date can be sent to chat instead, and only when the officer asks for that.
 //
 // Rules the tests pin down:
 // - No classification set: nothing is sent, and what the officer typed stays in the input.
@@ -262,7 +263,8 @@
     }
 
     function startTodo(todo, text) {
-      lastRequest = { path: "todo", state: "waiting" };
+      // `typed` is the line as written, kept while it can still go to chat: not for "remind me".
+      lastRequest = { path: "todo", state: "waiting", typed: !todo.remindMe && todo.title ? text : null };
       turns.push({ role: "user", text });
       askTodo({ title: todo.title, due: todo.due, dated: todo.recognised && !todo.needsTime });
     }
@@ -272,6 +274,16 @@
       lastRequest.state = "dropped";
       say("");
       reply(said);
+    }
+
+    /** It was not a to-do after all: the line goes to chat as typed. If it cannot, the card stays. */
+    async function askChat(f) {
+      const { typed } = lastRequest;
+      flow = null;
+      const ok = await turn(typed, typed);
+      if (ok) lastRequest = { path: "chat", sent: true };
+      else { flow = f; draw(); }
+      return ok;
     }
 
     async function addTodo(f, allowDuplicate) {
@@ -328,6 +340,7 @@
       if (f.element) return f.element;
       const box = el("div", "", { class: "card" });
       const cancel = button(f, "Cancel", () => dropTodo("OK. I did not add it."));
+      const end = lastRequest.typed ? [cancel, button(f, "Ask chat instead", () => askChat(f))] : [cancel];
       if (f.kind === "todo_when") {
         const today = now();
         const days = [];
@@ -347,16 +360,16 @@
           const [h, mi] = time.value.split(":").map(Number);
           setDue(f, new Date(y, mo, d, h, mi).getTime() / 1000);
         });
-        box.replaceChildren(day, time, set, button(f, "No date", () => setDue(f, null)), cancel);
+        box.replaceChildren(day, time, set, button(f, "No date", () => setDue(f, null)), ...end);
       } else if (f.kind === "todo_confirm") {
         const title = el("input", "", { type: "text", "aria-label": "To-do title", autocomplete: "off" });
         title.value = f.title;
         title.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing && flow === f) addTodo(f, false); });
         f.titleField = title;
         const change = button(f, "Change", () => { say(""); askTodo({ title: title.value.trim(), due: null, dated: false }); });
-        box.replaceChildren(title, button(f, "Add", () => addTodo(f, false)), change, cancel);
+        box.replaceChildren(title, button(f, "Add", () => addTodo(f, false)), change, ...end);
       } else {
-        box.replaceChildren(button(f, "Add anyway", () => addTodo(f, true)), cancel);
+        box.replaceChildren(button(f, "Add anyway", () => addTodo(f, true)), ...end);
       }
       f.element = box;
       return box;
@@ -367,6 +380,7 @@
       const f = flow;
       if (R.isWhatDidYouDo(text)) { local(text, whatDidYouDo()); return true; }
       const word = R.norm(text);
+      if (CARDS.includes(f.kind) && lastRequest.typed && (word === "chat" || word === "ask chat")) return askChat(f);
       if (word === "cancel" || (f.kind !== "todo_title" && R.isNo(text))) {
         turns.push({ role: "user", text });
         dropTodo("OK. I did not add it.");
@@ -386,7 +400,9 @@
           turns.push({ role: "user", text });
           if (word === "no date") { setDue(f, null); return true; }
           if (parsed && parsed.recognised && !parsed.needsTime) { setDue(f, parsed.due); return true; }
-          reply("I did not catch a date and time. Pick them above, type something like Friday, tomorrow 3pm or 5 Dec, or say cancel.");
+          reply(parsed && parsed.needsTime
+            ? "I need a day and an exact time that is still ahead, such as 3pm or 15:00. Pick them above, type something like tomorrow 3pm, or say cancel."
+            : "I did not catch a date and time. Pick them above, type something like Friday, tomorrow 3pm or 5 Dec, or say cancel.");
           return true;
         }
       } else if (R.isYes(text)) {
