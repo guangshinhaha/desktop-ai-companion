@@ -4,9 +4,12 @@
 //! `cd shell/src-tauri && cargo test --test store -- --ignored`. Every test has a hard timeout. Tests that attack the audit table use a second plain
 //! connection (same key, no recursive_triggers) so they do not depend on the Store's own setup.
 
+use companion_shell::executor::verify_audit;
 use companion_shell::store::*;
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 const DAY: i64 = 86_400;
 
@@ -609,5 +612,68 @@ fn audited_saves_and_replay_outcomes_succeed_while_a_purge_runs() {
         assert_eq!(s.task_versions("t").unwrap(), (1..=N).collect::<Vec<i64>>());
         assert_eq!(s.version_states("seed").unwrap()[0].state, "verified");
         s.verify_audit().unwrap();
+    });
+}
+
+/// A reader that took the control row and the records in two steps saw an append or a purge in
+/// between, and reported an intact trail as broken (#127).
+#[test]
+fn verify_and_export_see_one_trail_while_appends_and_purges_run() {
+    guarded(120, || {
+        const READS: usize = 200;
+        let d = tmp("race-read");
+        {
+            let mut s = open(&d);
+            for _ in 0..200 {
+                s.append_audit(&entry(1, "old")).unwrap();
+            }
+        }
+        let done = Arc::new(AtomicBool::new(false));
+        let exports = Arc::new(Mutex::new(Vec::new()));
+        let stop = done.clone();
+        // Writes until the reader is through. `now` moves on each pass, so every fourth pass has
+        // earlier records to purge.
+        let writer: Job = Box::new(move |s| {
+            let mut errors = Vec::new();
+            let mut i = 0;
+            while !stop.load(Ordering::SeqCst) {
+                i += 1;
+                if let Err(e) = s.append_audit(&entry(i * 10 * DAY, "new")) {
+                    errors.push(format!("append_audit: {e}"));
+                }
+                if i % 4 == 0 {
+                    if let Err(e) = s.purge_expired(i * 10 * DAY, 1) {
+                        errors.push(format!("purge_expired: {e}"));
+                    }
+                }
+            }
+            errors
+        });
+        let kept = exports.clone();
+        let reader: Job = Box::new(move |s| {
+            let mut errors = Vec::new();
+            for _ in 0..READS {
+                if let Err(e) = s.verify_audit() {
+                    errors.push(format!("verify_audit: {e}"));
+                }
+                match s.export_audit() {
+                    Ok(x) => kept.lock().unwrap().push(x),
+                    Err(e) => errors.push(format!("export_audit: {e}")),
+                }
+            }
+            done.store(true, Ordering::SeqCst);
+            errors
+        });
+        let errors = race(&d, vec![writer, reader]);
+        assert!(errors.is_empty(), "{} errors, first: {}", errors.len(), errors[0]);
+        // The verifier runs after the race, so starting a process does not slow the race down.
+        let Some(bin) = std::env::var_os("EXECUTOR_BIN").map(PathBuf::from) else {
+            eprintln!("EXECUTOR_BIN not set: exports not checked (scripts/test.sh sets it)");
+            return;
+        };
+        let exports = exports.lock().unwrap();
+        assert_eq!(exports.len(), READS);
+        let broken: Vec<String> = exports.iter().filter_map(|x| verify_audit(&bin, x).err()).collect();
+        assert!(broken.is_empty(), "{} of {READS} exports failed, first: {}", broken.len(), broken[0]);
     });
 }
