@@ -856,26 +856,30 @@ fn holders(v: &Value, needle: &str, at: &str, out: &mut Vec<String>) {
 
 #[test]
 fn a_new_constant_is_saved_in_its_own_value_and_check_and_nowhere_else() {
-    let mut t = recorded();
-    // A summary on the same step, and one that the removed input leaves empty.
-    t["steps"][0]["consequential"] = json!("yes");
-    t["steps"][0]["approval"] = json!({"summary":"Fill in {full_name}","undoable":false});
-    t["steps"][2]["approval"]["summary"] = json!("{full_name}");
-    let mut d = Draft::from_json(&t.to_string(), None).unwrap();
-    edit(&mut d, json!({"op":"mark_constant","step":"s1","value":SECRET,"confirmed_no_personal_data":true})).unwrap();
-    let body = saved(&d);
-    let mut at = vec![];
-    holders(&body, SECRET, "", &mut at);
-    at.sort();
-    assert_eq!(at, ["/steps/0/expect/0/constant", "/steps/0/value/constant"]);
-    // The check now compares with the constant, and the input nothing uses is gone.
-    assert_eq!(
-        step(&body, "s1")["expect"],
-        json!([{"kind":"value_equals","constant":SECRET,"confirmed_no_personal_data":true}])
-    );
-    let names: Vec<&str> = body["inputs"].as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["email"]);
-    assert!(validate(&body.to_string(), &tmp("constant-places")).0);
+    // The step's own summary names the input the constant replaces: with other words left over, and
+    // with nothing left, so that the summary is built again.
+    for summary in ["Fill in {full_name}", "{full_name}"] {
+        let mut t = recorded();
+        t["steps"][0]["consequential"] = json!("yes");
+        t["steps"][0]["approval"] = json!({"summary":summary,"undoable":false});
+        // Another step whose summary the removed input also leaves empty.
+        t["steps"][2]["approval"]["summary"] = json!("{full_name}");
+        let mut d = Draft::from_json(&t.to_string(), None).unwrap();
+        edit(&mut d, json!({"op":"mark_constant","step":"s1","value":SECRET,"confirmed_no_personal_data":true})).unwrap();
+        let body = saved(&d);
+        let mut at = vec![];
+        holders(&body, SECRET, "", &mut at);
+        at.sort();
+        assert_eq!(at, ["/steps/0/expect/0/constant", "/steps/0/value/constant"], "{summary}");
+        // The check now compares with the constant, and the input nothing uses is gone.
+        assert_eq!(
+            step(&body, "s1")["expect"],
+            json!([{"kind":"value_equals","constant":SECRET,"confirmed_no_personal_data":true}])
+        );
+        let names: Vec<&str> = body["inputs"].as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["email"]);
+        assert!(validate(&body.to_string(), &tmp("constant-places")).0);
+    }
 }
 
 /// Without this, a validator that passes everything would leave the checks above looking green.
