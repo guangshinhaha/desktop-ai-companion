@@ -5,7 +5,8 @@ public struct ReplayReport {
         case finished
         /// The step could not be done or its check never passed. The reason holds names and labels, never values.
         case diverged(step: String, reason: String)
-        /// The officer did not approve the step, so its approved action never ran.
+        /// The officer did not approve the step, so its approved action never ran. Earlier steps may have:
+        /// `completed` lists them.
         case notApproved(step: String)
         /// Refused before the first action (precondition, unsupported task).
         case refused(String)
@@ -24,6 +25,16 @@ public struct ReplayReport {
     /// (a dialog, a failed audit write, a closed window, a failed action), so a re-verification flag is never
     /// raised for a reason that is not the interface (#42).
     public var interfaceChanged: Bool = false
+
+    /// What the terminal says when `step` was not approved. It says nothing was done only when no step
+    /// completed and no action was tried (#143).
+    public func notApprovedLine(step: String) -> String {
+        let before = completed.isEmpty ? "" : "; steps already done: \(completed.joined(separator: ", "))"
+        // Recovery may have typed into the step before the officer rejected it.
+        if actionTried { return "step \(step) was not approved after an attempt; check the app" + before }
+        if completed.isEmpty { return "step \(step) was not approved, and nothing was done" }
+        return "step \(step) was not approved and was not done" + before
+    }
 }
 
 /// One line of the live progress view (PRD C-3). Names and the task's own `say` text only, never run values.
@@ -199,7 +210,7 @@ public final class Replayer {
                     return report(.diverged(step: step.id, reason: "the window is gone after approval; the approved action was not taken"), at: i)
                 }
                 if let d = unexpectedDialog(in: snap, step: step) {
-                    return report(.diverged(step: step.id, reason: "\(d) appeared after approval; nothing was clicked"), at: i)
+                    return report(.diverged(step: step.id, reason: "\(d) appeared after approval; the approved action was not taken"), at: i)
                 }
                 switch Resolver.resolve(step.target, in: snap) {
                 case .found(let m) where m.node.role == match.node.role && m.node.label == match.node.label
@@ -360,7 +371,7 @@ public final class Replayer {
         let r: Waiting.Result<Match> = Waiting.until(ceiling: ceiling, wait: host.wait, now: host.now, cancelled: cancelled) {
             guard let root = host.snapshot() else { sawWindow = false; return .keepWaiting }
             sawWindow = true
-            if let d = unexpectedDialog(in: root, step: step) { return .stop("\(d) is open before the step; nothing was clicked") }
+            if let d = unexpectedDialog(in: root, step: step) { return .stop("\(d) is open before the step; it was not clicked") }
             switch Resolver.resolve(step.target, in: root) {
             case .found(let m): return .done(m)
             case .ambiguous(let a): return .stop("\(Self.ambiguousPrefix)\(a.candidates.count) elements match the target equally (\(a.locator.summary))")
@@ -377,8 +388,9 @@ public final class Replayer {
 
     // MARK: acting
 
-    /// The task's own rule, plus what is actually on screen: a commit-looking label, or a set_value or
-    /// select that landed on something that is not a field. The descriptor may carry no label at all.
+    /// The task's own rule (`needsApproval`, which also holds the rule for the chosen option), plus what is
+    /// actually on screen: a commit-looking label, or a set_value or select that landed on something that is
+    /// not a field. The descriptor may carry no label at all.
     static func mustAsk(_ step: ReplayTask.Step, live node: UINode) -> Bool {
         if step.needsApproval { return true }
         if node.label.map(ReplayTask.looksLikeCommit) ?? false { return true }

@@ -34,24 +34,32 @@ public struct ReplayTask {
         public var undoable: Bool
         public var timeoutSeconds: Double?
 
-        /// A step needs approval unless the task says `no` AND it is plainly typing into a text field or
-        /// choosing in a pop-up. `unknown` counts as `yes`. The task's flag is not trusted beyond that: a
-        /// press never runs without approval in Phase 0, a set_value or select aimed at anything but a
-        /// field is gated, and a label that reads like a commit is gated. The replayer also checks the
-        /// live element, because a descriptor may carry no label at all.
+        /// A step needs approval unless the task says `no` AND it is plainly typing into a text field, or
+        /// choosing in a pop-up or combo box a fixed option that does not read like a commit. `unknown` counts
+        /// as `yes`. The task's flag is not trusted beyond that: a press never runs without approval in Phase 0,
+        /// a set_value or select aimed at anything but a field is gated (a menu button is not one: its items
+        /// are commands), every option taken from row input is gated, and so is a target label or a fixed
+        /// option that reads like a commit (#143, decision 0012). This needs no run value. The replayer also
+        /// checks the live element, because a descriptor may carry no label at all.
         public var needsApproval: Bool {
             if consequential != .no { return true }
             switch action {
             case .press: return true
             case .setValue: if !(target.role.map(ReplayTask.textRoles.contains) ?? false) { return true }
-            case .select: if !(target.role.map(ReplayTask.choiceRoles.contains) ?? false) { return true }
+            case .select:
+                if !(target.role.map(ReplayTask.choiceRoles.contains) ?? false) { return true }
+                switch value {
+                case .input: return true
+                case .constant(let option): if ReplayTask.looksLikeCommit(option) { return true }
+                case nil: break
+                }
             }
             return target.label.map(ReplayTask.looksLikeCommit) ?? false
         }
     }
 
     static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
-    static let choiceRoles: Set<String> = ["AXPopUpButton", "AXComboBox", "AXMenuButton"]
+    static let choiceRoles: Set<String> = ["AXPopUpButton", "AXComboBox"]
 
     /// Words that commit. Matched with invisible characters removed and camelCase split, so
     /// "Dele\u{200B}te" and "DeleteAccount" count. Long stems also match inside a longer word.
