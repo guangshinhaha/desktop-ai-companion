@@ -793,6 +793,73 @@ final class ReplayerTests: XCTestCase {
         XCTAssertFalse(h.actions.contains { $0.hasPrefix("press") })
     }
 
+    /// Post-approval re-check compares DOM id and position too (issue #76 item 6).
+    private final class SwapOnAnswer: ApprovalSource {
+        let h: FakeHost, tree: UINode?
+        init(_ h: FakeHost, _ tree: UINode?) { self.h = h; self.tree = tree }
+        func nextAnswer() -> String? { if let tree { h.tree = tree }; return "y" }
+    }
+    private func runWithSwap(_ swapped: UINode?) throws -> (ReplayReport, FakeHost) {
+        let t = try makeTask(), h = host()
+        let gate = ApprovalGate(source: SwapOnAnswer(h, swapped), out: { _ in })
+        let rep = Replayer(task: t, inputs: try makeInputs(t), host: h, gate: gate, log: { _ in }).run()
+        return (rep, h)
+    }
+
+    func testSameRoleAndLabelWithAnotherDomIdAfterApprovalIsNotPressed() throws {
+        let form = provisioningForm()
+        let web = form.children[0]
+        let other = UINode(role: "AXButton", label: "Create account", domId: "create-other")
+        let swapped = UINode(role: "AXWindow", label: form.label,
+                             children: [UINode(role: "AXWebArea", label: web.label,
+                                               children: web.children.dropLast() + [other])])
+        let (rep, h) = try runWithSwap(swapped)
+        guard case .diverged(_, let why) = rep.outcome else { return XCTFail("\(rep.outcome)") }
+        XCTAssertTrue(why.contains("after approval"), why)
+        XCTAssertFalse(h.actions.contains { $0.hasPrefix("press") })
+    }
+
+    func testANewSameRoleControlInsertedAboveTheTargetAfterApprovalIsNotPressed() throws {
+        let form = provisioningForm()
+        let web = form.children[0]
+        let inserted = UINode(role: "AXButton", label: "Cancel", domId: "cancel")
+        let swapped = UINode(role: "AXWindow", label: form.label,
+                             children: [UINode(role: "AXWebArea", label: web.label, children: [inserted] + web.children)])
+        let (rep, h) = try runWithSwap(swapped)
+        guard case .diverged(_, let why) = rep.outcome else { return XCTFail("\(rep.outcome)") }
+        XCTAssertTrue(why.contains("after approval"), why)
+        XCTAssertFalse(h.actions.contains { $0.hasPrefix("press") })
+    }
+
+    func testUnchangedTreeAfterApprovalIsPressedAndTheRunFinishes() throws {
+        let (rep, h) = try runWithSwap(nil)
+        XCTAssertEqual(rep.outcome, .finished)
+        XCTAssertTrue(h.actions.contains { $0.hasPrefix("press") })
+    }
+
+    func testRecordedPathCountsSameRoleNodesBelowTheNearestWebAreaOrWindow() {
+        let a = UINode(role: "AXButton", label: "A"), b = UINode(role: "AXButton", label: "B"), c = UINode(role: "AXButton", label: "C")
+        let group = UINode(role: "AXGroup", children: [b])
+        let root = UINode(role: "AXWindow", children: [UINode(role: "AXWebArea", children: [a, group, c])])
+        defer { withExtendedLifetime(root) {} }
+        XCTAssertEqual(a.recordedPath, ["AXWebArea", "AXButton:1"])
+        XCTAssertEqual(b.recordedPath, ["AXWebArea", "AXButton:2"])
+        XCTAssertEqual(c.recordedPath, ["AXWebArea", "AXButton:3"])
+        let lone = UINode(role: "AXButton", label: "Lone")
+        let win = UINode(role: "AXWindow", children: [lone])
+        defer { withExtendedLifetime(win) {} }
+        XCTAssertEqual(lone.recordedPath, ["AXButton:1"])
+        XCTAssertNil(UINode(role: "AXButton").recordedPath, "no window or web area above it")
+    }
+
+    func testRecordedPathIsNotNilOnAPageOverTheRecordersNodeCap() {
+        let filler = (0..<2500).map { _ in UINode(role: "AXStaticText") }
+        let target = UINode(role: "AXButton", label: "Late")
+        let root = UINode(role: "AXWindow", children: [UINode(role: "AXWebArea", children: filler + [target])])
+        defer { withExtendedLifetime(root) {} }
+        XCTAssertEqual(target.recordedPath, ["AXWebArea", "AXButton:1"])
+    }
+
     func testFailedActionStopsEvenWhenTheCheckAlreadyPasses() throws {
         let t = try makeTask(), h = host()
         h.pressResult = .failed("AX error -25204")

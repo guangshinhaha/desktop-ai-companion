@@ -31,6 +31,34 @@ public final class UINode {
         return out
     }
 
+    /// Where this node sits, in the shape the recorder writes and `Resolver.byPath` reads: from the nearest
+    /// `AXWebArea` or `AXWindow` above it, then `Role:N`, counting nodes of the same role in document order
+    /// below that container. For example `["AXWebArea", "AXButton:3"]`, or `["AXButton:3"]` under a window.
+    /// Nil only when no such container is above the node. Unlike the recorder's `Classifier.maxPathNodes`
+    /// there is no node cap: the snapshot is already in memory, and a cap would turn both sides of a
+    /// comparison into nil on a large page, so the check would pass without looking.
+    public var recordedPath: [String]? {
+        var container: UINode?
+        var p = parent
+        while let n = p {
+            if n.role == "AXWebArea" || n.role == "AXWindow" { container = n; break }
+            p = n.parent
+        }
+        guard let container else { return nil }
+        var index = 0
+        var stack = Array(container.children.reversed())
+        while let n = stack.popLast() {
+            if n.role == role {
+                index += 1
+                if n === self {
+                    return container.role == "AXWebArea" ? ["AXWebArea", "\(role):\(index)"] : ["\(role):\(index)"]
+                }
+            }
+            stack.append(contentsOf: n.children.reversed())
+        }
+        return nil
+    }
+
     func ancestors() -> [UINode] {
         var out: [UINode] = []
         var p = parent

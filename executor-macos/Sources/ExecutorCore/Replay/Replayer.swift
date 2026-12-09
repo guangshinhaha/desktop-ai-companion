@@ -213,7 +213,12 @@ public final class Replayer {
                     return report(.diverged(step: step.id, reason: "\(d) appeared after approval; the approved action was not taken"), at: i)
                 }
                 switch Resolver.resolve(step.target, in: snap) {
+                // Same role and label is not enough: a look-alike with another DOM id, or the same control at
+                // another position, is a different element. Two nil paths are equal only when neither node
+                // has a window or web area above it (see `recordedPath`).
                 case .found(let m) where m.node.role == match.node.role && m.node.label == match.node.label
+                                         && m.node.domId == match.node.domId
+                                         && m.node.recordedPath == match.node.recordedPath
                                          && Self.mustAsk(step, live: m.node):
                     match = m
                 default:
