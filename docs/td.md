@@ -329,7 +329,7 @@ shell ─▶ background process ─▶ chat adapter ─┬─ mock (no API key; 
 
 The adapter's first method is `chat(messages, classification) -> stream`, which `POST /chat` already shapes.
 
-**Choosing the engine.** M1 starts with a trial. Pi is tried first and is untested here. opencode (MIT), Pi (MIT), Goose (Apache-2.0) and Codex (Apache-2.0) have suitable licences. An engine passes only if:
+**Choosing the engine.** M1 starts with a trial. Pi is tried first. It passed on 3 Dec 2026, but M1 takes no engine and calls the model adapter directly (decision 0011). opencode (MIT), Pi (MIT), Goose (Apache-2.0) and Codex (Apache-2.0) have suitable licences. An engine passes only if:
 
 - its shell and file tools can be turned off, and a test proves a prompt cannot reach them;
 - every model call it makes goes through the model adapter, with no call of its own;
@@ -699,15 +699,17 @@ docs/               PRD, this TD, decisions/
 5. `0005-audit-stores-approved-values.md`: the Section 7.2 decision. It needs Shin's review.
 6. `0006-list-run-never-twice.md` and `0007-local-audit-chain-limit.md`: written.
 7. `0008-assistant-first.md`: the product leads with the assistant; record and replay is optional. It changes the scope rule behind 0001.
-8. `0010-reminders-held-by-macos.md`: macOS holds and fires reminders, through a native call from the shell. Written.
+8. `0009-local-model-key.md`: the shell holds the user's model key and sends with it.
+9. `0010-reminders-held-by-macos.md`: macOS holds and fires reminders, through a native call from the shell. Written.
+10. `0011-chat-engine.md`: M1 chat calls the model adapter directly, with no chat engine.
 
-Still to write, each before the code that depends on it: a local process holding the user's model key; the chat engine (after the trial); connector data handling, including two-way Google Tasks and the sync timing; the M4 host and the phone channel. Any performance exception gets its own record.
+Still to write, each before the code that depends on it: connector data handling, including two-way Google Tasks and the sync timing; the M4 host and the phone channel. Any performance exception gets its own record.
 
 ## 15. Open technical questions
 
 | Question | How to find out | Blocks |
 |---|---|---|
-| Which open-source engine passes the tests in Section 2H? | The M1 trial, Pi first | M1 chat |
+| Which open-source engine passes the tests in Section 2H? | Answered: Pi's agent core passes, and M1 uses no engine (decision 0011) | Nothing |
 | How good is Excel for Mac's accessibility tree for reading cells? | Spike, if replay work resumes | Replay on spreadsheets |
 | What does Chrome's full accessibility tree cost in CPU on the stand-in apps and a real app? | Measure | Any officer use of replay |
 | Which identity provider does the companion service use for officer sign-in? | Ask the GCC and identity teams | A hosted officer service |
