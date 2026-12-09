@@ -184,3 +184,13 @@ test("an error from the shell is shown, not swallowed", async () => {
   await role(mount, "stop")[0].click();
   assert.match(role(mount, "error")[0].textContent, /gone/);
 });
+
+test("an ended run with a step in flight says its action is unknown and does not list it as not done", async () => {
+  const v = stoppedView({ outcome: "ended", action_done: "unknown", not_run: ["s3"], reason: "the executor ended before the run finished" });
+  const { ui, mount } = setup({ ...v, state: "ended" });
+  await ui.load();
+  assert.equal(role(mount, "outcome")[0].textContent, "The run ended before it finished. Step s2 may have taken effect.");
+  assert.match(role(mount, "acted")[0].textContent, /whether its action happened is unknown/);
+  assert.equal(role(mount, "not-run")[0].textContent, "Not started: s3");
+  assert.doesNotMatch(mount.textContent, /Not done:/);
+});

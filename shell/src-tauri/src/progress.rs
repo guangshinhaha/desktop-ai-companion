@@ -310,9 +310,13 @@ impl Progress {
                 let mark = if outcome == "stopped" { Mark::Stopped } else { Mark::Failed };
                 (outcome, strings(&r["completed"]), strings(&r["not_run"]), r["step"].as_str().map(str::to_string), mark, r.clone())
             }
+            // The executor vanished without a stop being asked: same as above, the step in flight may have been
+            // acted on, so it is not listed as not done (#146).
             Err(e) => {
-                let not_run: Vec<String> = self.steps.iter().filter(|s| s.2 != Mark::Done).map(|s| s.0.clone()).collect();
-                ("ended", done_now.clone(), not_run, None, Mark::Failed, json!({ "reason": e }))
+                let not_run: Vec<String> =
+                    self.steps.iter().filter(|s| s.2 != Mark::Done && Some(&s.0) != flying.as_ref()).map(|s| s.0.clone()).collect();
+                let action = if flying.is_some() { json!("unknown") } else { json!(false) };
+                ("ended", done_now.clone(), not_run, flying.clone(), Mark::Failed, json!({ "reason": e, "step": flying, "action_done": action }))
             }
         };
         for s in self.steps.iter_mut() {
@@ -557,6 +561,22 @@ mod tests {
         assert_eq!(v["state"], "ended");
         assert_eq!(v["report"]["completed"], json!(["s1"]));
         assert_eq!(v["report"]["not_run"], json!(["s2", "s3"]));
+    }
+
+    #[test]
+    fn an_executor_that_vanished_mid_step_does_not_list_that_step_as_not_done() {
+        let mut p = Progress::new("r", &task());
+        p.apply(&ev("started", "s1", 1));
+        p.apply(&ev("done", "s1", 1));
+        p.apply(&ev("started", "s2", 2));
+        p.finish(&Err("the executor ended before the run finished".into()));
+        let v = p.view();
+        assert_eq!(v["state"], "ended");
+        assert_eq!(v["report"]["completed"], json!(["s1"]));
+        assert_eq!(v["report"]["not_run"], json!(["s3"]));
+        assert_eq!(v["report"]["step"], "s2");
+        assert_eq!(v["report"]["action_done"], "unknown");
+        assert_eq!(marks(&p), ["done", "failed", "todo"]);
     }
 
     #[test]
