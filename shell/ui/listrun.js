@@ -36,7 +36,7 @@
   }
 
   function createListRun(doc, invoke, mount, poll) {
-    const s = { path: "", taskId: "", version: "1", officer: "", header: false, preview: null, unfinished: [], mapping: {}, run: null, status: null, error: "", busy: false };
+    const s = { path: "", taskId: "", version: "1", officer: "", header: false, preview: null, previewSeq: 0, unfinished: [], mapping: {}, run: null, status: null, error: "", busy: false };
 
     function el(tag, props, ...kids) {
       const e = doc.createElement(tag);
@@ -59,9 +59,24 @@
       finally { draw(); }
     }
 
+    // What the shell read depends on these three. Once one changes, the preview no longer describes what Start
+    // would run, so it goes (Start with it) and any read still on its way is dropped.
+    const PREVIEW_KEYS = ["path", "taskId", "version"];
+
     function field(label, key, role) {
       const input = el("input", { type: "text", value: s[key], attrs: { "data-role": role } });
-      input.addEventListener("input", () => { s[key] = input.value; });
+      input.addEventListener("input", () => {
+        s[key] = input.value;
+        if (!PREVIEW_KEYS.includes(key)) return;
+        s.previewSeq++;
+        // Redrawn once, on the first change: the same input is found again and keeps the typing position.
+        if (!s.preview) return;
+        s.preview = null;
+        s.mapping = {};
+        draw();
+        const again = mount.querySelector && mount.querySelector('[data-role="' + role + '"]');
+        if (again && again.focus) { again.focus(); if (again.setSelectionRange) again.setSelectionRange(again.value.length, again.value.length); }
+      });
       return el("label", {}, label + " ", input);
     }
 
@@ -77,9 +92,20 @@
       if (poll) poll(refresh);
     }
 
+    // The newest read wins: a reply for an older path, task or version is dropped, and so is its error. A read
+    // that fails leaves no preview, so Start cannot run on what an earlier read said.
     async function choose() {
-      const p = await call("listrun_preview", { path: s.path, taskId: s.taskId, version: Number(s.version), header: s.header });
-      if (p) { s.preview = p; s.mapping = { ...p.suggested }; draw(); }
+      const seq = ++s.previewSeq;
+      s.error = "";
+      let p;
+      let err = "";
+      try { p = await invoke("listrun_preview", { path: s.path, taskId: s.taskId, version: Number(s.version), header: s.header }); }
+      catch (e) { err = String(e); }
+      if (seq !== s.previewSeq) return;
+      s.error = err;
+      s.preview = p || null;
+      s.mapping = p ? { ...p.suggested } : {};
+      draw();
     }
 
     async function start() {
@@ -119,7 +145,8 @@
         for (const u of s.unfinished) {
           const c = Object.keys(u.counts || {}).map((k) => u.counts[k] + " " + (LABELS[k] || k).toLowerCase()).join(", ");
           ul.appendChild(el("li", { attrs: { "data-run": u.run } }, u.run + ": " + u.task + " v" + u.version + ": " + c + " ",
-            el("button", { type: "button", attrs: { "data-role": "open-run" }, on: { click: () => open(u.run) } }, "Open and resume")));
+            el("button", { type: "button", attrs: { "data-role": "open-run" }, on: { click: () => open(u.run) } },
+              u.asks_approval === false ? "Open" : "Open and resume")));
         }
         mount.appendChild(ul);
       }
@@ -133,11 +160,13 @@
       mount.appendChild(el("button", { type: "button", attrs: { "data-role": "choose" }, on: { click: choose } }, "Read the file"));
       if (!s.preview) return;
       mount.appendChild(el("p", { attrs: { "data-role": "found" } }, s.preview.rows + " rows. " + (s.header ? "" : "No header row: columns are numbered; tick the box above if the first row names them. ") + "Match each input to a column."));
-      // The shell refuses such a start too (#113). Anything but a count above zero blocks it here.
-      const blocked = !(s.preview.approval_steps > 0);
+      // The shell refuses such a start too (#113). Anything but a count above zero blocks it here, and the
+      // reason is the shell's own: this page keeps no wording of its own for it.
+      const blocked = !(s.preview.approval_steps > 0) || Boolean(s.preview.refusal);
       if (blocked) {
+        const why = s.preview.refusal || "this task cannot run over a list.";
         mount.appendChild(el("p", { className: "flag unknown", attrs: { "data-role": "no-approval", role: "alert" } },
-          "This task cannot run over a list: it has no step that asks for approval, or a step that cannot be read, so rows could run without your approval."));
+          why.charAt(0).toUpperCase() + why.slice(1)));
       }
       const dup = s.preview.duplicate_rows;
       if (dup && dup.total > 0) {
@@ -165,6 +194,12 @@
       mount.appendChild(el("h1", {}, "Run " + s.run));
       if (s.status && s.status.error) mount.appendChild(el("p", { attrs: { "data-role": "run-error", role: "alert" } }, s.status.error));
       if (s.status && s.status.active) mount.appendChild(el("p", { attrs: { "data-role": "active" } }, "This run is going now."));
+      // The shell refuses to continue a run whose task asks for no approval, so its rows cannot be settled here.
+      const refused = Boolean(s.status) && s.status.asks_approval === false;
+      if (refused) {
+        mount.appendChild(el("p", { className: "flag unknown", attrs: { "data-role": "run-refused", role: "alert" } },
+          "This run was started before list runs needed an approval step. Rows shown as Waiting may already be in the app: check the app before you end this run or start again."));
+      }
       const counts = summary(items);
       mount.appendChild(el("p", { attrs: { "data-role": "counts" } },
         Object.keys(LABELS).filter((k) => counts[k]).map((k) => counts[k] + " " + LABELS[k].toLowerCase()).join(", ")));
@@ -179,15 +214,17 @@
         for (const [a, text] of answersFor(i.state)) {
           li.appendChild(el("button", { type: "button", attrs: { "data-role": a }, on: { click: () => answer(i.item, a) } }, text));
         }
-        if (i.state === "diverged" || i.state === "rejected" || i.state === "pending") {
+        if (!refused && (i.state === "diverged" || i.state === "rejected" || i.state === "pending")) {
           li.appendChild(el("button", { type: "button", attrs: { "data-role": "resume-from" }, on: { click: () => resume(i.item) } }, "Continue from this row"));
         }
         list.appendChild(li);
       }
       mount.appendChild(list);
-      mount.appendChild(el("p", {}, "To continue, give the same file again: a different file is refused."));
-      mount.appendChild(field("CSV file path", "path", "path"));
-      mount.appendChild(el("button", { type: "button", disabled: stuck.length > 0, attrs: { "data-role": "resume" }, on: { click: () => resume(null) } }, "Continue the run"));
+      if (!refused) {
+        mount.appendChild(el("p", {}, "To continue, give the same file again: a different file is refused."));
+        mount.appendChild(field("CSV file path", "path", "path"));
+        mount.appendChild(el("button", { type: "button", disabled: stuck.length > 0, attrs: { "data-role": "resume" }, on: { click: () => resume(null) } }, "Continue the run"));
+      }
       mount.appendChild(el("button", { type: "button", attrs: { "data-role": "end" }, on: { click: end } }, "End the run"));
     }
 

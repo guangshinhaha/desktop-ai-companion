@@ -100,6 +100,45 @@ fn step_asks(step: &Value) -> Option<bool> {
     Some(flagged || by_action)
 }
 
+/// Why a task version may not run over a list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// A step the executor would not load: it cannot be known which steps ask.
+    Unreadable,
+    /// Every step reads, but none is one the shell can be sure asks for approval.
+    NoneSure,
+}
+
+impl Refusal {
+    /// What the officer is told. The page shows this text and keeps no copy of its own.
+    pub fn text(self) -> &'static str {
+        match self {
+            Refusal::Unreadable => {
+                "this task cannot run over a list: a step in it cannot be read, so rows could run without your approval."
+            }
+            Refusal::NoneSure => {
+                "this task cannot run over a list: it has no step the shell can be sure asks for approval. If a step \
+                 should ask (for example one labelled Save or Submit), mark it consequential in review and save a new version."
+            }
+        }
+    }
+}
+
+/// `None` when the task has a step that asks for approval and every step can be read.
+pub fn refusal(task: &Value) -> Option<Refusal> {
+    let unreadable = match task["steps"].as_array() {
+        None => true,
+        Some(steps) => steps.iter().any(|s| step_asks(s).is_none()),
+    };
+    if unreadable {
+        Some(Refusal::Unreadable)
+    } else if approval_steps(task) == 0 {
+        Some(Refusal::NoneSure)
+    } else {
+        None
+    }
+}
+
 /// Proof that a saved task version may run over a list. Only `require_approval_step` makes one.
 #[derive(Debug)]
 pub struct AsksApproval(());
@@ -108,10 +147,8 @@ pub struct AsksApproval(());
 pub fn require_approval_step(store: &Store, task_id: &str, version: i64) -> Result<AsksApproval, String> {
     let body = db(store.task_body(task_id, version))?.ok_or("no such task version")?;
     let task: Value = serde_json::from_str(&body).map_err(|_| "the saved task is not readable")?;
-    if approval_steps(&task) == 0 {
-        return Err("this task cannot run over a list: it has no step that asks for approval, or a step that \
-                    cannot be read, so rows could run without your approval."
-            .into());
+    if let Some(why) = refusal(&task) {
+        return Err(why.text().into());
     }
     // Here as well as in `run_replay_observed`, so a list run stops before any row is claimed.
     if !crate::approval::step_ids_ok(&task) {
@@ -128,8 +165,9 @@ pub fn require_approval_step_of_run(store: &Store, run: &str) -> Result<AsksAppr
 
 /// Makes a run safe to pick up again after a crash or a stop: a row that was `committing` becomes `unknown`
 /// (the action may or may not have happened); a row that had only started or was waiting for the officer
-/// becomes `pending` (it was not submitted; field-filling steps before its first card may have run). Returns
-/// the rows made `unknown`.
+/// becomes `pending` (it was not submitted; field-filling steps before its first card may have run). For a
+/// run whose task asks for no approval (started before #113) that is not known: the row may already be in the
+/// app, so the screen warns instead (`asks_approval`). Returns the rows made `unknown`.
 ///
 /// Only the lease holder may call this: a row of a live run is not the caller's to reset.
 fn recover(store: &mut Store, run: &str) -> Result<Vec<i64>, String> {
@@ -237,10 +275,12 @@ pub fn run_rows(store: &mut Store, p: &RunParams, replay: &mut ReplayRow) -> Res
     // Here as well as in the commands: every row runs through this function.
     require_approval_step(store, &info.0, info.1)?;
     // Before any row is touched: another unfinished run of this task may already have created these rows.
-    let mut others = db(store.mark_list_run_running(p.run, &info.0))?;
+    let others = db(store.mark_list_run_running(p.run, &info.0))?;
     if !others.is_empty() {
-        others.push(OpenRun { id: p.run.into(), version: info.1, inputs_source: info.2 });
-        return Err(several_unfinished(&others));
+        let mut all = with_gate(store, &info.0, others);
+        // This run passed `require_approval_step` above.
+        all.push((OpenRun { id: p.run.into(), version: info.1, inputs_source: info.2 }, true));
+        return Err(several_unfinished(&all));
     }
     recover(store, p.run)?;
 
@@ -461,6 +501,16 @@ pub fn end_run(store: &mut Store, run: &str, officer: &str, now: i64) -> Result<
     db(store.finish_run(run, "ended"))
 }
 
+/// Whether this saved task version passes `require_approval_step`.
+fn asks_approval(store: &Store, task_id: &str, version: i64) -> bool {
+    require_approval_step(store, task_id, version).is_ok()
+}
+
+/// Each open run with whether its task version asks for approval, so whether it can be resumed.
+fn with_gate(store: &Store, task_id: &str, runs: Vec<OpenRun>) -> Vec<(OpenRun, bool)> {
+    runs.into_iter().map(|r| { let ok = asks_approval(store, task_id, r.version); (r, ok) }).collect()
+}
+
 /// A run's rows for the screen: row number and state. No values.
 pub fn status(store: &Store, run: &str) -> Result<Value, String> {
     let info = db(store.run_info(run))?.ok_or("no such run")?;
@@ -468,7 +518,8 @@ pub fn status(store: &Store, run: &str) -> Result<Value, String> {
         .into_iter()
         .map(|(i, s, step)| json!({ "item": i, "state": s, "last_step": step }))
         .collect();
-    Ok(json!({ "run": run, "status": info.3, "items": items }))
+    // False: the shell refuses to continue this run, and its waiting rows may already be in the app.
+    Ok(json!({ "run": run, "status": info.3, "items": items, "asks_approval": asks_approval(store, &info.0, info.1) }))
 }
 
 /// What a run remembers about its file.
@@ -527,31 +578,55 @@ pub fn rows_for_run(store: &Store, run: &str, path: &std::path::Path, inputs: &[
     Ok(rows)
 }
 
-fn named(runs: &[OpenRun]) -> String {
+fn named(runs: &[&OpenRun]) -> String {
     runs.iter().map(|r| format!("{} (version {})", r.id, r.version)).collect::<Vec<_>>().join(", ")
 }
 
 /// Why nothing starts or continues while a task has more than one unfinished run. Run ids and versions only.
-fn several_unfinished(runs: &[OpenRun]) -> String {
+/// The flag is whether the run's task version asks for approval: a run that does not cannot be resumed, so it
+/// is not one the officer may keep.
+fn several_unfinished(runs: &[(OpenRun, bool)]) -> String {
+    let all: Vec<&OpenRun> = runs.iter().map(|(r, _)| r).collect();
+    let refused: Vec<&OpenRun> = runs.iter().filter(|(_, ok)| !ok).map(|(r, _)| r).collect();
+    let head = format!("this task has {} unfinished list runs: {}.", runs.len(), named(&all));
+    if refused.len() == runs.len() {
+        return format!(
+            "{head} None of them can be resumed, because their task versions have no approval step the shell can be \
+             sure of. Check the app for rows they may already have entered, then end them all."
+        );
+    }
+    let keep = if refused.is_empty() {
+        "end all but one".to_string()
+    } else {
+        format!(
+            "end {} (it cannot be resumed: its task version has no approval step) and all but one of the others",
+            named(&refused)
+        )
+    };
     format!(
-        "this task has {} unfinished list runs: {}. None of them will start or continue, because a row created \
-         in one may still be waiting in another. Check the target app, then end all but one. Before you continue \
-         that one, check that none of its waiting rows is already in the app; if any is, end it too.",
-        runs.len(),
-        named(runs)
+        "{head} None of them will start or continue, because a row created in one may still be waiting in another. \
+         Check the target app, then {keep}. Before you continue that one, check that none of its waiting rows is \
+         already in the app; if any is, end it too."
     )
 }
 
 /// The one unfinished run this start may pick up: the task's only one, with the same version and file.
-fn resumable(open: &[OpenRun], version: i64, file_sha256: &str) -> Result<String, String> {
-    let [run] = open else { return Err(several_unfinished(open)) };
+fn resumable(open: &[(OpenRun, bool)], version: i64, file_sha256: &str) -> Result<String, String> {
+    let [(run, asks)] = open else { return Err(several_unfinished(open)) };
+    if !asks {
+        return Err(format!(
+            "this task has an unfinished list run: {}. It cannot be resumed because its task has no approval step \
+             the shell can be sure of. Check the app for rows it may already have entered, then end it.",
+            named(&[run])
+        ));
+    }
     if run.version == version && parse_source(&run.inputs_source).is_some_and(|s| s.sha256 == file_sha256) {
         return Ok(run.id.clone());
     }
     Err(format!(
         "this task has an unfinished list run: {}. Resume it with the version and file it started with (a copy \
          saved again counts as a different file), or end it, before starting another.",
-        named(open)
+        named(&[run])
     ))
 }
 
@@ -586,7 +661,7 @@ pub fn start_or_resume(
             return Ok(Loaded { run: new_run.to_string(), rows, resumed: false });
         }
     }
-    let run = resumable(&open, version, &sha)?;
+    let run = resumable(&with_gate(store, task_id, open), version, &sha)?;
     let rows = rows_for_run(store, &run, path, inputs)?;
     Ok(Loaded { run, rows, resumed: true })
 }
@@ -599,7 +674,10 @@ pub fn unfinished(store: &Store) -> Result<Value, String> {
         for (_, s, _) in db(store.run_items(&id))? {
             *counts.entry(s).or_default() += 1;
         }
-        out.push(json!({ "run": id, "task": task, "version": version, "status": status, "counts": counts }));
+        out.push(json!({
+            "run": id, "task": task, "version": version, "status": status, "counts": counts,
+            "asks_approval": asks_approval(store, &task, version),
+        }));
     }
     Ok(Value::Array(out))
 }
@@ -655,6 +733,105 @@ mod tests {
         assert_eq!(count(json!({"action":"set_value","target":{"label":"Name"},"consequential":"no"})), 1, "no role");
     }
 
+    /// The cases both sides read: `schema/fixtures/needs-approval-cases.json`. The executor's own rule
+    /// (`ReplayTask.Step.needsApproval`) is checked against the same file in ReplayTests.swift.
+    fn needs_approval_cases() -> Vec<Value> {
+        let doc: Value = serde_json::from_str(include_str!("../../../schema/fixtures/needs-approval-cases.json")).unwrap();
+        doc["cases"].as_array().unwrap().clone()
+    }
+
+    #[test]
+    fn the_shells_rule_matches_the_shared_case_table() {
+        let cases = needs_approval_cases();
+        assert!(cases.len() > 100, "the table was emptied");
+        for c in &cases {
+            let shell = c["shell_asks"].as_bool().unwrap();
+            assert_eq!(step_asks(&c["step"]), Some(shell), "{}", c["name"]);
+            // The shell never counts a step the executor would not gate.
+            assert!(!shell || c["executor_asks"].as_bool().unwrap(), "{}", c["name"]);
+        }
+        // The two rules differ only where the executor reads a commit word.
+        let differ: Vec<_> = cases.iter().filter(|c| c["shell_asks"] != c["executor_asks"]).collect();
+        assert!(!differ.is_empty() && differ.iter().all(|c| c["executor_asks"] == true), "{differ:?}");
+    }
+
+    #[test]
+    fn each_refusal_has_its_own_true_wording() {
+        let unreadable = json!({ "steps": [step("press", "AXButton", "yes"), json!({"action": "press"})] });
+        assert_eq!(refusal(&unreadable), Some(Refusal::Unreadable));
+        for task in [json!({}), json!(null), json!({"steps": "s1"})] {
+            assert_eq!(refusal(&task), Some(Refusal::Unreadable), "{task}");
+        }
+        let none_sure = json!({ "steps": [step("set_value", "AXTextField", "no")] });
+        assert_eq!(refusal(&none_sure), Some(Refusal::NoneSure));
+        assert_eq!(refusal(&json!({"steps": []})), Some(Refusal::NoneSure));
+        assert_eq!(refusal(&json!({ "steps": [step("press", "AXButton", "no")] })), None);
+        // The wording does not claim a count of commit words it does not know, and says what to do.
+        let t = Refusal::NoneSure.text();
+        assert!(t.contains("no step the shell can be sure asks for approval") && t.contains("mark it consequential"), "{t}");
+        assert!(!t.contains("cannot be read"), "{t}");
+        let t = Refusal::Unreadable.text();
+        assert!(t.contains("cannot be read") && !t.contains("no step"), "{t}");
+        // And the refusal a start gives is that text.
+        let (mut s, _) = store_with_path();
+        s.save_task("tsk_n", "No card", UNGATED, 2).unwrap();
+        assert_eq!(require_approval_step(&s, "tsk_n", 1).unwrap_err(), Refusal::NoneSure.text());
+        s.save_task("tsk_u", "Unreadable", r#"{"steps":[{"action":"press"}]}"#, 3).unwrap();
+        assert_eq!(require_approval_step(&s, "tsk_u", 1).unwrap_err(), Refusal::Unreadable.text());
+    }
+
+    fn open(id: &str, version: i64) -> OpenRun {
+        OpenRun { id: id.into(), version, inputs_source: format!(r#"{{"kind":"csv","sha256":"{id}-sha"}}"#) }
+    }
+
+    #[test]
+    fn one_refused_run_is_not_advised_a_resume() {
+        let why = resumable(&[(open("run_a", 1), false)], 1, "run_a-sha").unwrap_err();
+        assert!(why.contains("run_a") && why.contains("cannot be resumed") && why.contains("then end it"), "{why}");
+        assert!(!why.contains("Resume it with"), "{why}");
+        // Control: the same run that asks for approval, with its own version and file, is picked up.
+        assert_eq!(resumable(&[(open("run_a", 1), true)], 1, "run_a-sha").unwrap(), "run_a");
+        // A refused run is not picked up even with the version and file it started with.
+        assert!(resumable(&[(open("run_a", 1), false)], 1, "run_a-sha").is_err());
+    }
+
+    #[test]
+    fn two_refused_runs_are_told_to_end_them_all() {
+        let why = resumable(&[(open("run_a", 1), false), (open("run_b", 2), false)], 1, "x").unwrap_err();
+        assert!(why.contains("run_a") && why.contains("run_b"), "{why}");
+        assert!(why.contains("None of them can be resumed") && why.contains("end them all"), "{why}");
+        assert!(!why.contains("all but one"), "{why}");
+    }
+
+    #[test]
+    fn a_mix_counts_only_the_resumable_runs_toward_all_but_one() {
+        let mix = [(open("run_a", 1), false), (open("run_b", 1), true), (open("run_c", 1), true)];
+        let why = several_unfinished(&mix);
+        assert!(why.contains("end run_a (version 1) (it cannot be resumed") && why.contains("all but one of the others"), "{why}");
+        assert!(!why.contains("end them all"), "{why}");
+        // One refused and one resumable: end the refused one, keep the other.
+        let why = resumable(&[(open("run_a", 1), false), (open("run_b", 1), true)], 1, "run_b-sha").unwrap_err();
+        assert!(why.contains("end run_a") && why.contains("all but one of the others"), "{why}");
+        // All resumable: the old advice.
+        let why = several_unfinished(&[(open("run_b", 1), true), (open("run_c", 1), true)]);
+        assert!(why.contains("then end all but one."), "{why}");
+        assert!(!why.contains("cannot be resumed"), "{why}");
+    }
+
+    #[test]
+    fn the_run_screens_data_says_whether_a_run_asks_for_approval() {
+        let mut s = store();
+        s.save_task("tsk_n", "No card", UNGATED, 2).unwrap();
+        s.start_run("run_old", "tsk_n", 1, "{}", 3).unwrap();
+        s.create_run_items("run_old", 1).unwrap();
+        assert_eq!(status(&s, "run_1").unwrap()["asks_approval"], true);
+        assert_eq!(status(&s, "run_old").unwrap()["asks_approval"], false);
+        let listed = unfinished(&s).unwrap();
+        let flag = |run: &str| listed.as_array().unwrap().iter().find(|r| r["run"] == run).map(|r| r["asks_approval"].clone());
+        assert_eq!(flag("run_old"), Some(json!(false)));
+        assert_eq!(flag("run_1"), Some(json!(true)));
+    }
+
     #[test]
     fn a_task_with_a_step_that_cannot_be_read_counts_nothing() {
         let good = step("press", "AXButton", "yes");
@@ -686,7 +863,7 @@ mod tests {
             let path = dir.join("rows.csv");
             std::fs::write(&path, "name\nTest Person\n").unwrap();
             let why = start_or_resume(&mut s, &path, task, 1, &[], true, &BTreeMap::new(), "run_n", 3).unwrap_err();
-            assert!(why.contains(if task == "tsk_n" { "no step that asks for approval" } else { "not readable" }), "{why}");
+            assert!(why.contains(if task == "tsk_n" { "no step the shell can be sure asks" } else { "not readable" }), "{why}");
             assert_nothing_written(&s, "run_n");
         }
         assert!(require_approval_step(&s, "tsk_x", 1).is_ok());
@@ -701,13 +878,13 @@ mod tests {
         s.create_run_items("run_old", 2).unwrap();
         s.move_run_item("run_old", 1, &[PENDING], RUNNING, None).unwrap();
         let before = (s.run_info("run_old").unwrap(), s.run_items("run_old").unwrap());
-        assert!(require_approval_step_of_run(&s, "run_old").unwrap_err().contains("no step that asks for approval"));
+        assert!(require_approval_step_of_run(&s, "run_old").unwrap_err().contains("no step the shell can be sure asks"));
         let rows = vec![json!({}); 2];
         let never = || false;
         let mut p = params(&rows, &never);
         p.run = "run_old";
         let why = run_rows(&mut s, &p, &mut |_, _, _, _| panic!("the executor must not start")).unwrap_err();
-        assert!(why.contains("no step that asks for approval"), "{why}");
+        assert!(why.contains("no step the shell can be sure asks"), "{why}");
         assert_eq!((s.run_info("run_old").unwrap(), s.run_items("run_old").unwrap()), before);
         // The officer can still end it.
         end_run(&mut s, "run_old", "Test Officer", 4).unwrap();

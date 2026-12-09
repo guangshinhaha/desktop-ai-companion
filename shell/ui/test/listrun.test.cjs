@@ -140,12 +140,14 @@ test("a run error is shown", async () => {
   assert.match(role(mount, "run-error")[0].textContent, /executor ended/);
 });
 
-test("a task with no approval step cannot be started, and the screen says why", async () => {
-  for (const approval_steps of [0, undefined]) {
+test("a task with no approval step cannot be started, and the screen shows the shell's own reason", async () => {
+  const none = "this task cannot run over a list: it has no step the shell can be sure asks for approval. If a step should ask, mark it consequential in review and save a new version.";
+  const unreadable = "this task cannot run over a list: a step in it cannot be read, so rows could run without your approval.";
+  for (const [approval_steps, refusal] of [[0, none], [0, unreadable], [undefined, none], [1, none]]) {
     const { ui, mount, calls } = setup({ items: [] });
-    ui.state.preview = { columns: ["A"], rows: 1, inputs: ["x"], suggested: {}, approval_steps };
+    ui.state.preview = { columns: ["A"], rows: 1, inputs: ["x"], suggested: {}, approval_steps, refusal };
     ui.draw();
-    assert.match(role(mount, "no-approval")[0].textContent, /cannot run over a list: it has no step that asks for approval/);
+    assert.equal(role(mount, "no-approval")[0].textContent, refusal[0].toUpperCase() + refusal.slice(1));
     assert.equal(role(mount, "start")[0].disabled, true);
     await role(mount, "start")[0].click();
     assert.equal(calls.filter((c) => c[0] === "listrun_start").length, 0);
@@ -188,4 +190,140 @@ test("with no identical rows there is no duplicate warning", () => {
   ui.state.preview = { columns: ["A"], rows: 2, inputs: ["x"], suggested: {}, approval_steps: 1, duplicate_rows: { pairs: [], total: 0 } };
   ui.draw();
   assert.equal(role(mount, "duplicate-rows").length, 0);
+});
+
+const OLD_RUN = { run: "run_1", status: "stopped", asks_approval: false, items: [{ item: 1, state: "done" }, { item: 2, state: "pending" }, { item: 3, state: "diverged" }] };
+
+test("an older run whose task asks for no approval warns, and offers no way to continue it", async () => {
+  const { ui, mount } = setup(OLD_RUN);
+  ui.state.run = "run_1";
+  await ui.refresh();
+  const alert = role(mount, "run-refused");
+  assert.equal(alert.length, 1);
+  assert.equal(alert[0].attrs.role, "alert");
+  assert.match(alert[0].textContent, /started before list runs needed an approval step/);
+  assert.match(alert[0].textContent, /Waiting may already be in the app: check the app before you end this run or start again/);
+  assert.equal(role(mount, "resume").length, 0);
+  assert.equal(role(mount, "resume-from").length, 0);
+  // It can still be ended, and an answer for a stopped row is still the officer's to give.
+  assert.equal(role(mount, "end").length, 1);
+  assert.equal(role(mount, "skip").length, 1);
+});
+
+test("a run whose task asks for approval has no such warning and can be continued", async () => {
+  for (const asks_approval of [true, undefined]) {
+    const { ui, mount } = setup({ ...OLD_RUN, asks_approval });
+    ui.state.run = "run_1";
+    await ui.refresh();
+    assert.equal(role(mount, "run-refused").length, 0);
+    assert.equal(role(mount, "resume").length, 1);
+    assert.equal(role(mount, "resume-from").length, 2);
+  }
+});
+
+test("an unfinished run the shell would refuse is opened, not 'opened and resumed'", async () => {
+  const calls = [];
+  const invoke = async (cmd) => {
+    calls.push(cmd);
+    if (cmd === "listrun_unfinished") return [
+      { run: "run_old", task: "tsk_n", version: 1, status: "stopped", counts: { pending: 2 }, asks_approval: false },
+      { run: "run_new", task: "tsk_x", version: 1, status: "stopped", counts: { pending: 2 }, asks_approval: true },
+    ];
+    return null;
+  };
+  const mount = new Node("main");
+  const ui = createListRun(fakeDoc, invoke, mount);
+  await ui.loadUnfinished();
+  const label = (run) => mount.all((n) => n.attrs["data-run"] === run)[0].all((n) => n.attrs["data-role"] === "open-run")[0].textContent;
+  assert.equal(label("run_old"), "Open");
+  assert.equal(label("run_new"), "Open and resume");
+});
+
+// A preview reply that waits until the test lets it through.
+function deferredSetup() {
+  const pending = [];
+  const calls = [];
+  const invoke = async (cmd, args) => {
+    calls.push([cmd, args]);
+    if (cmd === "listrun_preview") return new Promise((resolve, reject) => pending.push({ args, resolve, reject }));
+    return null;
+  };
+  const mount = new Node("main");
+  return { ui: createListRun(fakeDoc, invoke, mount), mount, pending, calls };
+}
+const GOOD = { columns: ["A"], rows: 1, inputs: ["x"], suggested: {}, approval_steps: 1, refusal: null };
+const type = (mount, r, text) => { const n = role(mount, r)[0]; n.value = text; for (const fn of n.listeners.input || []) fn(); };
+
+test("editing the task id, version or path clears what was read, and Start with it", async () => {
+  for (const [r, text] of [["task", "tsk_other"], ["version", "2"], ["path", "/other.csv"]]) {
+    const { ui, mount, pending } = deferredSetup();
+    ui.draw();
+    const read = ui.choose();
+    pending[0].resolve({ ...GOOD });
+    await read;
+    assert.equal(role(mount, "start")[0].disabled, false);
+    type(mount, r, text);
+    assert.equal(ui.state.preview, null, r);
+    assert.equal(role(mount, "start").length, 0, r);
+    assert.equal(role(mount, "found").length, 0, r);
+  }
+});
+
+test("a read that fails leaves no preview, so Start cannot run on an earlier one", async () => {
+  const { ui, mount, pending } = deferredSetup();
+  ui.draw();
+  const first = ui.choose();
+  pending[0].resolve({ ...GOOD });
+  await first;
+  assert.equal(role(mount, "start")[0].disabled, false);
+  const second = ui.choose();
+  pending[1].reject("no such task version");
+  await second;
+  assert.equal(ui.state.preview, null);
+  assert.equal(role(mount, "start").length, 0);
+  assert.match(role(mount, "error")[0].textContent, /no such task version/);
+});
+
+test("a slow reply for an older task id does not enable Start for the newer one", async () => {
+  const { ui, mount, pending } = deferredSetup();
+  ui.state.taskId = "tsk_old";
+  ui.draw();
+  const slow = ui.choose();
+  type(mount, "task", "tsk_new");
+  const fresh = ui.choose();
+  assert.equal(pending.length, 2);
+  // The newer read says the task cannot run over a list; the older one, arriving after it, says it can.
+  pending[1].resolve({ ...GOOD, approval_steps: 0, refusal: "this task cannot run over a list: a step in it cannot be read." });
+  await fresh;
+  pending[0].resolve({ ...GOOD });
+  await slow;
+  assert.equal(pending[0].args.taskId, "tsk_old");
+  assert.match(ui.state.preview.refusal, /cannot be read/);
+  assert.equal(role(mount, "start")[0].disabled, true);
+});
+
+test("a slow reply that arrives after the officer edited the field is dropped", async () => {
+  const { ui, mount, pending } = deferredSetup();
+  ui.draw();
+  const read = ui.choose();
+  type(mount, "task", "tsk_edited");
+  pending[0].resolve({ ...GOOD });
+  await read;
+  assert.equal(ui.state.preview, null);
+  assert.equal(role(mount, "start").length, 0);
+});
+
+test("a late failure for an older read neither shows its error nor clears a newer preview", async () => {
+  const { ui, mount, pending } = deferredSetup();
+  ui.draw();
+  const slow = ui.choose();
+  type(mount, "task", "tsk_new");
+  const fresh = ui.choose();
+  pending[1].resolve({ ...GOOD });
+  await fresh;
+  pending[0].reject("no such task version");
+  await slow;
+  assert.ok(ui.state.preview);
+  assert.equal(role(mount, "error").length, 0);
+  assert.equal(role(mount, "start")[0].disabled, false);
 });

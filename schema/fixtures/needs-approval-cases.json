@@ -1,0 +1,2833 @@
+{
+ "about": "One step per case. executor_asks is ReplayTask.Step.needsApproval (executor-macos); shell_asks is listrun::step_asks (shell). They agree except where the executor reads a commit word in a label or fixed option. The shell may count fewer steps than the executor asks for, never more. Used by shell/src-tauri/src/listrun.rs and executor-macos/Tests/ExecutorCoreTests/ReplayTests.swift.",
+ "cases": [
+  {
+   "name": "press no role flag=yes",
+   "step": {
+    "action": "press",
+    "target": {
+     "dom_id": "f"
+    },
+    "consequential": "yes"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press no role flag=no",
+   "step": {
+    "action": "press",
+    "target": {
+     "dom_id": "f"
+    },
+    "consequential": "no"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press no role flag=unknown",
+   "step": {
+    "action": "press",
+    "target": {
+     "dom_id": "f"
+    },
+    "consequential": "unknown"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXButton flag=yes",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXButton"
+    },
+    "consequential": "yes"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXButton flag=no",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXButton"
+    },
+    "consequential": "no"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXButton flag=unknown",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXButton"
+    },
+    "consequential": "unknown"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXCheckBox flag=yes",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXCheckBox"
+    },
+    "consequential": "yes"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXCheckBox flag=no",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXCheckBox"
+    },
+    "consequential": "no"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXCheckBox flag=unknown",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXCheckBox"
+    },
+    "consequential": "unknown"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXComboBox flag=yes",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXComboBox"
+    },
+    "consequential": "yes"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXComboBox flag=no",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXComboBox"
+    },
+    "consequential": "no"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXComboBox flag=unknown",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXComboBox"
+    },
+    "consequential": "unknown"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXLink flag=yes",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXLink"
+    },
+    "consequential": "yes"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXLink flag=no",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXLink"
+    },
+    "consequential": "no"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXLink flag=unknown",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXLink"
+    },
+    "consequential": "unknown"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXMenuButton flag=yes",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXMenuButton"
+    },
+    "consequential": "yes"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXMenuButton flag=no",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXMenuButton"
+    },
+    "consequential": "no"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXMenuButton flag=unknown",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXMenuButton"
+    },
+    "consequential": "unknown"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXMenuItem flag=yes",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXMenuItem"
+    },
+    "consequential": "yes"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXMenuItem flag=no",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXMenuItem"
+    },
+    "consequential": "no"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXMenuItem flag=unknown",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXMenuItem"
+    },
+    "consequential": "unknown"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXPopUpButton flag=yes",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXPopUpButton"
+    },
+    "consequential": "yes"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXPopUpButton flag=no",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXPopUpButton"
+    },
+    "consequential": "no"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXPopUpButton flag=unknown",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXPopUpButton"
+    },
+    "consequential": "unknown"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXSearchField flag=yes",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXSearchField"
+    },
+    "consequential": "yes"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXSearchField flag=no",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXSearchField"
+    },
+    "consequential": "no"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXSearchField flag=unknown",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXSearchField"
+    },
+    "consequential": "unknown"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXStaticText flag=yes",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXStaticText"
+    },
+    "consequential": "yes"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXStaticText flag=no",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXStaticText"
+    },
+    "consequential": "no"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXStaticText flag=unknown",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXStaticText"
+    },
+    "consequential": "unknown"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXTextArea flag=yes",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXTextArea"
+    },
+    "consequential": "yes"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXTextArea flag=no",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXTextArea"
+    },
+    "consequential": "no"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXTextArea flag=unknown",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXTextArea"
+    },
+    "consequential": "unknown"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXTextField flag=yes",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXTextField"
+    },
+    "consequential": "yes"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXTextField flag=no",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXTextField"
+    },
+    "consequential": "no"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "press AXTextField flag=unknown",
+   "step": {
+    "action": "press",
+    "target": {
+     "role": "AXTextField"
+    },
+    "consequential": "unknown"
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value no role flag=yes value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "dom_id": "f"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value no role flag=yes value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "dom_id": "f"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value no role flag=no value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "dom_id": "f"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value no role flag=no value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "dom_id": "f"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value no role flag=unknown value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "dom_id": "f"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value no role flag=unknown value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "dom_id": "f"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXButton flag=yes value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXButton"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXButton flag=yes value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXButton"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXButton flag=no value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXButton"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXButton flag=no value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXButton"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXButton flag=unknown value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXButton"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXButton flag=unknown value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXButton"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXCheckBox flag=yes value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXCheckBox"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXCheckBox flag=yes value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXCheckBox"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXCheckBox flag=no value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXCheckBox"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXCheckBox flag=no value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXCheckBox"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXCheckBox flag=unknown value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXCheckBox"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXCheckBox flag=unknown value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXCheckBox"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXComboBox flag=yes value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXComboBox"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXComboBox flag=yes value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXComboBox"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXComboBox flag=no value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXComboBox"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": false,
+   "shell_asks": false
+  },
+  {
+   "name": "set_value AXComboBox flag=no value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXComboBox"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": false,
+   "shell_asks": false
+  },
+  {
+   "name": "set_value AXComboBox flag=unknown value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXComboBox"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXComboBox flag=unknown value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXComboBox"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXLink flag=yes value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXLink"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXLink flag=yes value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXLink"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXLink flag=no value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXLink"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXLink flag=no value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXLink"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXLink flag=unknown value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXLink"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXLink flag=unknown value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXLink"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXMenuButton flag=yes value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXMenuButton"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXMenuButton flag=yes value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXMenuButton"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXMenuButton flag=no value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXMenuButton"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXMenuButton flag=no value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXMenuButton"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXMenuButton flag=unknown value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXMenuButton"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXMenuButton flag=unknown value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXMenuButton"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXMenuItem flag=yes value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXMenuItem"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXMenuItem flag=yes value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXMenuItem"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXMenuItem flag=no value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXMenuItem"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXMenuItem flag=no value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXMenuItem"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXMenuItem flag=unknown value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXMenuItem"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXMenuItem flag=unknown value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXMenuItem"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXPopUpButton flag=yes value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXPopUpButton"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXPopUpButton flag=yes value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXPopUpButton"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXPopUpButton flag=no value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXPopUpButton"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXPopUpButton flag=no value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXPopUpButton"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXPopUpButton flag=unknown value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXPopUpButton"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXPopUpButton flag=unknown value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXPopUpButton"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXSearchField flag=yes value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXSearchField"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXSearchField flag=yes value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXSearchField"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXSearchField flag=no value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXSearchField"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": false,
+   "shell_asks": false
+  },
+  {
+   "name": "set_value AXSearchField flag=no value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXSearchField"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": false,
+   "shell_asks": false
+  },
+  {
+   "name": "set_value AXSearchField flag=unknown value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXSearchField"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXSearchField flag=unknown value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXSearchField"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXStaticText flag=yes value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXStaticText"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXStaticText flag=yes value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXStaticText"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXStaticText flag=no value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXStaticText"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXStaticText flag=no value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXStaticText"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXStaticText flag=unknown value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXStaticText"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXStaticText flag=unknown value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXStaticText"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXTextArea flag=yes value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXTextArea"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXTextArea flag=yes value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXTextArea"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXTextArea flag=no value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXTextArea"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": false,
+   "shell_asks": false
+  },
+  {
+   "name": "set_value AXTextArea flag=no value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXTextArea"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": false,
+   "shell_asks": false
+  },
+  {
+   "name": "set_value AXTextArea flag=unknown value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXTextArea"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXTextArea flag=unknown value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXTextArea"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXTextField flag=yes value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXTextField"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXTextField flag=yes value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXTextField"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXTextField flag=no value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXTextField"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": false,
+   "shell_asks": false
+  },
+  {
+   "name": "set_value AXTextField flag=no value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXTextField"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": false,
+   "shell_asks": false
+  },
+  {
+   "name": "set_value AXTextField flag=unknown value=input",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXTextField"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXTextField flag=unknown value=const",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXTextField"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select no role flag=yes value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "dom_id": "f"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select no role flag=yes value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "dom_id": "f"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select no role flag=no value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "dom_id": "f"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select no role flag=no value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "dom_id": "f"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select no role flag=unknown value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "dom_id": "f"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select no role flag=unknown value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "dom_id": "f"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXButton flag=yes value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXButton"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXButton flag=yes value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXButton"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXButton flag=no value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXButton"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXButton flag=no value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXButton"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXButton flag=unknown value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXButton"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXButton flag=unknown value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXButton"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXCheckBox flag=yes value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXCheckBox"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXCheckBox flag=yes value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXCheckBox"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXCheckBox flag=no value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXCheckBox"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXCheckBox flag=no value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXCheckBox"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXCheckBox flag=unknown value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXCheckBox"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXCheckBox flag=unknown value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXCheckBox"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXComboBox flag=yes value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXComboBox"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXComboBox flag=yes value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXComboBox"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXComboBox flag=no value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXComboBox"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXComboBox flag=no value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXComboBox"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": false,
+   "shell_asks": false
+  },
+  {
+   "name": "select AXComboBox flag=unknown value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXComboBox"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXComboBox flag=unknown value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXComboBox"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXLink flag=yes value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXLink"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXLink flag=yes value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXLink"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXLink flag=no value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXLink"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXLink flag=no value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXLink"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXLink flag=unknown value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXLink"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXLink flag=unknown value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXLink"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXMenuButton flag=yes value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXMenuButton"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXMenuButton flag=yes value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXMenuButton"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXMenuButton flag=no value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXMenuButton"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXMenuButton flag=no value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXMenuButton"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXMenuButton flag=unknown value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXMenuButton"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXMenuButton flag=unknown value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXMenuButton"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXMenuItem flag=yes value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXMenuItem"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXMenuItem flag=yes value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXMenuItem"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXMenuItem flag=no value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXMenuItem"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXMenuItem flag=no value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXMenuItem"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXMenuItem flag=unknown value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXMenuItem"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXMenuItem flag=unknown value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXMenuItem"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXPopUpButton flag=yes value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXPopUpButton"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXPopUpButton flag=yes value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXPopUpButton"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXPopUpButton flag=no value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXPopUpButton"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXPopUpButton flag=no value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXPopUpButton"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": false,
+   "shell_asks": false
+  },
+  {
+   "name": "select AXPopUpButton flag=unknown value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXPopUpButton"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXPopUpButton flag=unknown value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXPopUpButton"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXSearchField flag=yes value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXSearchField"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXSearchField flag=yes value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXSearchField"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXSearchField flag=no value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXSearchField"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXSearchField flag=no value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXSearchField"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXSearchField flag=unknown value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXSearchField"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXSearchField flag=unknown value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXSearchField"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXStaticText flag=yes value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXStaticText"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXStaticText flag=yes value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXStaticText"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXStaticText flag=no value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXStaticText"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXStaticText flag=no value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXStaticText"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXStaticText flag=unknown value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXStaticText"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXStaticText flag=unknown value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXStaticText"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXTextArea flag=yes value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXTextArea"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXTextArea flag=yes value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXTextArea"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXTextArea flag=no value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXTextArea"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXTextArea flag=no value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXTextArea"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXTextArea flag=unknown value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXTextArea"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXTextArea flag=unknown value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXTextArea"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXTextField flag=yes value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXTextField"
+    },
+    "consequential": "yes",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXTextField flag=yes value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXTextField"
+    },
+    "consequential": "yes",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXTextField flag=no value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXTextField"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXTextField flag=no value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXTextField"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXTextField flag=unknown value=input",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXTextField"
+    },
+    "consequential": "unknown",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "select AXTextField flag=unknown value=const",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXTextField"
+    },
+    "consequential": "unknown",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": true
+  },
+  {
+   "name": "set_value AXTextField flag=no labelled 'Save'",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXTextField",
+     "label": "Save"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": false
+  },
+  {
+   "name": "select AXPopUpButton flag=no labelled 'Save'",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXPopUpButton",
+     "label": "Save"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": false
+  },
+  {
+   "name": "set_value AXTextField flag=no labelled 'Submit'",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXTextField",
+     "label": "Submit"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": false
+  },
+  {
+   "name": "select AXPopUpButton flag=no labelled 'Submit'",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXPopUpButton",
+     "label": "Submit"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": false
+  },
+  {
+   "name": "set_value AXTextField flag=no labelled 'DeleteAccount'",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXTextField",
+     "label": "DeleteAccount"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": false
+  },
+  {
+   "name": "select AXPopUpButton flag=no labelled 'DeleteAccount'",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXPopUpButton",
+     "label": "DeleteAccount"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": false
+  },
+  {
+   "name": "set_value AXTextField flag=no labelled 'Dele\\u200bte'",
+   "step": {
+    "action": "set_value",
+    "target": {
+     "role": "AXTextField",
+     "label": "Dele\u200bte"
+    },
+    "consequential": "no",
+    "value": {
+     "input": "full_name"
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": false
+  },
+  {
+   "name": "select AXPopUpButton flag=no labelled 'Dele\\u200bte'",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXPopUpButton",
+     "label": "Dele\u200bte"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Teacher",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": false
+  },
+  {
+   "name": "select AXPopUpButton flag=no fixed option 'Delete record'",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXPopUpButton"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Delete record",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": false
+  },
+  {
+   "name": "select AXPopUpButton flag=no fixed option 'Submit'",
+   "step": {
+    "action": "select",
+    "target": {
+     "role": "AXPopUpButton"
+    },
+    "consequential": "no",
+    "value": {
+     "constant": "Submit",
+     "confirmed_no_personal_data": true
+    }
+   },
+   "executor_asks": true,
+   "shell_asks": false
+  }
+ ]
+}

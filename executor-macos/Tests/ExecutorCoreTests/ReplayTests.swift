@@ -131,6 +131,28 @@ final class ReplayTaskTests: XCTestCase {
         XCTAssertTrue(t.steps[2].needsApproval)
     }
 
+    /// The shell counts the steps that ask for approval with its own copy of this rule (`listrun::step_asks` in
+    /// shell/src-tauri). Both read schema/fixtures/needs-approval-cases.json, so widening a role list or letting
+    /// the two rules drift apart fails a case on one side. The shell may ask for fewer steps than this does,
+    /// never more: they differ only where this reads a commit word.
+    func testTheExecutorsRuleMatchesTheSharedCaseTable() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: root.appendingPathComponent("schema/fixtures/needs-approval-cases.json"))
+        let cases = try XCTUnwrap((try JSONSerialization.jsonObject(with: data) as? [String: Any])?["cases"] as? [[String: Any]])
+        XCTAssertGreaterThan(cases.count, 100, "the table was emptied")
+        for c in cases {
+            let name = c["name"] as? String ?? "?"
+            var step = try XCTUnwrap(c["step"] as? [String: Any], name)
+            step["id"] = "s1"
+            step["say"] = "A step"
+            step["app"] = "chrome"
+            step["expect"] = [["kind": "exists", "target": ["dom_id": "f"]]]
+            let t = try makeTask { steps(&$0) { $0 = [step] } }
+            XCTAssertEqual(t.steps[0].needsApproval, c["executor_asks"] as? Bool, name)
+        }
+    }
+
     func testConstantCommitOptionAsksAndHarmlessConstantDoesNot() throws {
         func pick(_ option: String) throws -> Bool {
             try makeTask { steps(&$0) { s in
