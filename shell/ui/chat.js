@@ -19,6 +19,45 @@
 
   const SUMMARY_PROMPT = (name, text) => `Summarise this document in a few short paragraphs, then list any actions or deadlines it mentions.\n\nDocument: ${name}\n\n---\n${text}`;
 
+  // The levels the page knows how to name. The build decides which of them it offers (profile_info, #219).
+  const LEVEL_LABELS = {
+    synthetic: "Made-up (synthetic)",
+    personal: "Personal",
+    "official-open": "Official (Open)",
+    "official-closed": "Official (Closed)",
+    restricted: "Restricted",
+    confidential: "Confidential",
+    secret: "Secret",
+  };
+  const PROTOTYPE_NOTICE = "Prototype: use made-up data only.";
+
+  /** Fill the classification select with the build's levels and show or hide the prototype notice. Nothing is pre-selected. */
+  function applyProfile(doc, ui, info) {
+    const levels = info && Array.isArray(info.levels) ? info.levels.filter((l) => typeof l === "string" && Object.prototype.hasOwnProperty.call(LEVEL_LABELS, l)) : [];
+    const opt = (value, label) => {
+      const o = doc.createElement("option");
+      o.textContent = label;
+      o.setAttribute("value", value);
+      return o;
+    };
+    ui.select.replaceChildren(opt("", "Classification"), ...levels.map((l) => opt(l, LEVEL_LABELS[l])));
+    ui.select.value = "";
+    const prototype = !!info && info.profile === "prototype";
+    ui.notice.textContent = prototype ? PROTOTYPE_NOTICE : "";
+    ui.notice.hidden = !prototype;
+  }
+
+  /** Ask the shell which build this is. If it cannot say, no level is offered and the page says so. */
+  async function loadProfile(doc, ui, invoke) {
+    try {
+      applyProfile(doc, ui, await invoke("profile_info"));
+    } catch {
+      applyProfile(doc, ui, { profile: "unknown", levels: [] });
+      ui.notice.textContent = "Could not tell which build this is, so no classification is offered.";
+      ui.notice.hidden = false;
+    }
+  }
+
   const CARDS = ["todo_when", "todo_confirm", "todo_duplicate"];
 
   function createChat(doc, api, ui, opts = {}) {
@@ -544,13 +583,14 @@
     };
   }
 
-  if (typeof module !== "undefined" && module.exports) module.exports = { createChat, tauriApi, SUMMARY_PROMPT };
+  if (typeof module !== "undefined" && module.exports) module.exports = { createChat, tauriApi, applyProfile, loadProfile, SUMMARY_PROMPT };
   else {
     root.addEventListener("DOMContentLoaded", () => {
       const tauri = root.__TAURI__;
       const invoke = tauri.core.invoke;
       const d = root.document;
-      const ui = { input: d.getElementById("ask"), select: d.getElementById("classification"), log: d.getElementById("log"), status: d.getElementById("status") };
+      const ui = { input: d.getElementById("ask"), select: d.getElementById("classification"), log: d.getElementById("log"), status: d.getElementById("status"), notice: d.getElementById("notice") };
+      loadProfile(d, ui, invoke);
       const today = root.CompanionToday.createToday(d, root.CompanionToday.todayApi(invoke), { root: d.getElementById("today") });
       const chat = createChat(d, tauriApi(invoke, tauri.core.Channel), ui, { onTodoAdded: () => today.refresh() });
       ui.input.addEventListener("keydown", (e) => {

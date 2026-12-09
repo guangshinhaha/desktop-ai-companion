@@ -233,6 +233,60 @@ fn an_unreachable_service_is_a_plain_failure() {
     assert_eq!(e, SendError::Unreachable);
 }
 
+// #128: a service that goes quiet mid-reply must not hold a chat turn open for ever.
+/// Accepts one connection, reads the request head, writes `reply` and then holds the socket open.
+fn stalling_server(reply: &'static str) -> (String, std::thread::JoinHandle<()>) {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let h = std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = sock.read(&mut buf);
+        sock.write_all(reply.as_bytes()).unwrap();
+        sock.flush().unwrap();
+        // Hold the socket open until the client gives up and closes it.
+        let mut sink = [0u8; 64];
+        while matches!(sock.read(&mut sink), Ok(n) if n > 0) {}
+    });
+    (url, h)
+}
+
+#[test]
+fn a_stalled_403_body_ends_as_unreachable_in_time() {
+    let (url, h) = stalling_server("HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n0123456789");
+    let svc = HttpService::with_read_timeout(&url, std::time::Duration::from_millis(300)).unwrap();
+    let t0 = std::time::Instant::now();
+    let e = svc.chat(&json!({}), &mut |_| {}).unwrap_err();
+    assert_eq!(e, SendError::Unreachable);
+    assert!(t0.elapsed() < std::time::Duration::from_secs(3), "took {:?}", t0.elapsed());
+    h.join().unwrap();
+}
+
+#[test]
+fn a_stalled_200_reply_ends_as_reply_failed_in_time() {
+    let body = "{\"text\":\"a\"}\n";
+    let reply: &'static str = Box::leak(format!("HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\ncontent-length: 1000\r\n\r\n{body}").into_boxed_str());
+    let (url, h) = stalling_server(reply);
+    let svc = HttpService::with_read_timeout(&url, std::time::Duration::from_millis(300)).unwrap();
+    let t0 = std::time::Instant::now();
+    let mut got = String::new();
+    let e = svc.chat(&json!({}), &mut |t| got.push_str(t)).unwrap_err();
+    assert_eq!(e, SendError::ReplyFailed);
+    assert_eq!(got, "a", "what arrived before the stall was still delivered");
+    assert!(t0.elapsed() < std::time::Duration::from_secs(3), "took {:?}", t0.elapsed());
+    h.join().unwrap();
+}
+
+#[test]
+fn the_officer_build_offers_the_five_officer_levels() {
+    #[cfg(not(feature = "prototype"))]
+    assert_eq!(companion_shell::chat::LEVELS, ["official-open", "official-closed", "restricted", "confidential", "secret"]);
+    #[cfg(feature = "prototype")]
+    assert_eq!(companion_shell::chat::LEVELS, ["synthetic", "personal"]);
+    assert_eq!(companion_shell::chat::OFFICER_LEVELS.len(), 5);
+}
+
 // ---- document extraction ----
 
 fn docx(dir: &Path, name: &str, body_xml: &str) -> PathBuf {

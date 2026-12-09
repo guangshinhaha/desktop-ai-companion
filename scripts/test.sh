@@ -24,7 +24,8 @@ run shell/ui node --test
 # The shell's tests are headless (no window, no tray). They ping the real executor, so build it first.
 # Needs Rust (rustup) on PATH; the macOS CI runner has it.
 # The prototype build has its own store and keychain key, so its profile and item tests run again
-# with the feature on.
+# with the feature on. Its service tests start the real service/ process from the Node the shell was built
+# with, so COMPANION_NODE names the real binary (process.execPath), not a version-manager shim that needs HOME.
 # The two real-keychain tests are #[ignore]d so CI never touches the login keychain. Locally:
 #   cd shell/src-tauri && cargo test --test store -- --ignored
 echo "==> shell (cargo test)"
@@ -33,7 +34,7 @@ if ! command -v cargo >/dev/null; then
   failed+=("shell")
 elif ! (cd "$root/executor-macos" && swift build) \
   || ! (cd "$root/shell/src-tauri" && EXECUTOR_BIN="$root/executor-macos/.build/debug/executor-macos" cargo test) \
-  || ! (cd "$root/shell/src-tauri" && cargo test --features prototype --test profile --test items); then
+  || ! (cd "$root/shell/src-tauri" && COMPANION_NODE="$(node -p process.execPath)" cargo test --features prototype --test profile --test items --test service --test service_env); then
   failed+=("shell")
 fi
 

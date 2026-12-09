@@ -1,0 +1,183 @@
+//! The prototype's stdio service (#219). Prototype build only. Synthetic data only; the Node path is the
+//! one the shell was built with (`COMPANION_NODE`, set by scripts/test.sh), and the process has no key.
+#![cfg(feature = "prototype")]
+
+use companion_shell::chat::{chat_turn, SendError, Service, LEVELS};
+use companion_shell::service::{StdioService, NODE_PATH, SCRIPT_PATH};
+use companion_shell::store::{Fixed, Store};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+const MOCK: &str = "This is a mock reply. No model is connected.";
+
+fn tmp(name: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let d = std::env::temp_dir().join(format!("companion-service-{name}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn convo(text: &str) -> Value {
+    json!([{ "role": "user", "content": text }])
+}
+
+fn ask(svc: &StdioService, level: &str) -> (Result<(), SendError>, String) {
+    let mut got = String::new();
+    let r = svc.chat(&json!({ "classification": level, "messages": convo("hello") }), &mut |t| got.push_str(t));
+    (r, got)
+}
+
+fn until(what: &str, mut f: impl FnMut() -> bool) {
+    let t0 = Instant::now();
+    while !f() {
+        assert!(t0.elapsed() < Duration::from_secs(5), "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn the_paths_are_absolute_and_a_name_is_refused() {
+    assert!(Path::new(NODE_PATH).is_absolute(), "{NODE_PATH}");
+    assert!(Path::new(SCRIPT_PATH).is_absolute(), "{SCRIPT_PATH}");
+    assert!(Path::new(SCRIPT_PATH).exists(), "{SCRIPT_PATH}");
+    let d = Duration::from_secs(1);
+    assert_eq!(StdioService::new(Path::new("node"), Path::new(SCRIPT_PATH), d).err(), Some(SendError::NotConfigured));
+    assert_eq!(StdioService::new(Path::new(NODE_PATH), Path::new("service/src/main.ts"), d).err(), Some(SendError::NotConfigured));
+    assert!(StdioService::new(Path::new(NODE_PATH), Path::new(SCRIPT_PATH), d).is_ok());
+}
+
+#[test]
+fn the_prototype_offers_made_up_and_personal_only() {
+    assert_eq!(LEVELS, ["synthetic", "personal"]);
+}
+
+#[test]
+fn a_turn_starts_the_process_on_demand_streams_the_mock_and_saves_both_sides() {
+    let svc = StdioService::prototype();
+    assert_eq!(svc.pid(), None, "nothing is running before the first turn");
+    let dir = tmp("turn");
+    let store = Store::open(&dir.join("store.db"), &Fixed([3u8; 32])).unwrap();
+    let mut got = String::new();
+    chat_turn(&svc, &store, "synthetic", &convo("hello there"), 100, &mut |t| got.push_str(t)).unwrap();
+    assert_eq!(got, MOCK);
+    assert!(svc.pid().is_some() && svc.running());
+    let (r, got) = ask(&svc, "personal");
+    assert_eq!((r, got.as_str()), (Ok(()), MOCK));
+}
+
+#[test]
+fn above_the_gate_is_refused_and_a_recovery_is_not_a_chat() {
+    let svc = StdioService::prototype();
+    let (r, got) = ask(&svc, "official-open");
+    assert_eq!(r, Err(SendError::AboveCeiling));
+    assert_eq!(got, "", "nothing was streamed");
+    assert!(svc.running(), "a refusal does not end the process");
+    assert_eq!(ask(&svc, "synthetic").0, Ok(()), "and the next turn still works");
+}
+
+#[test]
+fn an_oversize_request_is_never_written() {
+    let svc = StdioService::prototype();
+    let big = "a".repeat(1_000_001);
+    let r = svc.chat(&json!({ "classification": "synthetic", "messages": convo(&big) }), &mut |_| {});
+    assert_eq!(r, Err(SendError::TooLong));
+    assert_eq!(svc.pid(), None, "it never even started the process");
+}
+
+#[test]
+fn it_stops_when_idle_and_the_next_turn_starts_it_again() {
+    let svc = StdioService::with_limits(Path::new(NODE_PATH), Path::new(SCRIPT_PATH), Duration::from_millis(300), Duration::from_secs(30)).unwrap();
+    assert_eq!(ask(&svc, "synthetic").0, Ok(()));
+    let first = svc.pid().unwrap();
+    until("the idle process to stop", || !svc.running());
+    assert_eq!(ask(&svc, "synthetic").0, Ok(()));
+    assert_ne!(svc.pid().unwrap(), first, "a new process answered");
+}
+
+#[test]
+fn a_service_that_goes_quiet_is_ended_in_time() {
+    let dir = tmp("quiet");
+    let script = dir.join("quiet.sh");
+    // Reads the request, answers one chunk and then says nothing.
+    std::fs::write(&script, "#!/bin/sh\nread line\nprintf '{\"id\":1,\"text\":\"a\"}\\n'\nsleep 30\n").unwrap();
+    let svc = StdioService::with_limits(Path::new("/bin/sh"), &script, Duration::from_secs(60), Duration::from_millis(300)).unwrap();
+    let t0 = Instant::now();
+    let (r, got) = ask(&svc, "synthetic");
+    assert_eq!(r, Err(SendError::ReplyFailed));
+    assert_eq!(got, "a");
+    assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+    assert!(!svc.running(), "the stalled process was ended");
+}
+
+fn count_lines(p: &Path) -> usize {
+    std::fs::read_to_string(p).map(|s| s.lines().count()).unwrap_or(0)
+}
+
+#[test]
+fn a_process_that_stopped_before_reading_is_started_once_more_and_no_more() {
+    let dir = tmp("race");
+    let count = dir.join("count");
+    let flag = dir.join("first-done");
+    // The environment is cleared, so every path is absolute. The first run stops before it reads anything
+    // (the idle race); later runs are the real service.
+    let racy = dir.join("racy.sh");
+    std::fs::write(
+        &racy,
+        format!(
+            "#!/bin/sh\necho run >> '{count}'\nif [ ! -e '{flag}' ]; then : > '{flag}'; exit 0; fi\nexec '{node}' '{script}' \"$@\"\n",
+            count = count.display(),
+            flag = flag.display(),
+            node = NODE_PATH,
+            script = SCRIPT_PATH
+        ),
+    )
+    .unwrap();
+    let svc = StdioService::with_limits(Path::new("/bin/sh"), &racy, Duration::from_secs(60), Duration::from_secs(30)).unwrap();
+    let (r, got) = ask(&svc, "synthetic");
+    assert_eq!((r, got.as_str()), (Ok(()), MOCK));
+    assert_eq!(count_lines(&count), 2, "one start that ended early, one that answered");
+
+    let count2 = dir.join("count2");
+    let dead = dir.join("dead.sh");
+    std::fs::write(&dead, format!("#!/bin/sh\necho run >> '{}'\nexit 0\n", count2.display())).unwrap();
+    let svc = StdioService::with_limits(Path::new("/bin/sh"), &dead, Duration::from_secs(60), Duration::from_secs(30)).unwrap();
+    assert_eq!(ask(&svc, "synthetic").0, Err(SendError::Unreachable));
+    assert_eq!(count_lines(&count2), 2, "one retry, no loop");
+}
+
+#[test]
+fn a_process_that_fails_is_unreachable_and_is_not_retried() {
+    let dir = tmp("fails");
+    let count = dir.join("count");
+    let script = dir.join("fails.sh");
+    std::fs::write(&script, format!("#!/bin/sh\necho run >> '{}'\nexit 1\n", count.display())).unwrap();
+    let svc = StdioService::with_limits(Path::new("/bin/sh"), &script, Duration::from_secs(60), Duration::from_secs(30)).unwrap();
+    assert_eq!(ask(&svc, "synthetic").0, Err(SendError::Unreachable));
+    assert_eq!(count_lines(&count), 1, "an exit that is not a clean stop is not retried");
+}
+
+#[test]
+fn a_missing_node_is_unreachable_with_the_plain_message() {
+    let svc = StdioService::with_limits(Path::new("/nonexistent/node"), Path::new(SCRIPT_PATH), Duration::from_secs(60), Duration::from_secs(30)).unwrap();
+    let e = ask(&svc, "synthetic").0.unwrap_err();
+    assert_eq!(e, SendError::Unreachable);
+    assert!(e.plain().contains("Could not reach"));
+}
+
+fn lsof(args: &[&str]) -> String {
+    let out = Command::new("/usr/sbin/lsof").args(args).output().expect("lsof runs");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn the_process_holds_no_listening_socket() {
+    let svc = StdioService::prototype();
+    assert_eq!(ask(&svc, "synthetic").0, Ok(()));
+    let pid = svc.pid().unwrap().to_string();
+    // A broken lsof prints nothing too, so first see that it can see this process.
+    assert!(lsof(&["-p", &pid]).contains(&pid), "lsof can see the process");
+    assert_eq!(lsof(&["-a", "-p", &pid, "-iTCP", "-sTCP:LISTEN"]).trim(), "");
+    assert_eq!(lsof(&["-a", "-p", &pid, "-iUDP"]).trim(), "");
+}

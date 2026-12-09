@@ -399,7 +399,7 @@ fn every_action_and_classification_round_trips() {
         let id = s.upsert_item(&ItemDraft { action: action.clone(), ..typed(&key) }, Via::Shell, 1).unwrap();
         assert_eq!(view(&s, id).action, action);
     }
-    for level in companion_shell::chat::LEVELS.into_iter().chain(["personal", "synthetic", "unknown"]) {
+    for level in companion_shell::chat::OFFICER_LEVELS.into_iter().chain(["personal", "synthetic", "unknown"]) {
         let id = s.upsert_item(&ItemDraft { classification: level, ..typed(level) }, Via::Shell, 1).unwrap();
         assert_eq!(view(&s, id).classification, level);
     }

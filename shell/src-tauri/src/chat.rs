@@ -3,6 +3,9 @@
 //! (encrypted store); this module writes nowhere else and logs nothing. The service address is
 //! `COMPANION_SERVICE_URL`; the client holds no model credential and no model URL (decision 0003).
 //!
+//! In the prototype build the service is a local process spoken to over stdin and stdout
+//! (`service.rs`, #219), not an HTTP address. The officer build keeps the HTTP path.
+//!
 //! The classification is the officer's. It is never changed, defaulted or lowered here: a chat
 //! with none set is not sent, and a chat above the route's ceiling is refused by the service.
 
@@ -15,7 +18,25 @@ use url::{Host, Url};
 
 /// Classification levels the officer can pick, lowest first. The service decides the ceiling;
 /// anything it does not recognise it treats as above the ceiling.
-pub const LEVELS: [&str; 5] = ["official-open", "official-closed", "restricted", "confidential", "secret"];
+pub const OFFICER_LEVELS: [&str; 5] = ["official-open", "official-closed", "restricted", "confidential", "secret"];
+
+/// The prototype's two levels: made-up data and the user's own, lowest first (decision 0009). It uses
+/// no officer level, so a prototype chat can never be labelled as government data.
+pub const PROTOTYPE_LEVELS: [&str; 2] = ["synthetic", "personal"];
+
+/// The levels this build offers. Chosen at compile time with the build profile.
+pub const LEVELS: &[&str] = if cfg!(feature = "prototype") { &PROTOTYPE_LEVELS } else { &OFFICER_LEVELS };
+
+/// The service that answers recovery requests (#34). The prototype build has none, so the executor asks
+/// the officer and `COMPANION_SERVICE_URL` is never read there (decision 0009 item 7). The officer build
+/// uses the HTTP service if one is set up.
+pub fn recovery_service() -> Option<HttpService> {
+    if cfg!(feature = "prototype") {
+        None
+    } else {
+        HttpService::from_env().ok()
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SendError {
@@ -94,14 +115,24 @@ pub fn service_url_ok(url: &str) -> bool {
     parse_service_url(url).is_some()
 }
 
+/// Longest the service may go silent mid-reply. It matches the adapter's own idle limit, and it restarts
+/// on every read, so a long reply that keeps streaming is not cut off.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub struct HttpService {
     base: Url,
+    read_timeout: Duration,
 }
 
 impl HttpService {
     pub fn new(base: &str) -> Result<HttpService, SendError> {
         let base = parse_service_url(base).ok_or(SendError::NotConfigured)?;
-        Ok(HttpService { base })
+        Ok(HttpService { base, read_timeout: READ_TIMEOUT })
+    }
+
+    /// For tests: a shorter silence limit.
+    pub fn with_read_timeout(base: &str, read_timeout: Duration) -> Result<HttpService, SendError> {
+        Ok(HttpService { read_timeout, ..HttpService::new(base)? })
     }
 
     fn endpoint(&self, name: &str) -> String {
@@ -160,6 +191,7 @@ impl Service for HttpService {
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(10)))
             .timeout_recv_response(Some(Duration::from_secs(60)))
+            .timeout_per_read(Some(self.read_timeout))
             .max_redirects(0)
             .proxy(self.proxy())
             .build()

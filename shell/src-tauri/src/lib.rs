@@ -14,6 +14,8 @@ pub mod notes;
 pub mod reuse;
 pub mod review;
 pub mod router;
+#[cfg(feature = "prototype")]
+pub mod service;
 mod run_ui;
 pub mod store;
 pub mod today;
@@ -78,17 +80,36 @@ async fn chat_send(
 ) -> Result<(), serde_json::Value> {
     tauri::async_runtime::spawn_blocking(move || {
         let now = now_secs();
-        let service = chat::HttpService::from_env().map_err(|e| e.to_json())?;
+        // The prototype talks to its own local process over stdin and stdout. The officer build uses the
+        // service at COMPANION_SERVICE_URL.
+        #[cfg(feature = "prototype")]
+        let service = {
+            static SERVICE: std::sync::OnceLock<service::StdioService> = std::sync::OnceLock::new();
+            SERVICE.get_or_init(service::StdioService::prototype)
+        };
+        #[cfg(not(feature = "prototype"))]
+        let service = &chat::HttpService::from_env().map_err(|e| e.to_json())?;
         let store = open_store().map_err(|_| chat::SendError::NotSaved.to_json())?;
         let mut on_text = |t: &str| {
             let _ = on_event.send(serde_json::json!({ "text": t }));
         };
-        chat::chat_turn(&service, &store, &classification, &messages, now, &mut on_text).map_err(|e| e.to_json())?;
+        chat::chat_turn(service, &store, &classification, &messages, now, &mut on_text).map_err(|e| e.to_json())?;
         usage::Tally::device().note(usage::Event::ChatRequest);
         Ok(())
     })
     .await
     .map_err(|_| chat::SendError::ReplyFailed.to_json())?
+}
+
+/// Which build this is and the classification levels it offers, so the canvas shows the right ones (#219).
+/// The prototype offers made-up and personal only, and the canvas says to use made-up data.
+#[tauri::command]
+fn profile_info() -> serde_json::Value {
+    let profile = match store::PROFILE {
+        store::Profile::Prototype => "prototype",
+        store::Profile::Officer => "officer",
+    };
+    serde_json::json!({ "profile": profile, "levels": chat::LEVELS })
 }
 
 /// Reads a dropped file's text on this machine. The text goes back to the canvas, nothing else.
@@ -871,6 +892,7 @@ pub fn run() {
             close_canvas,
             chat_send,
             chat_attach,
+            profile_info,
             expand_canvas,
             ping_executor,
             record_start,

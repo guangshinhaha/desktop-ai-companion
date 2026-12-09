@@ -480,7 +480,7 @@ pub fn run_replay_observed(
         // A card is never put up once the officer has stopped the run.
         let mut guarded = |card: &Value| if handle.stop_asked() { false } else { decide(card) };
         // Recovery goes to the companion service, if one is set up; otherwise the executor asks the officer.
-        let service = crate::chat::HttpService::from_env().ok();
+        let service = crate::chat::recovery_service();
         let mut recover = |r: &Value| service.as_ref().and_then(|s| s.recover(r));
         drive_with(std::io::BufReader::new(stdout), &mut writer, store, ctx, 1, &now, &mut guarded, &mut *hooks.on_progress, &mut seen, obs, &mut recover)
     })();
