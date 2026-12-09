@@ -302,6 +302,14 @@ final class ReplayAuditTests: XCTestCase {
         XCTAssertEqual(a.events[2].shown, "not_approved")
     }
 
+    func testARejectedRecordCarriesNoValues() throws {
+        // Decision 0005: only `approved` carries the card. A rejection writes none of it (#96).
+        let a = RecordingAudit(), h = host()
+        _ = try run(["n"], audit: a, host: h)
+        let rejected = try XCTUnwrap(a.events.first { $0.kind == .rejected })
+        XCTAssertNil(rejected.shown)
+    }
+
     func testNoAnswerIsARejectionToo() throws {
         let a = RecordingAudit(), h = host()
         let rep = try run([nil], audit: a, host: h)

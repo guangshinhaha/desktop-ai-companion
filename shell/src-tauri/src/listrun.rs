@@ -1165,6 +1165,38 @@ mod tests {
         assert_eq!(out, Outcome::Stopped { item: 1, state: UNKNOWN.into() });
     }
 
+    fn trail(s: &Store) -> String {
+        s.export_audit().unwrap()
+    }
+
+    #[test]
+    fn an_answer_is_refused_while_another_holder_has_the_run_and_nothing_is_written() {
+        let (mut a, path) = store_with_path();
+        a.move_run_item("run_1", 1, &[PENDING], DIVERGED, None).unwrap();
+        let before = trail(&a);
+        let _held = a.lease_run("run_1").unwrap().expect("the first holder takes the lease");
+        let mut b = Store::open(&path, &Fixed([9u8; 32])).unwrap();
+        let err = officer_answer(&mut b, "run_1", 1, Answer::Skip, "Test Officer", 1).unwrap_err();
+        assert!(err.contains("the run is going"), "{err}");
+        assert_eq!(b.item_state("run_1", 1).unwrap().as_deref(), Some(DIVERGED), "the row was not touched");
+        assert_eq!(trail(&b), before, "no record was written");
+    }
+
+    #[test]
+    fn a_failed_audit_write_leaves_the_row_as_it_was() {
+        let (mut s, path) = store_with_path();
+        s.move_run_item("run_1", 1, &[PENDING], DIVERGED, None).unwrap();
+        // Another connection makes every audit insert fail, as a full disk or a locked file would.
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        let key: String = [9u8; 32].iter().map(|b| format!("{b:02x}")).collect();
+        raw.pragma_update(None, "key", format!("x'{key}'")).unwrap();
+        raw.execute_batch("CREATE TRIGGER fail_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'disk full'); END;").unwrap();
+        let before = trail(&s);
+        assert!(officer_answer(&mut s, "run_1", 1, Answer::Skip, "Test Officer", 1).is_err());
+        assert_eq!(s.item_state("run_1", 1).unwrap().as_deref(), Some(DIVERGED), "the row did not move");
+        assert_eq!(trail(&s), before);
+    }
+
     #[test]
     fn retrying_a_diverged_or_rejected_row_is_an_audited_officer_act() {
         let mut s = store();
