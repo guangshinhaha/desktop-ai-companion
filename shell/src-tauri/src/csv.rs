@@ -426,6 +426,16 @@ mod tests {
     }
 
     #[test]
+    fn a_mapping_error_never_quotes_a_first_row_cell() {
+        // The box was ticked on a file with no header, then the first row changed: "Old Cell" is a cell.
+        let c = parse(b"New Cell\nvalue\n").unwrap();
+        let inputs = [spec("n")];
+        let map: BTreeMap<_, _> = [("n".to_string(), "Old Cell".to_string())].into();
+        let e = build_rows(&c, &map, &inputs).unwrap_err();
+        assert!(!e.contains("Old Cell") && !e.contains("New Cell"), "{e}");
+    }
+
+    #[test]
     fn bad_values_stop_the_run_before_it_starts_and_the_message_holds_no_value() {
         let c = parse(b"n,r\nAnn,Teacher\n,Teacher\nBo,Wizard\n").unwrap();
         let inputs = [spec("n"), InputSpec { name: "r".into(), choices: Some(vec!["Teacher".into()]) }];

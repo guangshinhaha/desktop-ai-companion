@@ -1100,6 +1100,13 @@ mod tests {
         assert!(check_same_file("shell", "aaaa").is_err());
     }
 
+    #[test]
+    fn a_saved_run_holds_no_first_row_cell() {
+        let (s, _dir) = store_with_open_run();
+        let saved = s.run_info("run_a").unwrap().unwrap().2;
+        assert!(!saved.contains("Name"), "{saved}");
+    }
+
     /// A start of `tsk_x` over a synthetic file written beside the store.
     fn start(s: &mut Store, dir: &std::path::Path, text: &str, version: i64, id: &str) -> Result<Loaded, String> {
         let path = dir.join(format!("{id}.csv"));
