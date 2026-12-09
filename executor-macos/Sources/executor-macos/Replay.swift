@@ -8,7 +8,7 @@ import Foundation
 let replayUsage = """
 usage: executor-macos replay <task.json> --inputs <file> [--pid <n>] [--approval-file <file>] [--ceiling <seconds>]
 Test builds only: nothing is written to the audit trail, so a release build refuses it (exit 2). Run tasks from the shell.
-  --inputs         JSON object of input name to value for this run (read once, never written anywhere)
+  --inputs         JSON object of input name to value for this run (owner-only: chmod 600; read once, never written anywhere)
   --pid            the one browser process to drive. Without it, more than one candidate stops the run as ambiguous
   --approval-file  answer approvals from this file, one line per approval, instead of the terminal.
                    Plain file, yours, not writable by others. There is no flag that approves
@@ -71,8 +71,8 @@ func runReplay(_ args: [String]) -> Never {
     } catch { replayFail("task not usable: \(error)") }
     let inputs: RunInputs
     do {
-        guard let d = FileManager.default.contents(atPath: inputsPath) else { replayFail("cannot read \(inputsPath)") }
-        inputs = try RunInputs.load(from: d, for: task)
+        // Owner-only (chmod 600): the file holds this run's values (issue #76).
+        inputs = try RunInputs.load(from: try RunInputs.readOwnerOnly(path: inputsPath), for: task)
     } catch { replayFail("inputs not usable: \(error)") }
 
     let source: ApprovalSource = approvalPath.map { FileApprovalSource(path: $0) } ?? TerminalApprovalSource()
