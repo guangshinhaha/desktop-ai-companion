@@ -23,6 +23,5 @@ Status: built for #33 (`risk:high`: approval gate, audit trail, a never-twice gu
 - The lock is advisory and local: it guards cooperating shells on one machine's file system. It does not protect against a process that ignores it, or a store on a network share.
 - The `approved` record and `committing` are two writes. If the shell dies between them the row is `committing` with no record: it becomes `unknown`, never silently retried.
 - Whether a row really was created is the officer's judgement when it is `unknown`; the shell cannot check the target app.
-- The real executor's `rejected` record also carries `shown` text. The fake executor stops sending values on `rejected`; the Swift executor should follow (follow-up issue).
 - Two inputs mapped to one column are allowed. Giving the file of a finished or ended run again starts a new run; the shell does not detect that the same people were already created. So ending a run in order to start another asks its done rows again: each still needs the officer's approval, but nothing warns them. The same holds for the run kept after ending duplicates, and for retrying a `rejected` row of an old finished run after a later run over the same rows has finished.
 - The rule is per task id. The same rows run under a different task (for example a copy saved under a new id) are not detected.
