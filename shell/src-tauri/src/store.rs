@@ -311,6 +311,12 @@ impl Store {
         Ok(self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?)
     }
 
+    /// For reads that must agree with each other: no writer can commit while it is held, and one that
+    /// waits longer than the busy timeout fails with `database is locked`. Drop it when the reads are done.
+    fn read_tx(&self) -> Result<Transaction<'_>> {
+        Ok(Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?)
+    }
+
     /// Versioned and idempotent: re-running changes nothing.
     fn migrate(&self) -> Result<()> {
         let version = || self.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
@@ -857,8 +863,10 @@ impl Store {
     /// one object per record in seq order. It holds the approved values (decision 0005): send it to the
     /// verifier's standard input, never to a file or a log.
     pub fn export_audit(&self) -> Result<String> {
+        // One transaction for both reads, so an append or purge cannot land between them (#127).
+        let tx = self.read_tx()?;
         let (head_seq, head_hash, anchor_seq, anchor_hash): (i64, String, i64, String) =
-            self.conn.query_row(
+            tx.query_row(
                 "SELECT head_seq, head_hash, anchor_seq, anchor_hash FROM audit_meta",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
@@ -869,7 +877,7 @@ impl Store {
         })
         .to_string();
         out.push('\n');
-        let mut st = self.conn.prepare(
+        let mut st = tx.prepare(
             "SELECT seq, at, officer, event, task, run, item, step, shown, prev_hash, hash
              FROM audit ORDER BY seq",
         )?;
@@ -892,13 +900,15 @@ impl Store {
     /// Walks the chain from the anchor (zeros, or what the last retention purge left) and checks
     /// it ends at the recorded head, so a gap, an edit, a truncated tail or a wipe all fail.
     pub fn verify_audit(&self) -> Result<()> {
+        // One transaction for both reads, so an append or purge cannot land between them (#127).
+        let tx = self.read_tx()?;
         let (head_seq, head_hash, anchor_seq, anchor_hash): (i64, String, i64, String) =
-            self.conn.query_row(
+            tx.query_row(
                 "SELECT head_seq, head_hash, anchor_seq, anchor_hash FROM audit_meta",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )?;
-        let mut st = self.conn.prepare(
+        let mut st = tx.prepare(
             "SELECT seq, at, officer, event, task, run, item, step, shown, prev_hash, hash
              FROM audit ORDER BY seq",
         )?;

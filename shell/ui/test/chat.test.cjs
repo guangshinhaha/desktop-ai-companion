@@ -4,11 +4,13 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { createChat, SUMMARY_PROMPT } = require("../chat.js");
+const { createChat, tauriApi, SUMMARY_PROMPT } = require("../chat.js");
 
 class Node {
-  constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.value = ""; this._text = ""; }
+  constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.value = ""; this._text = ""; this.on = {}; }
   setAttribute(k, v) { this.attrs[k] = v; }
+  addEventListener(type, f) { this.on[type] = f; }
+  click() { return this.on.click && this.on.click(); }
   replaceChildren(...k) { this.children = k; }
   set textContent(t) { this._text = t; this.children = []; }
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
@@ -181,4 +183,276 @@ test("the page uses no browser storage and no innerHTML (text goes in as text)",
   for (const bad of ["localStorage", "sessionStorage", "indexedDB", "document.cookie", "innerHTML", "fetch(", "XMLHttpRequest", "WebSocket"]) {
     assert.ok(!src.includes(bad), bad);
   }
+});
+
+// ---- typed to-dos (#163) ----
+
+const NOW = new Date(2026, 11, 3, 10, 0); // a Thursday
+const at = (...a) => new Date(...a).getTime() / 1000;
+const all = (n) => [n, ...n.children.flatMap(all)];
+const tick = () => new Promise((r) => setImmediate(r));
+
+function todos({ reply } = {}) {
+  const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
+  const calls = { send: [], add: [], added: 0 };
+  const sent = [];
+  const api = {
+    expand() {},
+    tasks: async () => [],
+    send: async (c, m, on) => { calls.send.push(c); sent.push(m.at(-1).content); on("Sure."); return { ok: true }; },
+    todoAdd: async (todo) => { calls.add.push({ ...todo }); return reply ? reply(todo, calls.add.length) : { added: calls.add.length }; },
+  };
+  const chat = createChat(fakeDoc, api, ui, { now: () => NOW, onTodoAdded: () => { calls.added++; } });
+  const say = async (t) => { ui.input.value = t; return chat.ask(); };
+  const nodes = () => all(ui.log);
+  const button = (label) => nodes().find((n) => n.tag === "button" && n.textContent === label);
+  const press = async (label) => { const b = button(label); assert.ok(b, `a ${label} button`); b.click(); await tick(); };
+  const field = (label) => nodes().find((n) => n.attrs["aria-label"] === label);
+  const log = () => ui.log.children.map((c) => c.textContent).join("\n");
+  return { chat, ui, calls, sent, say, button, press, field, log };
+}
+
+for (const [typed, title, date] of [
+  ["remind me Friday to send the return", "send the return", "Fri 4 Dec, 9:00 am"],
+  ["send the made-up return tomorrow 3pm", "send the made-up return", "Fri 4 Dec, 3:00 pm"],
+  ["send the made-up return 5 Dec", "send the made-up return", "Sat 5 Dec, 9:00 am"],
+]) {
+  test(`"${typed}" shows a card with the title and the date, and adds on Add`, async () => {
+    const t = todos();
+    await t.say(typed);
+    assert.equal(t.ui.input.value, "");
+    assert.equal(t.field("To-do title").value, title);
+    assert.ok(t.log().includes(date), t.log());
+    assert.equal(t.calls.add.length, 0, "nothing is added before the officer says so");
+    await t.press("Add");
+    assert.equal(t.calls.add[0].title, title);
+    assert.equal(t.calls.add[0].allowDuplicate, false);
+    assert.equal(t.calls.add[0].classification, "");
+    assert.equal(t.calls.added, 1);
+    assert.equal(t.button("Add"), undefined, "the card is gone");
+    assert.equal(t.calls.send.length, 0);
+  });
+}
+
+for (const typed of ["tomorrow 3pm", "5 Dec"]) {
+  test(`"${typed}" alone asks what to be reminded about, then shows the card`, async () => {
+    const t = todos();
+    await t.say(typed);
+    assert.match(t.log(), /What should I remind you about\?/);
+    assert.equal(t.button("Add"), undefined);
+    await t.say("water the made-up plants");
+    assert.equal(t.field("To-do title").value, "water the made-up plants");
+    assert.match(t.log(), /(Fri 4 Dec, 3:00 pm|Sat 5 Dec, 9:00 am)/);
+    await t.say("yes");
+    assert.equal(t.calls.add[0].title, "water the made-up plants");
+    assert.ok(t.calls.add[0].dueAt > 0);
+    assert.equal(t.calls.send.length, 0);
+  });
+}
+
+test("bare 'remind me' asks for the title, then for the date, and guesses neither", async () => {
+  const t = todos();
+  await t.say("remind me");
+  assert.match(t.log(), /What should I remind you about\?/);
+  await t.say("water the made-up plants");
+  assert.match(t.log(), /When\?/);
+  assert.ok(t.field("Day"));
+  assert.equal(t.calls.add.length, 0);
+  assert.equal(t.calls.send.length, 0);
+});
+
+test("no date understood: a day and time picker; Set shows the card with what was picked", async () => {
+  const t = todos();
+  t.ui.select.value = "restricted";
+  await t.say("remind me to water the plants");
+  const day = t.field("Day");
+  const time = t.field("Time");
+  assert.equal(day.children.length, 60);
+  assert.equal(day.children[1].textContent, "Fri 4 Dec");
+  assert.equal(time.children.length, 48);
+  assert.equal(time.value, "09:00");
+  day.value = day.children[1].attrs.value;
+  time.value = "14:30";
+  await t.press("Set");
+  assert.ok(t.log().includes("Fri 4 Dec, 2:30 pm"), t.log());
+  await t.press("Add");
+  assert.deepEqual(t.calls.add[0], { title: "water the plants", dueAt: at(2026, 11, 4, 14, 30), classification: "restricted", allowDuplicate: false });
+  assert.equal(t.calls.send.length, 0);
+});
+
+test("a picked time that has passed is asked again", async () => {
+  const t = todos();
+  await t.say("remind me today to water the plants");
+  assert.match(t.log(), /When\?/);
+  await t.press("Set");
+  assert.match(t.ui.status.textContent, /passed/);
+  assert.ok(t.field("Day"), "still asking");
+  assert.equal(t.calls.add.length, 0);
+  assert.equal(t.calls.send.length, 0);
+});
+
+test("a typed answer to 'When?' is read by the same parser; anything else asks again", async () => {
+  const t = todos();
+  await t.say("remind me to water the plants");
+  await t.say("next Friday");
+  assert.match(t.log(), /did not catch a date/);
+  assert.ok(t.ui.log.children.at(-1).children.includes(t.field("Day")), "the picker stays at the bottom");
+  await t.say("on Friday");
+  assert.ok(t.log().includes("Fri 4 Dec, 9:00 am"), t.log());
+  await t.say("yes");
+  assert.equal(t.calls.add[0].dueAt, at(2026, 11, 4, 9, 0));
+  assert.equal(t.calls.send.length, 0);
+});
+
+test("'No date' is the officer's own choice and adds with none", async () => {
+  const t = todos();
+  await t.say("remind me to water the plants");
+  await t.press("No date");
+  assert.match(t.log(), /No date/);
+  await t.press("Add");
+  assert.equal(t.calls.add[0].dueAt, null);
+  assert.equal(t.calls.send.length, 0);
+});
+
+test("Change goes back to the picker and keeps an edited title; an emptied title is not added", async () => {
+  const t = todos();
+  await t.say("remind me Friday to send the return");
+  t.field("To-do title").value = "send the made-up return";
+  await t.press("Change");
+  await t.press("No date");
+  assert.equal(t.field("To-do title").value, "send the made-up return");
+  t.field("To-do title").value = "  ";
+  await t.press("Add");
+  assert.match(t.ui.status.textContent, /needs a title/);
+  assert.equal(t.calls.add.length, 0);
+  assert.equal(t.calls.send.length, 0);
+});
+
+test("the same title as an open to-do says so; Add anyway adds it", async () => {
+  const t = todos({ reply: (todo) => (todo.allowDuplicate ? { added: 2 } : { duplicate: true }) });
+  await t.say("remind me Friday to send the return");
+  await t.press("Add");
+  assert.match(t.log(), /You already have this/);
+  assert.equal(t.calls.added, 0);
+  await t.press("Add anyway");
+  assert.deepEqual(t.calls.add.map((a) => a.allowDuplicate), [false, true]);
+  assert.equal(t.calls.added, 1);
+  assert.equal(t.calls.send.length, 0);
+});
+
+test("Cancel adds nothing, and 'what did you do?' says so", async () => {
+  const t = todos();
+  await t.say("remind me Friday to send the return");
+  await t.say("what did you do?");
+  assert.match(t.log(), /to-do path.*not added it/);
+  await t.press("Cancel");
+  assert.equal(t.button("Add"), undefined);
+  await t.say("what did you do?");
+  assert.match(t.ui.log.children.at(-1).textContent, /to-do path.*did not add it/);
+  assert.equal(t.calls.add.length, 0);
+  assert.equal(t.calls.send.length, 0);
+});
+
+test("'what did you do?' after adding names the to-do path and the date", async () => {
+  const t = todos();
+  await t.say("remind me Friday to send the return");
+  await t.press("Add");
+  await t.say("what did you do?");
+  assert.match(t.ui.log.children.at(-1).textContent, /to-do path: I added it for Fri 4 Dec, 9:00 am\. Nothing went to chat\./);
+  assert.equal(t.calls.send.length, 0);
+});
+
+test("a failed add keeps the card and shows no internal error", async () => {
+  const t = todos({ reply: (todo, n) => { if (n === 1) throw new Error("boom"); return { added: 1 }; } });
+  await t.say("remind me Friday to send the return");
+  await t.press("Add");
+  assert.match(t.ui.status.textContent, /Could not add/);
+  assert.ok(!t.ui.status.textContent.includes("boom"));
+  await t.press("Add");
+  assert.equal(t.calls.added, 1);
+  assert.equal(t.calls.send.length, 0);
+});
+
+test("a second press while the add is on its way adds once", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const t = todos({ reply: async () => { await gate; return { added: 1 }; } });
+  await t.say("remind me Friday to send the return");
+  const add = t.button("Add");
+  add.click();
+  add.click();
+  release();
+  await tick();
+  add.click();
+  await tick();
+  assert.equal(t.calls.add.length, 1);
+  assert.equal(t.calls.send.length, 0);
+});
+
+test("a new request instead of an answer drops the card and says nothing was added", async () => {
+  const t = todos();
+  await t.say("remind me Friday to send the return");
+  await t.say("remind me tomorrow to water the plants");
+  assert.match(t.log(), /did not add/);
+  assert.equal(t.field("To-do title").value, "water the plants");
+  await t.say("hello");
+  assert.equal(t.calls.add.length, 0);
+  assert.equal(t.ui.input.value, "hello", "chat refused it for want of a classification: the text is kept");
+  assert.equal(t.calls.send.length, 0);
+});
+
+test("a line taken for a to-do only by its date can be sent to chat instead, as typed", async () => {
+  for (const choose of [(t) => t.press("Ask chat instead"), (t) => t.say("chat")]) {
+    const t = todos();
+    t.ui.select.value = "official-open";
+    await t.say("book the made-up room tomorrow");
+    await choose(t);
+    await tick();
+    assert.equal(t.calls.send.length, 1);
+    assert.equal(t.sent[0], "book the made-up room tomorrow");
+    assert.equal(t.button("Add"), undefined, "the card is gone");
+    assert.equal(t.calls.add.length, 0);
+    await t.say("what did you do?");
+    assert.match(t.ui.log.children.at(-1).textContent, /chat path: your request went to chat/);
+  }
+});
+
+test("'Ask chat instead' with no classification sends nothing and keeps the card", async () => {
+  const t = todos();
+  await t.say("book the made-up room tomorrow at 3");
+  await t.press("Ask chat instead");
+  assert.match(t.ui.status.textContent, /classification/);
+  assert.ok(t.field("Day"), "still asking");
+  assert.equal(t.calls.send.length, 0);
+  await t.say("what did you do?");
+  assert.match(t.log(), /to-do path.*not added it/, "the card is still last, under the answer");
+  t.ui.select.value = "official-open";
+  await t.press("Ask chat instead");
+  assert.equal(t.calls.send.length, 1);
+});
+
+test("a 'remind me' line is never offered to chat", async () => {
+  const t = todos();
+  t.ui.select.value = "official-open";
+  await t.say("remind me Friday to send the return");
+  assert.equal(t.button("Ask chat instead"), undefined);
+  await t.say("chat");
+  assert.equal(t.calls.send.length, 0);
+});
+
+test("a time that cannot be read on the 'When?' card says what is needed", async () => {
+  const t = todos();
+  await t.say("remind me to water the plants");
+  await t.say("tomorrow at 3");
+  assert.match(t.log(), /such as 3pm or 15:00/);
+  assert.ok(t.field("Day"));
+  assert.equal(t.calls.add.length, 0);
+  assert.equal(t.calls.send.length, 0);
+});
+
+test("the page's calls use the names the Rust commands take", async () => {
+  const seen = [];
+  const api = tauriApi(async (...a) => { seen.push(a); return { added: 1 }; });
+  await api.todoAdd({ title: "t", dueAt: null, classification: "", allowDuplicate: false });
+  assert.deepEqual(seen, [["todo_add", { title: "t", dueAt: null, classification: "", allowDuplicate: false }]]);
 });

@@ -3,6 +3,8 @@
 (function (root) {
   "use strict";
 
+  const D = typeof module !== "undefined" && module.exports ? require("./dates.js") : root.CompanionDates;
+
   const norm = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   const words = (s) => ` ${norm(s)} `;
 
@@ -57,19 +59,23 @@
    * One request, one path. Never calls anything.
    *   { path: "task", task, explicit }   a saved task named, or "run <task>"
    *   { path: "none", target, reason }   "run <x>" with no (or two) saved tasks of that name
+   *   { path: "todo", todo }             "remind me ...", or a line ending in a date (dates.js)
    *   { path: "learn" }                  a manual task with no recording
    *   { path: "chat" }                   anything else
    */
-  function route(text, tasks) {
+  function route(text, tasks, now = new Date()) {
     const target = runTarget(text);
     if (target !== null) {
       const m = matchTask(target, tasks);
       if (m && m.task) return { path: "task", task: m.task, explicit: true };
       return { path: "none", target, reason: m ? "ambiguous" : "unknown" };
     }
+    const todo = D.parseTodo(text, now);
+    if (todo && todo.remindMe) return { path: "todo", todo };
     const m = matchTask(text, tasks);
     if (m && m.task) return { path: "task", task: m.task, explicit: false };
     if (m) return { path: "none", target: text, reason: "ambiguous" };
+    if (todo) return { path: "todo", todo };
     if (looksManual(text)) return { path: "learn" };
     return { path: "chat" };
   }
