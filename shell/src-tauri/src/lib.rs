@@ -471,7 +471,12 @@ fn record_start(app: AppHandle, app_bundle: String) -> Result<(), String> {
     let phase = app.state::<Session>().recording.clone();
     let dir = recording::drafts_dir().ok_or("no home folder")?;
     let handle = app.clone();
-    let started = recording::begin(&phase, &executor::executor_path(), &app_bundle, &dir, move || {
+    // The heartbeat is written on the main thread, so a hung event loop stops it.
+    let main = app.clone();
+    let on_main: recording::OnMain = std::sync::Arc::new(move |f| {
+        let _ = main.run_on_main_thread(f);
+    });
+    let started = recording::begin(&phase, &executor::executor_path(), &app_bundle, &dir, on_main, move || {
         show_review(&handle);
     });
     // Refused for a draft still under review: bring it back, in case its window was closed.
@@ -950,8 +955,15 @@ pub fn run() {
     app.run(|app, event| match event {
         // The canvas closing must not end the app: it lives in the menu bar.
         RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
-        // However the app is quit. A crash or a kill never gets here; the recorder sees that itself.
-        RunEvent::Exit => recording::quit(&app.state::<Session>().recording),
-        _ => {}
+        _ => on_run_event(&event, &app.state::<Session>().recording),
     });
+}
+
+/// What the app does when the run loop reports an event, apart from keeping the app alive (which
+/// needs the exit request's handle). However the app is quit, a recording in progress is ended.
+/// A crash or a kill never gets here; the recorder sees that itself.
+pub fn on_run_event(event: &RunEvent, recording: &Mutex<recording::Phase>) {
+    if matches!(event, RunEvent::Exit) {
+        recording::quit(recording);
+    }
 }

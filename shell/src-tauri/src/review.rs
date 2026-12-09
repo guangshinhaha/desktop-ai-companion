@@ -8,16 +8,16 @@
 use crate::store::{Store, StoreError};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const MAX_CONSTANT_CHARS: usize = 500;
 /// The task format itself, built in, so the keys `save` allows cannot drift from it.
 const SCHEMA: &str = include_str!("../../../schema/task.v1.json");
 
+/// A recording under review. Memory only: the recorder's file is deleted when the shell reads it
+/// (`recording::begin`), so nothing here owns a file.
 pub struct Draft {
     task: Value,
-    /// The recorder's output file, deleted on save and on discard.
-    source: Option<PathBuf>,
 }
 
 fn valid_name(s: &str) -> bool {
@@ -258,17 +258,17 @@ pub fn check_task(task: &Value) -> Vec<String> {
 
 impl Draft {
     /// Parses recorder output. Refuses anything that is not a task/v1 document.
-    pub fn from_json(text: &str, source: Option<PathBuf>) -> Result<Draft, String> {
+    pub fn from_json(text: &str) -> Result<Draft, String> {
         let task: Value = serde_json::from_str(text).map_err(|_| "not a recorded task (bad JSON)".to_string())?;
         if task["format"] != "task/v1" || !task["steps"].is_array() || !task["inputs"].is_array() {
             return Err("not a recorded task (task/v1)".into());
         }
-        Ok(Draft { task, source })
+        Ok(Draft { task })
     }
 
     pub fn from_file(path: &Path) -> Result<Draft, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read the recording: {}", e.kind()))?;
-        Draft::from_json(&text, Some(path.to_path_buf()))
+        Draft::from_json(&text)
     }
 
     /// What the review screen shows: plain-language steps, inputs, what is unknown, what commits.
@@ -489,8 +489,7 @@ impl Draft {
     }
 
     /// Writes the task as the next version in the store, with author and date, and the
-    /// `task_saved` audit record. Refuses a task that fails `check_task`. On success the
-    /// recorder's file is deleted. Returns (task id, version).
+    /// `task_saved` audit record. Refuses a task that fails `check_task`. Returns (task id, version).
     pub fn save(self, store: &mut Store, author: &str, now: i64) -> Result<(String, i64), String> {
         let author = author.trim();
         if author.is_empty() {
@@ -513,29 +512,16 @@ impl Draft {
                 serde_json::to_string_pretty(&task).map_err(|e| StoreError::Db(e.to_string()))
             })
             .map_err(|e| e.to_string())?;
-        self.remove_source();
         Ok((id, version))
     }
 
-    /// Drops the draft. The recorder's file goes too: the recording was refused.
-    pub fn discard(self) {
-        self.remove_source();
-    }
-
-    fn remove_source(&self) {
-        if let Some(p) = &self.source {
-            let _ = std::fs::remove_file(p);
-        }
-    }
+    /// Drops the draft. There is no file to remove: the shell deleted it when it read it.
+    pub fn discard(self) {}
 
     /// The copy a save consumes, so a failure (store locked, task not ready) leaves the draft
     /// under review with the officer's edits. Memory only.
     pub fn clone_for_retry(&self) -> Draft {
-        Draft { task: self.task.clone(), source: self.source.clone() }
-    }
-
-    pub fn source(&self) -> Option<&Path> {
-        self.source.as_deref()
+        Draft { task: self.task.clone() }
     }
 }
 

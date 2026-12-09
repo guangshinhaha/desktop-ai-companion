@@ -62,7 +62,7 @@ fn recorded() -> Value {
 }
 
 fn draft() -> Draft {
-    Draft::from_json(&recorded().to_string(), None).unwrap()
+    Draft::from_json(&recorded().to_string()).unwrap()
 }
 
 fn edit(d: &mut Draft, e: Value) -> Result<(), String> {
@@ -167,8 +167,8 @@ fn the_view_shows_say_lines_inputs_unknown_and_consequential_steps() {
 
 #[test]
 fn something_that_is_not_a_recorded_task_is_refused() {
-    assert!(Draft::from_json("{\"format\":\"other\"}", None).is_err());
-    assert!(Draft::from_json("not json", None).is_err());
+    assert!(Draft::from_json("{\"format\":\"other\"}").is_err());
+    assert!(Draft::from_json("not json").is_err());
 }
 
 // ---- edits -----------------------------------------------------------------------------
@@ -247,7 +247,7 @@ fn a_task_edited_outside_the_api_with_an_unconfirmed_constant_cannot_be_saved() 
     assert!(!check_task(&t).is_empty());
     t["steps"][0]["value"] = json!({"constant": SECRET});
     assert!(!check_task(&t).is_empty());
-    let d = Draft::from_json(&t.to_string(), None).unwrap();
+    let d = Draft::from_json(&t.to_string()).unwrap();
     let dir = tmp("unconfirmed");
     let mut s = open(&dir);
     let err = d.save(&mut s, "officer-1", NOW).unwrap_err();
@@ -298,7 +298,7 @@ fn a_blank_author_or_an_unready_task_saves_nothing() {
     assert!(draft().save(&mut s, "   ", NOW).is_err());
     let mut t = recorded();
     t["steps"][0]["expect"] = json!([]);
-    assert!(Draft::from_json(&t.to_string(), None).unwrap().save(&mut s, "o", NOW).is_err());
+    assert!(Draft::from_json(&t.to_string()).unwrap().save(&mut s, "o", NOW).is_err());
     assert!(s.task_versions("tsk_ab12cd34").unwrap().is_empty());
     assert_eq!(s.audit_count().unwrap(), 0);
 }
@@ -335,6 +335,7 @@ fn discarding_leaves_no_typed_value_in_the_store_or_any_app_folder() {
     draft().save(&mut s, "officer-1", NOW).unwrap();
 
     let mut d = Draft::from_file(&source).unwrap();
+    std::fs::remove_file(&source).unwrap(); // what `recording::begin` does the moment it has read it
     edit(&mut d, json!({"op":"mark_constant","step":"s1","value":SECRET,"confirmed_no_personal_data":true})).unwrap();
     edit(&mut d, json!({"op":"mark_constant","step":"s2","value":format!("{SECRET}-2"),"confirmed_no_personal_data":true})).unwrap();
     assert!(d.view().to_string().contains(SECRET), "the officer sees what they typed while reviewing");
@@ -345,7 +346,6 @@ fn discarding_leaves_no_typed_value_in_the_store_or_any_app_folder() {
     }
     d.discard();
 
-    assert!(!source.exists(), "the recorder's file is deleted");
     drop(s);
     for (p, b) in all_bytes(&app) {
         assert!(!contains(&b, SECRET), "{} holds a typed value after discard", p.display());
@@ -467,7 +467,7 @@ fn stopping_a_recording_yields_the_file_the_review_opens() {
     let d = Draft::from_file(&path).unwrap();
     assert_eq!(d.view()["steps"].as_array().unwrap().len(), 4);
     d.discard();
-    assert!(!path.exists());
+    std::fs::remove_file(&path).unwrap();
 
     // Both sweeps must know the name and folder the recording was really written under.
     for (what, sweep) in [
@@ -648,7 +648,7 @@ fn a_constant_value_is_never_copied_into_a_summary_even_after_its_step_is_delete
 
 fn saved_valid(t: Value, dir: &Path) -> Result<bool, String> {
     let mut s = open(dir);
-    let d = Draft::from_json(&t.to_string(), None).unwrap();
+    let d = Draft::from_json(&t.to_string()).unwrap();
     d.save(&mut s, "officer", NOW)?;
     Ok(validate(&s.task_body("tsk_ab12cd34", 1).unwrap().unwrap(), dir).0)
 }
@@ -658,7 +658,7 @@ fn a_summary_never_ends_up_empty() {
     let dir = tmp("empty-summary");
     let mut t = recorded();
     t["steps"][2]["approval"]["summary"] = json!("{full_name}");
-    let mut d = Draft::from_json(&t.to_string(), None).unwrap();
+    let mut d = Draft::from_json(&t.to_string()).unwrap();
     edit(&mut d, json!({"op":"delete_step","step":"s1"})).unwrap();
     edit(&mut d, json!({"op":"delete_step","step":"s2"})).unwrap();
     let mut s = open(&dir);
@@ -740,7 +740,7 @@ fn a_value_under_a_key_the_format_does_not_have_is_refused_at_save_at_any_depth(
             Value::Array(a) => a[key.parse::<usize>().unwrap()] = hidden,
             o => o[key] = hidden,
         }
-        let d = Draft::from_json(&t.to_string(), None).unwrap();
+        let d = Draft::from_json(&t.to_string()).unwrap();
         let err = d.save(&mut s, "officer", NOW).expect_err(at);
         assert!(!err.contains(SECRET), "{at}: errors never carry a value");
     }
@@ -822,7 +822,7 @@ fn changing_the_mark_builds_keeps_or_removes_the_approval() {
 
     let mut t = recorded();
     t["steps"][3]["approval"] = json!({"summary":"Create it","undoable":true});
-    let mut d = Draft::from_json(&t.to_string(), None).unwrap();
+    let mut d = Draft::from_json(&t.to_string()).unwrap();
     mark(&mut d, "s4", "yes");
     assert_eq!(step(&saved(&d), "s4")["approval"], json!({"summary":"Create it","undoable":true}), "kept");
     mark(&mut d, "s4", "no");
@@ -843,7 +843,7 @@ fn only_a_typed_or_chosen_value_becomes_a_constant() {
         for (k, v) in change.as_object().unwrap() {
             t["steps"][2][k] = v.clone();
         }
-        let mut d = Draft::from_json(&t.to_string(), None).unwrap();
+        let mut d = Draft::from_json(&t.to_string()).unwrap();
         let err = edit(&mut d, json!({"op":"mark_constant","step":"s3","value":"a","confirmed_no_personal_data":true}));
         assert_eq!(err.unwrap_err(), "only a typed or chosen value can be a constant", "{action}");
     }
@@ -874,7 +874,7 @@ fn a_new_constant_is_saved_in_its_own_value_and_check_and_nowhere_else() {
         t["steps"][0]["approval"] = json!({"summary":summary,"undoable":false});
         // Another step whose summary the removed input also leaves empty.
         t["steps"][2]["approval"]["summary"] = json!("{full_name}");
-        let mut d = Draft::from_json(&t.to_string(), None).unwrap();
+        let mut d = Draft::from_json(&t.to_string()).unwrap();
         edit(&mut d, json!({"op":"mark_constant","step":"s1","value":SECRET,"confirmed_no_personal_data":true})).unwrap();
         let body = saved(&d);
         let mut at = vec![];
@@ -908,7 +908,7 @@ fn the_validator_these_tests_rely_on_refuses_a_typed_value() {
 fn a_constant_for_a_choice_input_must_be_one_of_its_choices() {
     let mut t = recorded();
     t["inputs"][0] = json!({"name":"full_name","type":"choice","source":"ask","choices":["a","b"]});
-    let mut d = Draft::from_json(&t.to_string(), None).unwrap();
+    let mut d = Draft::from_json(&t.to_string()).unwrap();
     assert!(edit(&mut d, json!({"op":"mark_constant","step":"s1","value":"zzz","confirmed_no_personal_data":true})).is_err());
     edit(&mut d, json!({"op":"mark_constant","step":"s1","value":"a","confirmed_no_personal_data":true})).unwrap();
 }
@@ -1273,9 +1273,10 @@ fn the_exit_event_quits_a_recording() {
     companion_shell::on_run_event(&tauri::RunEvent::Exit, &phase);
 
     assert_eq!(drafts_in(&drafts), 0);
-    assert!(matches!(&*phase.lock().unwrap(), Phase::Idle));
+    // The watcher then notes that the run ended unsaved; there is never a draft to review.
     finished.recv_timeout(BOUND).unwrap();
-    assert!(!alive(pid));
+    assert!(!alive(pid), "the recorder was left running at exit");
+    assert!(!matches!(&*phase.lock().unwrap(), Phase::Review(_)));
 }
 
 /// Item 5: two app instances share the drafts folder. The sweep spares a draft whose owner is alive.
