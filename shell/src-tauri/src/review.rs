@@ -2,7 +2,7 @@
 //!
 //! A `Draft` is a task/v1 document held in memory. The recorder's file holds descriptors and input
 //! names only, so the one place a typed value can enter is a constant the officer types here. A
-//! constant lives in the draft until save; discard drops the draft and deletes the recorder's file.
+//! constant lives in the draft until save; discard drops the draft. The shell deleted the recorder's file when it read it.
 //! Nothing here writes a draft anywhere before save, and no error or log line carries a value.
 
 use crate::store::{Store, StoreError};

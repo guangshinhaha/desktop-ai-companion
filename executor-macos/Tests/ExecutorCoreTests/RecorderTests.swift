@@ -608,7 +608,7 @@ final class RecorderStarterTests: XCTestCase {
         defer { try? pipe.fileHandleForWriting.close() }
         var calls: [(String, Bool)] = []
         r.woken = [(AXUIElementCreateApplication(getpid()), "AXEnhancedUserInterface")]
-        r.setAX = { _, attr, value in calls.append((attr, value == kCFBooleanTrue)) }
+        r.setAX = { _, attr, value in calls.append((attr, CFBooleanGetValue(value))) }
         r.startTap = { throw TapFailed() }
 
         XCTAssertThrowsError(try r.arm(stdin: pipe.fileHandleForReading.fileDescriptor, signals: []))
@@ -642,7 +642,7 @@ final class RecorderStarterTests: XCTestCase {
         defer { try? FileManager.default.removeItem(atPath: out) }
         let r = recorder(out: out)
         var writes = 0
-        r.write = { data, path in writes += 1; try Recorder.writePrivate(data, to: path) }
+        r.writeOut = { data, path in writes += 1; try Recorder.writePrivate(data, to: path) }
         let pipe = Pipe()
         r.watchStarter(pipe.fileHandleForReading.fileDescriptor)
         try pipe.fileHandleForWriting.close()
@@ -658,7 +658,7 @@ final class RecorderStarterTests: XCTestCase {
         defer { try? FileManager.default.removeItem(atPath: out) }
         let r = recorder(out: out)
         let pipe = Pipe()
-        r.write = { data, path in
+        r.writeOut = { data, path in
             try Recorder.writePrivate(data, to: path)
             try pipe.fileHandleForWriting.close()   // the shell goes while the file is being written
         }
