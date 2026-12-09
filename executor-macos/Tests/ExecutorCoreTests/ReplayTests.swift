@@ -162,6 +162,15 @@ final class ReplayTaskKeyTests: XCTestCase {
         XCTAssertTrue(m?.contains("key text") ?? false, m ?? "loaded")
     }
 
+    /// The shell's save (`review.rs` `Draft::save`) adds exactly `version`, `author` and `created` to a task
+    /// that passed `check_task`, which refuses every key outside the schema. So a saved task carries no key
+    /// the allow-list refuses; the shell sends the saved body unchanged (`approval.rs`).
+    func testATaskAsTheShellSavesItLoads() throws {
+        XCTAssertNoThrow(try makeTask { t in
+            t["version"] = 3; t["author"] = "officer-id"; t["created"] = "2026-12-09T05:00:00Z"
+        })
+    }
+
     func testUnmodifiedTasksStillLoad() throws {
         XCTAssertNoThrow(try makeTask())
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
