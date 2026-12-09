@@ -8,10 +8,31 @@ input, select { box-sizing: border-box; padding: 12px 14px; font: inherit; color
 input { flex: 1; min-width: 0; }
 select { flex: none; max-width: 170px; }
 input:focus, select:focus { border-color: Highlight; }
-#log { flex: 1; overflow-y: auto; padding-top: 12px; }
+#log { flex: 1 1 0; min-height: 0; overflow-y: auto; padding-top: 12px; }
 #log:empty { display: none; }
 #log p { margin: 0 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 #log p[data-role="user"] { color: GrayText; }
 #status { margin: 0; font-size: 14px; }
 #status:empty { display: none; }
 #status[role="alert"] { color: LinkText; }
+button { font: inherit; font-size: 13px; color: CanvasText; background: transparent; border: 1px solid GrayText;
+         border-radius: 6px; padding: 4px 10px; cursor: default; }
+button:active { transform: scale(0.97); }
+button:focus-visible { outline: 2px solid Highlight; outline-offset: 1px; }
+.card { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 12px; }
+.card input { flex: 1 0 100%; padding: 8px 10px; }
+.card select { padding: 4px 8px; font-size: 13px; }
+#today { flex: 1 1 0; min-height: 0; overflow-y: auto; padding-top: 12px; }
+#today h2 { margin: 12px 0 4px; font-size: 12px; font-weight: 600; color: GrayText; }
+#today ul { list-style: none; margin: 0; padding: 0; }
+#today li { display: flex; gap: 12px; align-items: flex-start; padding: 6px 0; }
+#today .words { flex: 1; min-width: 0; }
+#today p { margin: 0; overflow-wrap: anywhere; }
+#today .title { font-size: 14px; }
+#today .facts, #today .empty { font-size: 12px; color: GrayText; }
+#today .empty { margin-top: 16px; font-size: 14px; }
+#today .problem { margin-top: 8px; font-size: 14px; color: LinkText; }
+#today .steps { display: flex; gap: 4px; flex: none; }
+#today li[data-state="done"] .title, #today li[data-state="dismissed"] .title { color: GrayText; }
+.tabs { display: flex; gap: 4px; }
+.tabs button[aria-pressed="true"] { border-color: Highlight; font-weight: 600; }
