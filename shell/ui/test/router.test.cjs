@@ -2,7 +2,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const R = require("../router.js");
-const { createChat } = require("../chat.js");
+const { createChat, tauriApi } = require("../chat.js");
 
 const TASKS = [
   { id: "tsk_a", version: 2, name: "Add test account", inputs: [{ name: "full_name", type: "text" }, { name: "role", type: "choice", choices: ["Teacher", "Admin"] }] },
@@ -79,7 +79,7 @@ class Node {
 }
 const fakeDoc = { createElement: (t) => new Node(t) };
 
-function setup(tasks = TASKS) {
+function setup(tasks = TASKS, replay = null) {
   const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
   const calls = { send: [], replay: [], record: [], versions: [] };
   const api = {
@@ -89,6 +89,7 @@ function setup(tasks = TASKS) {
     replay: async (task, inputs, officer) => { calls.versions.push(task.version); calls.replay.push({ task: task.id, inputs: { ...inputs }, officer }); return { ok: true, outcome: "finished" }; },
     record: async (bundle) => { calls.record.push(bundle); return { ok: true }; },
   };
+  if (replay) api.replay = replay;
   const chat = createChat(fakeDoc, api, ui);
   const say = async (t) => { ui.input.value = t; return chat.ask(); };
   const last = () => ui.log.children.at(-1).textContent;
@@ -225,4 +226,39 @@ test("with no saved tasks the shell still routes: chat for chat, and a failed ta
   await say("hello");
   assert.equal(calls.send.length, 1);
   assert.equal(chat.state().lastRequest.path, "chat");
+});
+
+// A run whose `replay_start` call fails with `error`, through the page's real bridge (#148).
+async function failedRun(error) {
+  const bridge = tauriApi(async () => { throw error; });
+  const t = setup(TASKS, bridge.replay);
+  await t.say("run Close test case");
+  await t.say("yes");
+  await t.say("Test Officer");
+  const ended = t.last();
+  await t.say("what did you do?");
+  return { ended, asked: t.last() };
+}
+
+test("a run that started and then failed says it did not finish and to check the app (#148)", async () => {
+  const { ended, asked } = await failedRun({ message: "the executor ended before the run finished", started: true });
+  for (const said of [ended, asked]) {
+    assert.match(said, /did not finish/);
+    assert.match(said, /actions may have happened/);
+    assert.match(said, /Check the app before you run it again/);
+    assert.doesNotMatch(said, /did not run/);
+  }
+  assert.match(ended, /the executor ended before the run finished/);
+});
+
+test("a run that never started still says it did not run (#148)", async () => {
+  for (const message of ["missing input: case_ref", "a replay is already running"]) {
+    const { ended, asked } = await failedRun({ message, started: false });
+    assert.equal(ended, message);
+    assert.match(asked, /did not run/);
+  }
+  // Tauri itself refuses a call with a plain string, before the command runs.
+  const { ended, asked } = await failedRun("invalid args");
+  assert.equal(ended, "invalid args");
+  assert.match(asked, /did not run/);
 });
