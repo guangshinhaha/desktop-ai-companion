@@ -150,6 +150,24 @@ final class ReplayTaskTests: XCTestCase {
         XCTAssertTrue(t.steps[2].needsApproval)
     }
 
+    // Issue #89: the press-step test above passes even if `unknown` only counted for presses.
+    func testUnknownOnATextFieldSetValueStepIsGated() throws {
+        let t = try makeTask { steps(&$0) { $0[0]["consequential"] = "unknown" } }
+        XCTAssertEqual(t.steps[0].action, .setValue)
+        XCTAssertTrue(t.steps[0].needsApproval, "unknown must gate a plain text-field set_value step")
+        XCTAssertFalse(try makeTask().steps[0].needsApproval, "control: the same step flagged no is not gated")
+    }
+
+    func testReplayPausesForApprovalBeforeAnUnknownTextFieldStep() throws {
+        let t = try makeTask { steps(&$0) { $0[0]["consequential"] = "unknown" } }
+        let h = FakeHost(); h.tree = provisioningForm()
+        let src = ScriptedApproval(["n"])
+        let r = Replayer(task: t, inputs: try makeInputs(t), host: h, gate: ApprovalGate(source: src, out: { _ in }), log: { _ in })
+        XCTAssertEqual(r.run().outcome, .notApproved(step: "s1"))
+        XCTAssertEqual(src.asked, 1)
+        XCTAssertTrue(h.actions.isEmpty, "nothing is typed before approval")
+    }
+
     func testConsequentialNoOnACommitLabelIsStillGated() throws {
         let t = try makeTask { steps(&$0) { $0[2]["consequential"] = "no" } }
         XCTAssertTrue(t.steps[2].needsApproval, "a wrong flag must not open the gate")
