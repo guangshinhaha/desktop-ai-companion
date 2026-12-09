@@ -415,9 +415,19 @@ fn wait_ready(dir: &Path) {
 type Exit = mpsc::Receiver<Result<PathBuf, String>>;
 const BOUND: Duration = Duration::from_secs(30);
 
+/// Runs the closure at once, on the calling thread: what the shell's main thread does for the
+/// heartbeat, with nothing in the way.
+fn inline() -> recording::OnMain {
+    Arc::new(|f| f())
+}
+
 fn start(bin: &Path, drafts: &Path) -> (recording::Recording, Exit) {
+    start_with(bin, drafts, inline())
+}
+
+fn start_with(bin: &Path, drafts: &Path, on_main: recording::OnMain) -> (recording::Recording, Exit) {
     let (tx, rx) = mpsc::channel();
-    let rec = recording::start(bin, "com.google.Chrome", drafts, move |r| {
+    let rec = recording::start(bin, "com.google.Chrome", drafts, on_main, move |r| {
         let _ = tx.send(r);
     })
     .unwrap();
@@ -434,7 +444,7 @@ fn choose_stop_in_rec_menu(dir: &Path) {
 /// The same call `record_start` makes. The receiver fires when the shell has what to show.
 fn begin(phase: &Arc<Mutex<Phase>>, bin: &Path, drafts: &Path) -> Result<mpsc::Receiver<()>, String> {
     let (tx, rx) = mpsc::channel();
-    recording::begin(phase, bin, "com.google.Chrome", drafts, move || {
+    recording::begin(phase, bin, "com.google.Chrome", drafts, inline(), move || {
         let _ = tx.send(());
     })?;
     Ok(rx)
@@ -588,7 +598,7 @@ fn a_recording_with_no_file_reports_failure_and_a_bad_bundle_never_starts() {
     rec.stopper().stop().unwrap();
     assert!(exit.recv_timeout(BOUND).unwrap().is_err());
     for bad in ["", "--out", "a b", "x;rm", "../x"] {
-        assert!(recording::start(&bin, bad, &dir.join("drafts"), |_| {}).is_err(), "{bad}");
+        assert!(recording::start(&bin, bad, &dir.join("drafts"), inline(), |_| {}).is_err(), "{bad}");
     }
 }
 
@@ -980,17 +990,28 @@ fn quitting_during_a_recording_ends_the_recorder_and_leaves_no_draft() {
     assert!(!alive(pid));
 }
 
-#[test]
-fn quitting_kills_a_recorder_that_will_not_end_and_removes_what_it_wrote() {
-    let dir = tmp("rec-quit-stuck");
+/// A recorder that ignores a stop, a quit message and end of input: it has written its file and
+/// then it sleeps. Only SIGKILL ends it.
+fn fake_stuck(dir: &Path) -> PathBuf {
     let bin = dir.join("fake-stuck");
     std::fs::write(
         &bin,
         format!("#!/bin/sh\nfor a; do out=\"$a\"; done\necho '{{}}' > \"$out\"\necho $$ > \"{}/ready\"\nexec sleep 600\n", dir.display()),
     )
     .unwrap();
+    make_executable(&bin);
+    bin
+}
+
+fn make_executable(bin: &Path) {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn quitting_kills_a_recorder_that_will_not_end_and_removes_what_it_wrote() {
+    let dir = tmp("rec-quit-stuck");
+    let bin = fake_stuck(&dir);
     let drafts = dir.join("drafts");
     let phase = Arc::new(Mutex::new(Phase::Idle));
     let finished = begin(&phase, &bin, &drafts).unwrap();
@@ -1126,4 +1147,158 @@ fn a_signal_to_the_apps_process_group_leaves_no_draft() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(drafts_in(&dir.join("drafts")), 0);
+}
+
+// MARK: the lifeline: a heartbeat, a quit message, and a sweep that spares a live instance (#155)
+
+/// Counts what the shell has written to the stand-in's input so far.
+fn beats_so_far(dir: &Path) -> usize {
+    std::fs::read(dir.join("beats")).map(|b| b.iter().filter(|c| **c == b'.').count()).unwrap_or(0)
+}
+
+/// A stand-in that copies its input to `beats` in the background, then reports ready. Written in
+/// the fd-3 form of `fake_executor`: a plain `cat &` in a non-interactive /bin/sh reads /dev/null.
+fn fake_beat_counter(dir: &Path) -> PathBuf {
+    let bin = dir.join("fake-beat-counter");
+    std::fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\ntrap 'exit 0' INT\nexec 3<&0\ncat <&3 >> \"{d}/beats\" &\necho $$ > \"{d}/ready\"\nwhile :; do sleep 1 & wait $!; done\n",
+            d = dir.display()
+        ),
+    )
+    .unwrap();
+    make_executable(&bin);
+    bin
+}
+
+#[test]
+fn the_shell_beats_on_the_recorders_input() {
+    let dir = tmp("rec-beats");
+    let bin = fake_beat_counter(&dir);
+    let (rec, exit) = start(&bin, &dir.join("drafts"));
+    wait_ready(&dir);
+
+    let t = std::time::Instant::now();
+    let within = recording::HEARTBEAT * 3 + Duration::from_secs(2);
+    while beats_so_far(&dir) < 2 {
+        assert!(t.elapsed() < within, "only {} beat(s) in {within:?}", beats_so_far(&dir));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    rec.stopper().stop().unwrap();
+    let _ = exit.recv_timeout(BOUND);
+}
+
+#[test]
+fn a_hung_main_thread_stops_the_beats() {
+    let dir = tmp("rec-hung-main");
+    let bin = fake_beat_counter(&dir);
+    // The shell's main thread never gets to run what the beat thread hands it.
+    let (rec, exit) = start_with(&bin, &dir.join("drafts"), Arc::new(|_| {}));
+    wait_ready(&dir);
+    let t = std::time::Instant::now();
+    while beats_so_far(&dir) < 1 {
+        assert!(t.elapsed() < BOUND, "not even the beat at spawn arrived");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    std::thread::sleep(recording::HEARTBEAT * 3);
+
+    assert_eq!(beats_so_far(&dir), 1, "a beat came with the main thread stuck");
+    rec.stopper().stop().unwrap();
+    let _ = exit.recv_timeout(BOUND);
+}
+
+/// Item 1: a stand-in for a recorder whose input never ends, because some other process inherited
+/// the write end. It reads one byte at a time, quits on `Q` and otherwise ignores end of input.
+#[test]
+fn quitting_ends_a_recorder_that_never_sees_end_of_input() {
+    let dir = tmp("rec-quit-no-eof");
+    let bin = dir.join("fake-no-eof");
+    std::fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\necho $$ > \"{}/ready\"\n\
+             while :; do\n  c=$(dd bs=1 count=1 2>/dev/null)\n  [ \"$c\" = Q ] && exit 1\n  [ -z \"$c\" ] && break\ndone\nexec sleep 600\n",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    make_executable(&bin);
+    let drafts = dir.join("drafts");
+    let phase = Arc::new(Mutex::new(Phase::Idle));
+    let finished = begin(&phase, &bin, &drafts).unwrap();
+    wait_ready(&dir);
+    let pid = recorder_pid(&dir);
+
+    let t = std::time::Instant::now();
+    recording::quit_within(&phase, BOUND);
+
+    assert!(t.elapsed() < Duration::from_secs(5), "quit waited for the ceiling: {:?}", t.elapsed());
+    assert_eq!(drafts_in(&drafts), 0);
+    finished.recv_timeout(BOUND).unwrap();
+    assert!(!alive(pid));
+}
+
+/// Item 2: quit has its own bound, well inside the stop ceiling. At main this took 15 s.
+#[test]
+fn quit_ends_a_stuck_recorder_well_inside_the_stop_ceiling() {
+    let dir = tmp("rec-quit-bound");
+    let bin = fake_stuck(&dir);
+    let drafts = dir.join("drafts");
+    let phase = Arc::new(Mutex::new(Phase::Idle));
+    let finished = begin(&phase, &bin, &drafts).unwrap();
+    wait_ready(&dir);
+
+    let t = std::time::Instant::now();
+    recording::quit(&phase);
+
+    assert!(t.elapsed() < Duration::from_secs(9), "quit took {:?}", t.elapsed());
+    assert_eq!(drafts_in(&drafts), 0);
+    finished.recv_timeout(BOUND).expect("the stuck recorder was left running");
+}
+
+/// Item 6: the app's exit event is what quits a recording.
+#[test]
+fn the_exit_event_quits_a_recording() {
+    let dir = tmp("rec-exit-event");
+    let bin = fake_executor(&dir, &recorded().to_string(), true);
+    let drafts = dir.join("drafts");
+    let phase = Arc::new(Mutex::new(Phase::Idle));
+    let finished = begin(&phase, &bin, &drafts).unwrap();
+    wait_ready(&dir);
+    let pid = recorder_pid(&dir);
+
+    companion_shell::on_run_event(&tauri::RunEvent::Exit, &phase);
+
+    assert_eq!(drafts_in(&drafts), 0);
+    assert!(matches!(&*phase.lock().unwrap(), Phase::Idle));
+    finished.recv_timeout(BOUND).unwrap();
+    assert!(!alive(pid));
+}
+
+/// Item 5: two app instances share the drafts folder. The sweep spares a draft whose owner is alive.
+#[test]
+fn sweep_keeps_drafts_of_a_live_instance() {
+    let dir = tmp("sweep-live");
+    let mut live = Command::new("sleep").arg("30").spawn().unwrap();
+    let files = [
+        (format!("draft-{}-1.json", live.id()), true),
+        ("draft-999999-1.json".to_string(), false), // no such process
+        ("draft-1-1.json".to_string(), false),      // pid 1 is not ours to signal (EPERM): dead to this user
+        (format!("draft-{}-1.json", std::process::id()), false), // ours: nothing else is writing it
+        ("keep.txt".to_string(), true),
+    ];
+    for (f, _) in &files {
+        std::fs::write(dir.join(f), "{}").unwrap();
+    }
+
+    recording::sweep(&dir, None);
+
+    let kept: Vec<_> = files.iter().filter(|(f, _)| dir.join(f).exists()).map(|(f, _)| f.clone()).collect();
+    let _ = live.kill();
+    let _ = live.wait();
+    let expected: Vec<_> = files.iter().filter(|(_, k)| *k).map(|(f, _)| f.clone()).collect();
+    assert_eq!(kept, expected);
 }

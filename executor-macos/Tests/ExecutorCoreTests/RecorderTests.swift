@@ -507,4 +507,178 @@ final class RecorderStarterTests: XCTestCase {
         XCTAssertFalse(r.discarded)
         XCTAssertEqual(try r.finish(), 1)
     }
+
+    // MARK: the lifeline: beats, a quit message, sockets (#155)
+
+    func beat(_ pipe: Pipe, _ text: String = ".") throws {
+        try pipe.fileHandleForWriting.write(contentsOf: Data(text.utf8))
+    }
+
+    func testSilenceAfterABeatDiscards() throws {
+        let out = outPath()
+        defer { try? FileManager.default.removeItem(atPath: out) }
+        let r = recorder(out: out)
+        r.lifelineTimeout = 0.3
+        let pipe = Pipe()
+        r.watchStarter(pipe.fileHandleForReading.fileDescriptor)
+        try beat(pipe)
+
+        pump(3) { r.discarded }
+
+        XCTAssertTrue(r.discarded)
+        try pipe.fileHandleForWriting.close()
+    }
+
+    func testSteadyBeatsKeepRecording() throws {
+        let out = outPath()
+        defer { try? FileManager.default.removeItem(atPath: out) }
+        let r = recorder(out: out)
+        r.lifelineTimeout = 0.3
+        let pipe = Pipe()
+        r.watchStarter(pipe.fileHandleForReading.fileDescriptor)
+        for _ in 0..<10 {
+            try beat(pipe)
+            pump(0.1)
+        }
+
+        XCTAssertFalse(r.discarded)
+        XCTAssertEqual(try r.finish(), 1)
+        try pipe.fileHandleForWriting.close()
+    }
+
+    func testBeatsWaitingBehindABusyMainThreadDoNotDiscard() throws {
+        let out = outPath()
+        defer { try? FileManager.default.removeItem(atPath: out) }
+        let r = recorder(out: out)
+        r.lifelineTimeout = 0.3
+        let pipe = Pipe()
+        r.watchStarter(pipe.fileHandleForReading.fileDescriptor)
+        try beat(pipe)
+        pump(0.1)   // the first beat arms the timer
+        let writer = pipe.fileHandleForWriting
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { try? writer.write(contentsOf: Data(".".utf8)) }
+
+        Thread.sleep(forTimeInterval: 0.6)   // a long accessibility read: the timer is overdue, a beat is waiting
+        pump(0.2)
+
+        XCTAssertFalse(r.discarded)
+        XCTAssertEqual(try r.finish(), 1)
+        try writer.close()
+    }
+
+    func testQuitMessageDiscards() throws {
+        let out = outPath()
+        defer { try? FileManager.default.removeItem(atPath: out) }
+        let r = recorder(out: out)
+        let pipe = Pipe()
+        r.watchStarter(pipe.fileHandleForReading.fileDescriptor)
+        try beat(pipe, "Q")   // the pipe stays open
+
+        pump(3) { r.discarded }
+
+        XCTAssertTrue(r.discarded)
+        XCTAssertThrowsError(try r.finish()) { XCTAssertEqual("\($0)", "\(Recorder.Failure.starterGone)") }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: out))
+        try pipe.fileHandleForWriting.close()
+    }
+
+    func testSocketInputIsWatched() throws {
+        let out = outPath()
+        defer { try? FileManager.default.removeItem(atPath: out) }
+        let r = recorder(out: out)
+        var fds: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
+        defer { close(fds[0]) }
+        r.watchStarter(fds[0])
+        close(fds[1])   // the other end goes away
+
+        pump(3) { r.discarded }
+
+        XCTAssertTrue(r.discarded)
+    }
+
+    // MARK: arm: what run() does once the recorder is ready to go (#155 items 4 and 6)
+
+    func testATapThatFailsToStartRestoresTheAttributes() throws {
+        struct TapFailed: Error {}
+        let out = outPath()
+        defer { try? FileManager.default.removeItem(atPath: out) }
+        let r = recorder(out: out)
+        let pipe = Pipe()
+        defer { try? pipe.fileHandleForWriting.close() }
+        var calls: [(String, Bool)] = []
+        r.woken = [(AXUIElementCreateApplication(getpid()), "AXEnhancedUserInterface")]
+        r.setAX = { _, attr, value in calls.append((attr, value == kCFBooleanTrue)) }
+        r.startTap = { throw TapFailed() }
+
+        XCTAssertThrowsError(try r.arm(stdin: pipe.fileHandleForReading.fileDescriptor, signals: []))
+
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(calls.first?.0, "AXEnhancedUserInterface")
+        XCTAssertEqual(calls.first?.1, false)
+        XCTAssertTrue(r.woken.isEmpty)
+        XCTAssertFalse(r.indicator.isVisible)
+    }
+
+    func testArmWatchesTheStartersPipe() throws {
+        let out = outPath()
+        defer { try? FileManager.default.removeItem(atPath: out) }
+        let r = recorder(out: out)
+        r.startTap = {}
+        let pipe = Pipe()
+        try r.arm(stdin: pipe.fileHandleForReading.fileDescriptor, signals: [])
+        try pipe.fileHandleForWriting.close()
+
+        pump(3) { r.discarded }
+
+        XCTAssertTrue(r.discarded)
+        r.stop()   // hides the indicator
+    }
+
+    // MARK: finish() checks that the starter is still there, before and after the write (#155 item 7)
+
+    func testStarterGoneBeforeFinishNeverWrites() throws {
+        let out = outPath()
+        defer { try? FileManager.default.removeItem(atPath: out) }
+        let r = recorder(out: out)
+        var writes = 0
+        r.write = { data, path in writes += 1; try Recorder.writePrivate(data, to: path) }
+        let pipe = Pipe()
+        r.watchStarter(pipe.fileHandleForReading.fileDescriptor)
+        try pipe.fileHandleForWriting.close()
+
+        XCTAssertThrowsError(try r.finish()) { XCTAssertEqual("\($0)", "\(Recorder.Failure.starterGone)") }
+
+        XCTAssertEqual(writes, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: out))
+    }
+
+    func testStarterGoneDuringTheWriteRemovesTheFile() throws {
+        let out = outPath()
+        defer { try? FileManager.default.removeItem(atPath: out) }
+        let r = recorder(out: out)
+        let pipe = Pipe()
+        r.write = { data, path in
+            try Recorder.writePrivate(data, to: path)
+            try pipe.fileHandleForWriting.close()   // the shell goes while the file is being written
+        }
+        r.watchStarter(pipe.fileHandleForReading.fileDescriptor)
+
+        XCTAssertThrowsError(try r.finish()) { XCTAssertEqual("\($0)", "\(Recorder.Failure.starterGone)") }
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: out))
+    }
+
+    func testUnreadInputDoesNotHideTheEnd() throws {
+        let out = outPath()
+        defer { try? FileManager.default.removeItem(atPath: out) }
+        let r = recorder(out: out)
+        let pipe = Pipe()
+        r.watchStarter(pipe.fileHandleForReading.fileDescriptor)
+        try beat(pipe, String(repeating: ".", count: 100))   // more than one 64-byte read
+        try pipe.fileHandleForWriting.close()
+
+        XCTAssertThrowsError(try r.finish()) { XCTAssertEqual("\($0)", "\(Recorder.Failure.starterGone)") }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: out))
+    }
 }
