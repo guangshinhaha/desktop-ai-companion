@@ -8,7 +8,9 @@ use std::fmt;
 use std::path::Path;
 
 mod items;
+mod rules;
 pub use items::*;
+pub use rules::MutedRule;
 
 /// Default audit retention: 7 years (2555 days), a config value the pilot agency can change.
 /// Callers pass the configured value to `purge_expired`; nothing purges on its own.

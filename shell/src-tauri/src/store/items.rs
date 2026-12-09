@@ -2,7 +2,7 @@
 //! personal data, so it lives only in this encrypted file and no error or log line carries it.
 
 use super::{Result, Store, StoreError};
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, OptionalExtension, Row, Transaction};
 
 /// An enum stored as one of a closed set of words.
 macro_rules! words {
@@ -17,7 +17,7 @@ macro_rules! words {
             }
 
             #[allow(dead_code)] // not every set of words is read back
-            fn parse(word: &str) -> Result<Self> {
+            pub(super) fn parse(word: &str) -> Result<Self> {
                 match word { $($word => Ok(Self::$variant),)+ _ => Err(unreadable()) }
             }
         }
@@ -235,6 +235,144 @@ fn read_item(row: &Row<'_>) -> Result<ItemView> {
     })
 }
 
+/// The body of [`Store::upsert_item`], inside a transaction the caller holds, so a rule can write several
+/// items and close others in one commit.
+pub(super) fn upsert_in(tx: &Transaction<'_>, draft: &ItemDraft<'_>, via: Via, now: i64) -> Result<i64> {
+    let (action, action_ref) = draft.action.columns();
+    if [draft.title, draft.why, draft.rule, draft.dedupe_key].iter().any(|v| v.trim().is_empty())
+        || action_ref.is_some_and(|r| r.trim().is_empty())
+    {
+        return Err(refused("an item needs a title, a reason, a rule, a key and what its action acts on"));
+    }
+    if !known_classification(draft.classification) {
+        return Err(refused("unknown classification"));
+    }
+    let existing: Option<(i64, String, Option<i64>)> = tx
+        .query_row(
+            "SELECT id, state, purged_at FROM items WHERE dedupe_key = ?1",
+            [draft.dedupe_key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let id = match existing {
+        Some((id, state, purged_at)) => {
+            if purged_at.is_none() && !is_closed(State::parse(&state)?) {
+                tx.execute(
+                    "UPDATE items SET title = ?2, why = ?3, due_at = ?4, action = ?5, action_ref = ?6,
+                       classification = ?7, updated_at = ?8 WHERE id = ?1",
+                    params![id, draft.title, draft.why, draft.due_at, action, action_ref,
+                        draft.classification, now],
+                )?;
+            }
+            id
+        }
+        Option::None => {
+            let state = start_state(draft.kind, draft.origin);
+            let work = (draft.owner == Owner::Assistant).then(|| Work::NotStarted.as_str());
+            tx.execute(
+                "INSERT INTO items (kind, title, why, rule, owner, work, account, external, subject,
+                   dedupe_key, state, due_at, action, action_ref, classification, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)",
+                params![draft.kind.as_str(), draft.title, draft.why, draft.rule, draft.owner.as_str(),
+                    work, draft.account, draft.external, draft.subject, draft.dedupe_key,
+                    state.as_str(), draft.due_at, action, action_ref, draft.classification, now],
+            )?;
+            let id = tx.last_insert_rowid();
+            tx.execute(
+                "INSERT INTO item_events (item, at, event, via, to_state) VALUES (?1, ?2, 'created', ?3, ?4)",
+                params![id, now, via.as_str(), state.as_str()],
+            )?;
+            id
+        }
+    };
+    Ok(id)
+}
+
+/// The body of [`Store::apply`], inside a transaction the caller holds.
+pub(super) fn apply_in(
+    tx: &Transaction<'_>,
+    id: i64,
+    event: ItemEvent,
+    via: Via,
+    reason: Option<&str>,
+    now: i64,
+) -> Result<State> {
+    let automatic = matches!(via, Via::Rule | Via::Assistant);
+    let reason = reason.map(str::trim).filter(|r| !r.is_empty());
+    let word: String = tx
+        .query_row("SELECT state FROM items WHERE id = ?1 AND purged_at IS NULL", [id], |r| r.get(0))
+        .optional()?
+        .ok_or_else(|| refused("no such item"))?;
+    let from = State::parse(&word)?;
+    if event == ItemEvent::Accept && !matches!(via, Via::Shell | Via::Channel) {
+        return Err(refused("only the officer can accept a proposal"));
+    }
+    let to = if event == ItemEvent::Undo {
+        if automatic {
+            return Err(refused("only the officer can undo"));
+        }
+        if !matches!(from, State::Done | State::Dismissed) {
+            return Err(refused("only a done or dismissed item can be undone"));
+        }
+        let earlier: String = tx.query_row(
+            "SELECT from_state FROM item_events WHERE item = ?1 AND to_state = ?2 ORDER BY id DESC LIMIT 1",
+            params![id, word],
+            |r| r.get(0),
+        )?;
+        State::parse(&earlier)?
+    } else {
+        next_state(from, &event).ok_or_else(|| refused("the item cannot move that way from its state"))?
+    };
+    if is_closed(to) && automatic && reason.is_none() {
+        return Err(refused("a rule or the assistant must say why it closes an item"));
+    }
+    // A closed item keeps its snooze time, so an undo back to snoozed can still wake.
+    tx.execute(
+        "UPDATE items SET state = ?2, updated_at = ?3, snooze_until = CASE
+           WHEN ?4 IS NOT NULL THEN ?4 WHEN ?2 = 'open' THEN NULL ELSE snooze_until END
+         WHERE id = ?1",
+        params![id, to.as_str(), now, match event {
+            ItemEvent::Snooze { until } => Some(until),
+            _ => Option::None,
+        }],
+    )?;
+    tx.execute(
+        "INSERT INTO item_events (item, at, event, via, from_state, to_state, reason)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![id, now, event.recorded(), via.as_str(), from.as_str(), to.as_str(), reason],
+    )?;
+    if is_closed(to) {
+        tx.execute("UPDATE notifications SET state = 'cancelled' WHERE item = ?1", [id])?;
+    }
+    if !automatic {
+        count_dismissals(tx, id, &event, from, to)?;
+    }
+    Ok(to)
+}
+
+/// TD 2B mute, kept in the same transaction as the move. Only a `task_due` item counts, so no other rule
+/// can be muted from here. A dismissal adds one and two in a row mute the series; done resets the count;
+/// undoing a dismissal takes one off. An expiry is neither, so it leaves the count alone.
+fn count_dismissals(tx: &Transaction<'_>, id: i64, event: &ItemEvent, from: State, to: State) -> Result<()> {
+    let sql = match (event, from, to) {
+        (ItemEvent::Dismiss, _, _) => {
+            "UPDATE rule_state SET dismiss_streak = dismiss_streak + 1, muted = (dismiss_streak + 1 >= 2)"
+        }
+        (ItemEvent::Done, _, _) => "UPDATE rule_state SET dismiss_streak = 0, muted = 0",
+        (ItemEvent::Undo, State::Dismissed, _) => {
+            "UPDATE rule_state SET dismiss_streak = MAX(dismiss_streak - 1, 0), muted = (MAX(dismiss_streak - 1, 0) >= 2)"
+        }
+        _ => return Ok(()),
+    };
+    tx.execute(
+        &format!(
+            "{sql} WHERE rule = 'task_due' AND subject = (SELECT subject FROM items WHERE id = ?1 AND rule = 'task_due')"
+        ),
+        [id],
+    )?;
+    Ok(())
+}
+
 impl Store {
     /// The item tables. Additive and idempotent (`IF NOT EXISTS`), kept apart from `migrate` and
     /// `user_version`. The triggers hold three rules for any writer: the event history is append-only
@@ -308,54 +446,8 @@ impl Store {
     /// classification, and keeps its state. A done, dismissed, expired or purged item is left
     /// alone, so a dismissed key comes back only if the officer undoes it.
     pub fn upsert_item(&mut self, draft: &ItemDraft<'_>, via: Via, now: i64) -> Result<i64> {
-        let (action, action_ref) = draft.action.columns();
-        if [draft.title, draft.why, draft.rule, draft.dedupe_key].iter().any(|v| v.trim().is_empty())
-            || action_ref.is_some_and(|r| r.trim().is_empty())
-        {
-            return Err(refused("an item needs a title, a reason, a rule, a key and what its action acts on"));
-        }
-        if !known_classification(draft.classification) {
-            return Err(refused("unknown classification"));
-        }
         let tx = self.write_tx()?;
-        let existing: Option<(i64, String, Option<i64>)> = tx
-            .query_row(
-                "SELECT id, state, purged_at FROM items WHERE dedupe_key = ?1",
-                [draft.dedupe_key],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        let id = match existing {
-            Some((id, state, purged_at)) => {
-                if purged_at.is_none() && !is_closed(State::parse(&state)?) {
-                    tx.execute(
-                        "UPDATE items SET title = ?2, why = ?3, due_at = ?4, action = ?5, action_ref = ?6,
-                           classification = ?7, updated_at = ?8 WHERE id = ?1",
-                        params![id, draft.title, draft.why, draft.due_at, action, action_ref,
-                            draft.classification, now],
-                    )?;
-                }
-                id
-            }
-            Option::None => {
-                let state = start_state(draft.kind, draft.origin);
-                let work = (draft.owner == Owner::Assistant).then(|| Work::NotStarted.as_str());
-                tx.execute(
-                    "INSERT INTO items (kind, title, why, rule, owner, work, account, external, subject,
-                       dedupe_key, state, due_at, action, action_ref, classification, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)",
-                    params![draft.kind.as_str(), draft.title, draft.why, draft.rule, draft.owner.as_str(),
-                        work, draft.account, draft.external, draft.subject, draft.dedupe_key,
-                        state.as_str(), draft.due_at, action, action_ref, draft.classification, now],
-                )?;
-                let id = tx.last_insert_rowid();
-                tx.execute(
-                    "INSERT INTO item_events (item, at, event, via, to_state) VALUES (?1, ?2, 'created', ?3, ?4)",
-                    params![id, now, via.as_str(), state.as_str()],
-                )?;
-                id
-            }
-        };
+        let id = upsert_in(&tx, draft, via, now)?;
         tx.commit()?;
         Ok(id)
     }
@@ -371,54 +463,8 @@ impl Store {
         reason: Option<&str>,
         now: i64,
     ) -> Result<State> {
-        let automatic = matches!(via, Via::Rule | Via::Assistant);
-        let reason = reason.map(str::trim).filter(|r| !r.is_empty());
         let tx = self.write_tx()?;
-        let word: String = tx
-            .query_row("SELECT state FROM items WHERE id = ?1 AND purged_at IS NULL", [id], |r| r.get(0))
-            .optional()?
-            .ok_or_else(|| refused("no such item"))?;
-        let from = State::parse(&word)?;
-        if event == ItemEvent::Accept && !matches!(via, Via::Shell | Via::Channel) {
-            return Err(refused("only the officer can accept a proposal"));
-        }
-        let to = if event == ItemEvent::Undo {
-            if automatic {
-                return Err(refused("only the officer can undo"));
-            }
-            if !matches!(from, State::Done | State::Dismissed) {
-                return Err(refused("only a done or dismissed item can be undone"));
-            }
-            let earlier: String = tx.query_row(
-                "SELECT from_state FROM item_events WHERE item = ?1 AND to_state = ?2 ORDER BY id DESC LIMIT 1",
-                params![id, word],
-                |r| r.get(0),
-            )?;
-            State::parse(&earlier)?
-        } else {
-            next_state(from, &event).ok_or_else(|| refused("the item cannot move that way from its state"))?
-        };
-        if is_closed(to) && automatic && reason.is_none() {
-            return Err(refused("a rule or the assistant must say why it closes an item"));
-        }
-        // A closed item keeps its snooze time, so an undo back to snoozed can still wake.
-        tx.execute(
-            "UPDATE items SET state = ?2, updated_at = ?3, snooze_until = CASE
-               WHEN ?4 IS NOT NULL THEN ?4 WHEN ?2 = 'open' THEN NULL ELSE snooze_until END
-             WHERE id = ?1",
-            params![id, to.as_str(), now, match event {
-                ItemEvent::Snooze { until } => Some(until),
-                _ => Option::None,
-            }],
-        )?;
-        tx.execute(
-            "INSERT INTO item_events (item, at, event, via, from_state, to_state, reason)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![id, now, event.recorded(), via.as_str(), from.as_str(), to.as_str(), reason],
-        )?;
-        if is_closed(to) {
-            tx.execute("UPDATE notifications SET state = 'cancelled' WHERE item = ?1", [id])?;
-        }
+        let to = apply_in(&tx, id, event, via, reason, now)?;
         tx.commit()?;
         Ok(to)
     }

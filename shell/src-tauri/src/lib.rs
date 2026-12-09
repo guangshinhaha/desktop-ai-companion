@@ -16,6 +16,7 @@ pub mod review;
 pub mod router;
 #[cfg(feature = "prototype")]
 pub mod service;
+pub mod rules;
 mod run_ui;
 pub mod store;
 pub mod today;
