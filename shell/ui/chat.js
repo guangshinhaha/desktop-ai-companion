@@ -17,6 +17,7 @@
   const R = node ? require("./router.js") : root.CompanionRouter;
   const D = node ? require("./dates.js") : root.CompanionDates;
 
+  const CHECK_APP = "Some actions may have happened. Check the app before you run it again.";
   const SUMMARY_PROMPT = (name, text) => `Summarise this document in a few short paragraphs, then list any actions or deadlines it mentions.\n\nDocument: ${name}\n\n---\n${text}`;
 
   const CARDS = ["todo_when", "todo_confirm", "todo_duplicate"];
@@ -143,10 +144,13 @@
         r = { ok: false, message: "The task could not be started." };
       }
       busy = false;
-      lastRequest.started = !!r.ok;
-      lastRequest.outcome = r.ok ? r.outcome || "done" : "not started";
+      // A run can fail after it started. That is never "did not run": the officer might redo a step (#148).
+      const unfinished = !r.ok && r.started === true;
+      lastRequest.started = !!r.ok || unfinished;
+      lastRequest.outcome = r.ok ? r.outcome || "done" : unfinished ? "did not finish" : "not started";
       const note = r.ok && typeof r.verification_note === "string" ? ` ${r.verification_note}` : "";
-      turns.push({ role: "assistant", text: (r.ok ? `Finished with outcome: ${lastRequest.outcome}.` : r.message || "The task could not be started.") + note });
+      const failed = unfinished ? `The run did not finish. ${CHECK_APP} Reason: ${r.message}` : r.message || "The task could not be started.";
+      turns.push({ role: "assistant", text: (r.ok ? `Finished with outcome: ${lastRequest.outcome}.` : failed) + note });
       draw();
     }
 
@@ -426,7 +430,7 @@
       }
       if (r.path === "chat") return r.sent ? "I took the chat path: your request went to chat." : "I took the chat path, but it was not sent.";
       if (r.path === "task") {
-        const how = r.started ? `ran it (${r.outcome})` : r.outcome ? `${r.outcome}, so it did not run` : "offered it, and it has not run";
+        const how = r.outcome === "did not finish" ? `started it, but it did not finish. ${CHECK_APP.slice(0, -1)}` : r.started ? `ran it (${r.outcome})` : r.outcome ? `${r.outcome}, so it did not run` : "offered it, and it has not run";
         return `I took the task path: I matched your saved task "${r.task}" and ${how}. Nothing went to chat.`;
       }
       if (r.path === "learn") return `I took the learn path: I have no recording for that, so I offered to learn it${r.recording ? " and started recording" : ""}. Nothing went to chat.`;
@@ -522,7 +526,9 @@
           const r = await invoke("replay_start", { taskId: task.id, version: task.version, inputs, officer, pid: null });
           return { ok: true, outcome: r && r.outcome };
         } catch (e) {
-          return { ok: false, message: typeof e === "string" ? e : "The task could not be started." };
+          // `replay_start` fails with { message, started }. A plain string is Tauri refusing the call itself.
+          if (e && typeof e === "object") return { ok: false, started: e.started === true, message: e.message };
+          return { ok: false, started: false, message: typeof e === "string" ? e : "The task could not be started." };
         }
       },
       async record(bundle) {

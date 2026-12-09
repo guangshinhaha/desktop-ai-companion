@@ -267,6 +267,8 @@ fn ask_officer(app: &AppHandle, card: &serde_json::Value) -> bool {
 /// Runs a saved task through the executor. The officer is asked before every step that may commit; every
 /// decision and the run's start and end are appended to the audit chain. Inputs stay in memory.
 /// Returns the executor's report: outcome, completed and not-run step ids.
+/// An error says whether the executor already had the task, so the chat never says "did not run" about
+/// a run that may have acted (#148).
 #[tauri::command]
 async fn replay_start(
     app: AppHandle,
@@ -275,10 +277,12 @@ async fn replay_start(
     inputs: serde_json::Value,
     officer: String,
     pid: Option<i64>,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, serde_json::Value> {
     if !approval::valid_officer(&officer) {
-        return Err("the officer's name is needed".into());
+        return Err(replay_error("the officer's name is needed", false));
     }
+    let started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let has_started = started.clone();
     tauri::async_runtime::spawn_blocking(move || {
         // The list run and a single replay share the approval card and the progress window: one at a time.
         if app.state::<Session>().listrun.lock().map_err(|_| "busy")?.is_some() {
@@ -308,7 +312,10 @@ async fn replay_start(
             return Err(e);
         }
         let ctx = approval::RunContext { officer, task_ref: format!("{task_id}@{version}"), run: run.clone(), item: None };
-        let mut on_start = |h| run_ui::attach(&app, h);
+        let mut on_start = |h| {
+            started.store(true, std::sync::atomic::Ordering::SeqCst);
+            run_ui::attach(&app, h)
+        };
         let mut on_progress = |p: &serde_json::Value| run_ui::on_progress(&app, p);
         let mut hooks = approval::Hooks { on_start: &mut on_start, on_progress: &mut on_progress, stop_grace: progress::STOP_GRACE };
         let result = usage::counted_replay(&usage::Tally::device(), &executor::executor_path(), &mut store, &ctx, &task, &inputs, pid, &mut |card| {
@@ -348,7 +355,14 @@ async fn replay_start(
         result
     })
     .await
-    .map_err(|e| e.to_string())?
+    // A panic could have been after the start, so it counts as started.
+    .map_err(|e| replay_error(&e.to_string(), true))?
+    .map_err(|e| replay_error(&e, has_started.load(std::sync::atomic::Ordering::SeqCst)))
+}
+
+/// What `replay_start` fails with. `chat.js` reads both fields.
+fn replay_error(message: &str, started: bool) -> serde_json::Value {
+    serde_json::json!({ "message": message, "started": started })
 }
 
 /// The saved tasks and the inputs each needs from the officer, for routing a request in the canvas (#32).
