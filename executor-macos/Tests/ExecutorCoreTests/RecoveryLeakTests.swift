@@ -25,6 +25,20 @@ final class RecoveryLeakTests: XCTestCase {
         print("TRAILING:", s)
         XCTAssertFalse(s.contains("Aiden Tan"), "input value sent inside a label")
     }
+    /// A menu button is not a field (#143), so its value is never read, even on a cleared route.
+    func testMenuButtonValueIsNotSent() throws {
+        let t = try makeTask()
+        var read: [String] = []
+        let r = RecoveryRequest.build(step: t.steps[0], task: t, inputs: try makeInputs(t),
+                                      root: win([UINode(role: "AXMenuButton", label: "Actions", domId: "actions")]),
+                                      divergence: "element not found within 30 s", attempt: 1,
+                                      policy: RecoveryPolicy(classification: "official-closed", valuesCleared: true)) { n in
+            read.append(n.role); return "SYNTH-MENUVAL"
+        }
+        guard case .success(let b) = r else { return XCTFail("build") }
+        XCTAssertFalse(json(b.json).contains("SYNTH-MENUVAL"))
+        XCTAssertFalse(read.contains("AXMenuButton"))
+    }
     func testNbspLabel() throws {
         let s = try req(win([UINode(role: "AXStaticText", label: "Welcome back, Aiden\u{00A0}Tan")]))
         print("NBSP:", s)

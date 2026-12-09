@@ -1,7 +1,7 @@
 // List run screen, against a small fake DOM and a fake backend (no web view). Synthetic data only.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { createListRun, answersFor, needsOfficer } = require("../listrun.js");
+const { createListRun, answersFor, needsOfficer, LABELS } = require("../listrun.js");
 
 class Node {
   constructor(tag) { this.tag = tag; this.children = []; this.listeners = {}; this.attrs = {}; this.disabled = false; this._text = ""; }
@@ -34,6 +34,11 @@ test("an unknown row offers the two answers and a diverged row offers skip or by
   assert.deepEqual(answersFor("unknown").map((a) => a[0]), ["mark_done", "mark_not_done"]);
   assert.deepEqual(answersFor("diverged").map((a) => a[0]), ["skip", "fixed_by_hand"]);
   for (const s of ["pending", "running", "committing", "done", "skipped"]) assert.deepEqual(answersFor(s), []);
+});
+
+test("a rejected row says it was not submitted, and that fields may have been filled", () => {
+  assert.match(LABELS.rejected, /not submitted/);
+  assert.match(LABELS.rejected, /fields/);
 });
 
 test("the run cannot be continued from the screen while a row waits for an answer", async () => {

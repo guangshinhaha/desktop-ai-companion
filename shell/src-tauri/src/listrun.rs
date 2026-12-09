@@ -68,8 +68,9 @@ fn now_secs() -> i64 {
 }
 
 /// How many of the task's steps the executor asks approval for whatever is on screen: its
-/// `ReplayTask.Step.needsApproval` (ReplayTask.swift), without the commit-word label rule. So this can count
-/// fewer steps than the executor asks for, never more. A step this cannot read makes the count 0.
+/// `ReplayTask.Step.needsApproval` (ReplayTask.swift), option from row input included, without the commit-word
+/// rules (target label and fixed option). So this can count fewer steps than the executor asks for, never more.
+/// A step this cannot read makes the count 0.
 pub fn approval_steps(task: &Value) -> usize {
     let Some(steps) = task["steps"].as_array() else { return 0 };
     let asks: Option<Vec<bool>> = steps.iter().map(step_asks).collect();
@@ -91,7 +92,7 @@ fn step_asks(step: &Value) -> Option<bool> {
     let by_action = match step["action"].as_str()? {
         "press" => true,
         "set_value" => not_one_of(&["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]),
-        "select" => not_one_of(&["AXPopUpButton", "AXComboBox", "AXMenuButton"]),
+        "select" => not_one_of(&["AXPopUpButton", "AXComboBox"]) || step["value"]["input"].is_string(),
         _ => return None,
     };
     Some(flagged || by_action)
@@ -121,7 +122,8 @@ pub fn require_approval_step_of_run(store: &Store, run: &str) -> Result<AsksAppr
 
 /// Makes a run safe to pick up again after a crash or a stop: a row that was `committing` becomes `unknown`
 /// (the action may or may not have happened); a row that had only started or was waiting for the officer
-/// becomes `pending` (nothing was done for it). Returns the rows made `unknown`.
+/// becomes `pending` (it was not submitted; field-filling steps before its first card may have run). Returns
+/// the rows made `unknown`.
 ///
 /// Only the lease holder may call this: a row of a live run is not the caller's to reset.
 fn recover(store: &mut Store, run: &str) -> Result<Vec<i64>, String> {
@@ -184,7 +186,7 @@ impl ItemObserver for Row<'_> {
     }
     fn commit_aborted(&mut self, store: &mut Store) {
         // The record was refused, so the executor will not act on THIS approval. If it is the row's first
-        // approval nothing has been done for the row and it goes back. If an earlier step already acted, the
+        // approval the row was not submitted and it goes back. If an earlier approved step may have acted, the
         // row stays `committing` and ends `unknown`: it must never look retryable.
         if self.fresh {
             let _ = store.move_run_item(self.run, self.item, &[COMMITTING], AWAITING, None);
@@ -287,7 +289,7 @@ enum Settled {
     Next,
     /// The row ended `unknown` or `diverged`: the run stops here until the officer answers.
     Halt(String),
-    /// The officer stopped the row before anything was done: it is `pending` again and the run stops.
+    /// The officer stopped the row before it was submitted: it is `pending` again and the run stops.
     Paused,
 }
 
@@ -316,11 +318,13 @@ fn settle(store: &mut Store, run: &str, item: i64, result: &Result<Value, String
                 db(store.move_run_item(run, item, &[COMMITTING], UNKNOWN, None))?;
                 return Ok(Settled::Halt(UNKNOWN.into()));
             }
-            // The officer said no to this row. Nothing was done for it; the run goes on to the next.
+            // The officer said no at the row's first card: it was not submitted, though field-filling steps
+            // before that card may have run. The run goes on to the next.
             db(store.move_run_item(run, item, &[AWAITING, RUNNING], REJECTED, None))?;
             Ok(Settled::Next)
         }
-        // The officer pressed Stop. Before the commit nothing was done, so the row is as if never started.
+        // The officer pressed Stop before the commit: the row was not submitted (field-filling steps before its
+        // first card may have run), so it goes back to be run again.
         Some("stopped") if !committed(store)? => {
             db(store.move_run_item(run, item, &[RUNNING, AWAITING], PENDING, None))?;
             Ok(Settled::Paused)
@@ -352,7 +356,8 @@ pub enum Answer {
     Skip,
     /// `diverged`: they did this row by hand.
     FixedByHand,
-    /// `diverged` or `rejected`: nothing was done for the row, ask for it again.
+    /// `diverged` or `rejected`: the row was not submitted (field-filling steps before its first card may
+    /// have run); ask for it again.
     Retry,
 }
 
@@ -604,9 +609,16 @@ mod tests {
         for role in ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"] {
             assert_eq!(count(step("set_value", role, "no")), 0, "{role}");
         }
-        for role in ["AXPopUpButton", "AXComboBox", "AXMenuButton"] {
-            assert_eq!(count(step("select", role, "no")), 0, "{role}");
+        let pick = |role: &str, value: Value| {
+            let mut s = step("select", role, "no");
+            s["value"] = value;
+            count(s)
+        };
+        for role in ["AXPopUpButton", "AXComboBox"] {
+            assert_eq!(pick(role, json!({"input": "x"})), 1, "{role}: an option from the row asks");
+            assert_eq!(pick(role, json!({"constant": "Teacher", "confirmed_no_personal_data": true})), 0, "{role}");
         }
+        assert_eq!(count(step("select", "AXMenuButton", "no")), 1, "a menu button's items are commands");
         assert_eq!(count(step("set_value", "AXPopUpButton", "no")), 1);
         assert_eq!(count(step("select", "AXTextField", "no")), 1);
         assert_eq!(count(json!({"action":"set_value","target":{"label":"Name"},"consequential":"no"})), 1, "no role");
