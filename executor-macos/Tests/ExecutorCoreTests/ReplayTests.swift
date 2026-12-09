@@ -21,7 +21,12 @@ final class FakeHost: ReplayHost {
     /// Tree changes that happen at a given clock time (a slow response).
     var scheduled: [(at: TimeInterval, apply: (FakeHost) -> Void)] = []
 
-    func snapshot() -> UINode? { tree }
+    /// When set, every snapshot is a new copy of the tree, as the real host builds one (nothing else keeps it alive).
+    var freshSnapshots = false
+    func snapshot() -> UINode? { freshSnapshots ? tree.map(FakeHost.copy) : tree }
+    static func copy(_ n: UINode) -> UINode {
+        UINode(role: n.role, label: n.label, domId: n.domId, children: n.children.map(copy), handle: n.handle, subrole: n.subrole)
+    }
     func now() -> TimeInterval { clock }
     func wait(_ timeout: TimeInterval) {
         waits.append(timeout)
@@ -813,6 +818,45 @@ final class ReplayerTests: XCTestCase {
         let gate = ApprovalGate(source: SwapOnAnswer(h, swapped), out: { _ in })
         let rep = Replayer(task: t, inputs: try makeInputs(t), host: h, gate: gate, log: { _ in }).run()
         return (rep, h)
+    }
+
+    /// The real host returns a new tree per snapshot and `UINode.parent` is weak; the run must still finish.
+    func testUnchangedTreeFinishesWhenEverySnapshotIsANewTree() throws {
+        let t = try makeTask(), h = host()
+        h.freshSnapshots = true
+        let gate = ApprovalGate(source: SwapOnAnswer(h, nil), out: { _ in })
+        let rep = Replayer(task: t, inputs: try makeInputs(t), host: h, gate: gate, log: { _ in }).run()
+        XCTAssertEqual(rep.outcome, .finished)
+        XCTAssertTrue(h.actions.contains { $0.hasPrefix("press") })
+    }
+
+    func testControlInsertedAboveTheTargetStillStopsWhenEverySnapshotIsANewTree() throws {
+        let form = provisioningForm()
+        let web = form.children[0]
+        let inserted = UINode(role: "AXButton", label: "Cancel", domId: "cancel")
+        let swapped = UINode(role: "AXWindow", label: form.label,
+                             children: [UINode(role: "AXWebArea", label: web.label, children: [inserted] + web.children)])
+        let t = try makeTask(), h = host()
+        h.freshSnapshots = true
+        let gate = ApprovalGate(source: SwapOnAnswer(h, swapped), out: { _ in })
+        let rep = Replayer(task: t, inputs: try makeInputs(t), host: h, gate: gate, log: { _ in }).run()
+        guard case .diverged(_, let why) = rep.outcome else { return XCTFail("\(rep.outcome)") }
+        XCTAssertTrue(why.contains("after approval"), why)
+        XCTAssertFalse(h.actions.contains { $0.hasPrefix("press") })
+    }
+
+    func testAnotherDomIdStillStopsWhenEverySnapshotIsANewTree() throws {
+        let form = provisioningForm()
+        let web = form.children[0]
+        let other = UINode(role: "AXButton", label: "Create account", domId: "create-other")
+        let swapped = UINode(role: "AXWindow", label: form.label,
+                             children: [UINode(role: "AXWebArea", label: web.label, children: web.children.dropLast() + [other])])
+        let t = try makeTask(), h = host()
+        h.freshSnapshots = true
+        let gate = ApprovalGate(source: SwapOnAnswer(h, swapped), out: { _ in })
+        let rep = Replayer(task: t, inputs: try makeInputs(t), host: h, gate: gate, log: { _ in }).run()
+        guard case .diverged = rep.outcome else { return XCTFail("\(rep.outcome)") }
+        XCTAssertFalse(h.actions.contains { $0.hasPrefix("press") })
     }
 
     func testSameRoleAndLabelWithAnotherDomIdAfterApprovalIsNotPressed() throws {
