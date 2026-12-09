@@ -166,3 +166,17 @@ test("a repeated top-level key, a wrong path, a non-JSON content type or any Ori
   assert.equal(s.calls.length, 0);
   await s.close();
 });
+
+// #125 item 1: the executor only ever sends `truncated` as true, so any other shape is refused before the route.
+test("a truncated field that is present and not a boolean is refused; true and absent still reach the route", async () => {
+  const s = await start();
+  for (const bad of ["yes", { x: 1 }, 1, null, []]) {
+    const r = await s.post(request({ truncated: bad }));
+    assert.equal(r.status, 400, JSON.stringify(bad));
+  }
+  assert.equal(s.calls.length, 0, "the route was never called");
+  assert.equal((await s.post(request({ truncated: true }))).status, 200);
+  assert.equal((await s.post(request())).status, 200);
+  assert.equal(s.calls.length, 2);
+  await s.close();
+});

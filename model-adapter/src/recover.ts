@@ -21,6 +21,7 @@ function checkRequest(b: Record<string, unknown>): void {
     throw new BadRequestError("a recovery request needs app, step, divergence and tree");
   }
   if (b.values !== "masked" && b.values !== "included") throw new BadRequestError("values must be 'masked' or 'included'");
+  if (b.truncated !== undefined && typeof b.truncated !== "boolean") throw new BadRequestError("truncated must be a boolean");
   if (!Number.isInteger(b.attempt) || !Number.isInteger(b.max_attempts)) throw new BadRequestError("attempt and max_attempts must be integers");
 }
 
