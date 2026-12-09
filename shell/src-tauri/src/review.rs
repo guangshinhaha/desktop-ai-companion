@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 const MAX_CONSTANT_CHARS: usize = 500;
+/// The task format itself, built in, so the keys `save` allows cannot drift from it.
+const SCHEMA: &str = include_str!("../../../schema/task.v1.json");
 
 pub struct Draft {
     task: Value,
@@ -84,6 +86,65 @@ fn no_braces(s: &str) -> String {
     s.replace('{', "(").replace('}', ")")
 }
 
+/// Holds `v` to the shape the schema gives `node`, at every depth: no key the format does not have,
+/// and no value of another JSON type, which could hide keys of its own. Only `type`, `properties`,
+/// `additionalProperties`, `items`, `$ref` and `oneOf` are read. A message names the place that
+/// holds a bad key, never the key: a key can itself be a typed value.
+fn check_shape(v: &Value, node: &Value, schema: &Value, at: &str, e: &mut Vec<String>) {
+    // The schemas `node` stands for: itself, a `$ref` followed, or every branch of a `oneOf`.
+    fn branches<'a>(node: &'a Value, schema: &'a Value) -> Vec<&'a Value> {
+        if let Some(r) = node["$ref"].as_str() {
+            return schema.pointer(r.trim_start_matches('#')).map_or(vec![], |n| branches(n, schema));
+        }
+        match node["oneOf"].as_array() {
+            Some(a) => a.iter().flat_map(|n| branches(n, schema)).collect(),
+            None => vec![node],
+        }
+    }
+    let kind = match v {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(n) if n.is_f64() => "number",
+        Value::Number(_) => "integer",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    };
+    let fits = |t: &Value| t == kind || (t == "number" && kind == "integer");
+    let nodes: Vec<&Value> = branches(node, schema)
+        .into_iter()
+        .filter(|n| match &n["type"] {
+            // `const` and `enum` carry no type here, and all of theirs are plain values.
+            Value::Null => !matches!(kind, "null" | "array" | "object"),
+            Value::Array(types) => types.iter().any(fits),
+            one => fits(one),
+        })
+        .collect();
+    if nodes.is_empty() {
+        e.push(format!("{}: not the kind of value the format has here", if at.is_empty() { "/" } else { at }));
+        return;
+    }
+    match v {
+        Value::Object(o) => {
+            for (k, child) in o {
+                if let Some(n) = nodes.iter().find_map(|n| n["properties"].get(k)) {
+                    check_shape(child, n, schema, &format!("{at}/{k}"), e);
+                } else if let Some(n) = nodes.iter().map(|n| &n["additionalProperties"]).find(|n| n.is_object()) {
+                    check_shape(child, n, schema, &format!("{at}/*"), e);
+                } else {
+                    e.push(format!("{}: a field the format does not have", if at.is_empty() { "/" } else { at }));
+                }
+            }
+        }
+        Value::Array(a) => {
+            for (i, child) in a.iter().enumerate() {
+                check_shape(child, &nodes[0]["items"], schema, &format!("{at}/{i}"), e);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Structural problems that would make a task unsafe or unreplayable. Messages carry JSON paths,
 /// never values. The schema (scripts/validate-task) is the full check; this is the part the
 /// backend must hold even if the UI is bypassed.
@@ -92,13 +153,8 @@ pub fn check_task(task: &Value) -> Vec<String> {
     if task["format"] != "task/v1" {
         e.push("/format: must be task/v1".into());
     }
-    let keys_ok = |v: &Value, allowed: &[&str]| v.as_object().is_some_and(|o| o.keys().all(|k| allowed.contains(&k.as_str())));
-    if !keys_ok(
-        task,
-        &["format", "id", "version", "name", "description", "author", "created", "platform", "apps", "preconditions", "inputs", "steps", "provenance"],
-    ) {
-        e.push("/: a field the format does not have".into());
-    }
+    let schema: Value = serde_json::from_str(SCHEMA).expect("the built-in task schema is JSON");
+    check_shape(task, &schema, &schema, "", &mut e);
     if !task["id"].as_str().is_some_and(|id| id.strip_prefix("tsk_").is_some_and(|r| !r.is_empty() && r.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9')))) {
         e.push("/id: must look like tsk_ followed by lower-case letters and digits".into());
     }
@@ -130,9 +186,6 @@ pub fn check_task(task: &Value) -> Vec<String> {
                 && ids.insert(id.to_string())
         }) {
             e.push(format!("{at}/id: must be s and a number, and unique"));
-        }
-        if !keys_ok(s, &["id", "say", "app", "action", "target", "value", "into", "expect", "consequential", "approval", "timeout_seconds"]) {
-            e.push(format!("{at}: a field the format does not have"));
         }
         let action = s["action"].as_str().unwrap_or("");
         if !["press", "set_value", "select", "type_keys", "focus_app", "open_url", "read_value", "wait_for"].contains(&action) {

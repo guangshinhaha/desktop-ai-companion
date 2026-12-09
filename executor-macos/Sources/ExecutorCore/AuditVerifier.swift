@@ -26,31 +26,30 @@ public enum AuditVerifier {
 
     public static func verify(lines: [String]) -> Verdict {
         var it = lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.makeIterator()
-        guard let first = it.next(), let meta = object(first),
-              let anchorSeq = int(meta["anchor_seq"]), let anchorHash = meta["anchor_hash"] as? String,
-              let headSeq = int(meta["head_seq"]), let headHash = meta["head_hash"] as? String else {
-            return .unreadable("the first line must hold anchor_seq, anchor_hash, head_seq and head_hash")
+        guard let first = it.next(), let meta = object(first), !meta.repeated, meta.fields.count == 4,
+              let anchorSeq = int(meta.fields["anchor_seq"]), let anchorHash = str(meta.fields["anchor_hash"]),
+              let headSeq = int(meta.fields["head_seq"]), let headHash = str(meta.fields["head_hash"]) else {
+            return .unreadable("the first line must hold anchor_seq, anchor_hash, head_seq and head_hash, once each, and nothing else")
         }
-        var nextSeq = anchorSeq + 1
+        var (nextSeq, overflow) = anchorSeq.addingReportingOverflow(1)
+        if overflow { return .unreadable("anchor_seq is too large") }
         var nextPrev = anchorHash
         var count = 0
         while let line = it.next() {
-            guard let r = object(line), let seq = int(r["seq"]), let at = int(r["at"]),
-                  let officer = r["officer"] as? String, let event = r["event"] as? String,
-                  let prev = r["prev_hash"] as? String, let hash = r["hash"] as? String else {
+            guard let parsed = object(line), case let r = parsed.fields, let seq = int(r["seq"]), let at = int(r["at"]),
+                  let officer = str(r["officer"]), let event = str(r["event"]),
+                  let prev = str(r["prev_hash"]), let hash = str(r["hash"]) else {
                 return .unreadable("record \(count + 1) is not a complete audit record")
             }
-            // Nothing may be added, and no key may appear twice (readers disagree on which one wins). The count
-            // must match the parsed record's, so a key the scan reads differently from the parser fails too.
-            let keys = topLevelKeys(line)
-            if !Set(r.keys).isSubset(of: knownKeys) || keys.count != r.count || Set(keys) != Set(r.keys) {
+            // Nothing may be added, and no key may appear twice (readers disagree on which one wins).
+            if parsed.repeated || !Set(r.keys).isSubset(of: knownKeys) {
                 return .broken(seq: seq, why: "record \(seq) was edited")
             }
             // A field of the wrong type must not read as "absent": that would let an edit hide.
-            for k in ["task", "run", "step", "shown"] where r[k] != nil && !(r[k] is NSNull) && !(r[k] is String) {
+            for k in ["task", "run", "step", "shown"] where r[k] != nil && r[k] != .null && str(r[k]) == nil {
                 return .broken(seq: seq, why: "record \(seq) was edited")
             }
-            if r["item"] != nil, !(r["item"] is NSNull), int(r["item"]) == nil {
+            if r["item"] != nil, r["item"] != .null, int(r["item"]) == nil {
                 return .broken(seq: seq, why: "record \(seq) was edited")
             }
             let calc = hashOf(prev: prev, at: at, officer: officer, event: event, task: str(r["task"]), run: str(r["run"]),
@@ -58,7 +57,8 @@ public enum AuditVerifier {
             if seq != nextSeq { return .broken(seq: nextSeq, why: "record \(nextSeq) is missing or out of order") }
             if prev != nextPrev { return .broken(seq: seq, why: "record \(seq) does not follow the one before it") }
             if calc != hash { return .broken(seq: seq, why: "record \(seq) was edited") }
-            nextSeq += 1
+            (nextSeq, overflow) = nextSeq.addingReportingOverflow(1)
+            if overflow { return .unreadable("record \(count + 1) has a seq that is too large") }
             nextPrev = hash
             count += 1
         }
@@ -84,46 +84,112 @@ public enum AuditVerifier {
         return h.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    /// The names of the top-level keys of a line that has parsed as a JSON object, escapes decoded, repeats
-    /// kept. A string is a key when a colon follows it, after any JSON whitespace.
-    static func topLevelKeys(_ line: String) -> [String] {
-        let b = Array(line.utf8)
-        var keys: [String] = []
-        var depth = 0
-        var i = 0
-        while i < b.count {
-            switch b[i] {
-            case UInt8(ascii: "{"), UInt8(ascii: "["): depth += 1
-            case UInt8(ascii: "}"), UInt8(ascii: "]"): depth -= 1
-            case UInt8(ascii: "\""):
-                var end = i + 1
-                while end < b.count, b[end] != UInt8(ascii: "\"") { end += b[end] == UInt8(ascii: "\\") ? 2 : 1 }
-                guard end < b.count else { return keys }
-                if depth == 1 {
-                    var next = end + 1
-                    while next < b.count, [0x20, 0x09, 0x0A, 0x0D].contains(b[next]) { next += 1 }
-                    if next < b.count, b[next] == UInt8(ascii: ":"),
-                       let name = (try? JSONSerialization.jsonObject(with: Data(b[i...end]), options: .fragmentsAllowed)) as? String {
-                        keys.append(name)
-                    }
-                }
-                i = end
-            default: break
-            }
-            i += 1
-        }
-        return keys
+    private static let knownKeys: Set<String> = ["seq", "at", "officer", "event", "task", "run", "item", "step", "shown", "prev_hash", "hash"]
+    private static func int(_ v: Value?) -> Int64? {
+        if case .int(let n) = v { return n }
+        return nil
+    }
+    private static func str(_ v: Value?) -> String? {
+        if case .string(let s) = v { return s }
+        return nil
     }
 
-    private static let knownKeys: Set<String> = ["seq", "at", "officer", "event", "task", "run", "item", "step", "shown", "prev_hash", "hash"]
-    private static func object(_ line: String) -> [String: Any]? {
-        (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
+    enum Value: Equatable { case string(String), int(Int64), null }
+    struct Object {
+        var fields: [String: Value] = [:]
+        /// A key appeared more than once; `fields` holds its first value.
+        var repeated = false
     }
-    private static func int(_ v: Any?) -> Int64? {
-        guard let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
-        // A whole number only: 2.7 or 2.0 must not read as 2.
-        guard !CFNumberIsFloatType(n), n.doubleValue == Double(n.int64Value) else { return nil }
-        return n.int64Value
+
+    /// One flat JSON object and nothing after it, or nil. Values are strings, whole numbers that fit in 64
+    /// bits, or null: all the store writes. Foundation's parser is not used because it drops a U+FEFF at the
+    /// start of a string and accepts a trailing comma, so it can read a line differently from other readers.
+    static func object(_ line: String) -> Object? {
+        let s = Array(line.unicodeScalars)
+        var i = 0
+        func space() {
+            while i < s.count, s[i] == " " || s[i] == "\t" || s[i] == "\r" || s[i] == "\n" { i += 1 }
+        }
+        func take(_ c: Unicode.Scalar) -> Bool {
+            guard i < s.count, s[i] == c else { return false }
+            i += 1
+            return true
+        }
+        /// The four hex digits of a `\u` escape.
+        func hex4() -> UInt32? {
+            var n: UInt32 = 0
+            for _ in 0..<4 {
+                guard i < s.count, s[i].isASCII, let d = Character(s[i]).hexDigitValue else { return nil }
+                n = n * 16 + UInt32(d)
+                i += 1
+            }
+            return n
+        }
+        func string() -> String? {
+            guard take("\"") else { return nil }
+            var out = String.UnicodeScalarView()
+            while i < s.count {
+                let c = s[i]
+                i += 1
+                if c == "\"" { return String(out) }
+                if c.value < 0x20 { return nil }
+                if c != "\\" { out.append(c); continue }
+                guard i < s.count else { return nil }
+                let e = s[i]
+                i += 1
+                switch e {
+                case "\"", "\\", "/": out.append(e)
+                case "b": out.append("\u{8}")
+                case "f": out.append("\u{C}")
+                case "n": out.append("\n")
+                case "r": out.append("\r")
+                case "t": out.append("\t")
+                case "u":
+                    guard var n = hex4() else { return nil }
+                    if (0xD800...0xDBFF).contains(n) {
+                        guard take("\\"), take("u"), let low = hex4(), (0xDC00...0xDFFF).contains(low) else { return nil }
+                        n = 0x10000 + (n - 0xD800) << 10 + (low - 0xDC00)
+                    }
+                    guard let u = Unicode.Scalar(n) else { return nil }   // a low surrogate on its own
+                    out.append(u)
+                default: return nil
+                }
+            }
+            return nil
+        }
+        func integer() -> Int64? {
+            var text = String.UnicodeScalarView()
+            if take("-") { text.append("-") }
+            let first = i
+            while i < s.count, ("0"..."9").contains(s[i]) { text.append(s[i]); i += 1 }
+            // No leading zero. A fraction or an exponent is left over, so the object does not close.
+            guard i > first, s[first] != "0" || i == first + 1 else { return nil }
+            return Int64(String(text))
+        }
+        func value() -> Value? {
+            if i < s.count, s[i] == "\"" { return string().map(Value.string) }
+            if take("n") { return take("u") && take("l") && take("l") ? .null : nil }
+            return integer().map(Value.int)
+        }
+
+        var o = Object()
+        space()
+        guard take("{") else { return nil }
+        space()
+        if !take("}") {
+            repeat {
+                space()
+                guard let key = string() else { return nil }
+                space()
+                guard take(":") else { return nil }
+                space()
+                guard let v = value() else { return nil }
+                if o.fields[key] == nil { o.fields[key] = v } else { o.repeated = true }
+                space()
+            } while take(",")
+            guard take("}") else { return nil }
+        }
+        space()
+        return i == s.count ? o : nil
     }
-    private static func str(_ v: Any?) -> String? { v as? String }
 }
