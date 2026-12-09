@@ -347,6 +347,9 @@ public final class Replayer {
                     return .gaveUp("\(first). The audit trail could not be written, so recovery stopped there. \(officer)")
                 }
                 guard let input = step.value, let v = inputs.resolve(input) else { return .gaveUp("\(first). No value for this step. \(officer)") }
+                // Last look at the stop, after the record and before the act, as the main path has before `perform`.
+                // A pause read only here is not held: the window was checked a moment ago, and a stop is what must not be missed.
+                if stopAsked { return .stopped }
                 tried = true
                 let result = host.setValue(node, to: v.reveal())
                 if case .failed(let why) = result { return .gaveUp("\(first). Recovery's action failed (\(why)). \(officer)") }

@@ -159,4 +159,25 @@ final class RecoveryGuardTests: XCTestCase {
         XCTAssertEqual(h.actions.filter { $0 == "set:full-name" }.count, 2)
         XCTAssertEqual(audit.kinds.filter { $0 == .recovered }.count, 1)
     }
+
+    /// A Stop the officer sends while the window is read, the answer checked or the `recovered` record written
+    /// (here: it arrives as the record is written) is honoured before recovery types.
+    func testAStopSentAfterTheRecordAndBeforeTheActIsHonoured() throws {
+        let h = FakeHost()
+        h.tree = provisioningForm()
+        var typed = 0
+        h.onSet = { n, h in if n.domId == "full-name" { typed += 1; if typed == 1 { h.fields["full-name"] = "" } } }
+        h.onPress = { n, h in if n.domId == "create" { h.tree = createdPage() } }
+        let audit = RecordingAudit()
+        audit.host = h
+        let control = RunControl(poll: { audit.kinds.contains(.recovered) ? #"{"jsonrpc":"2.0","method":"replay.stop"}"# : nil })
+        let t = try makeTask()
+        let r = Replayer(task: t, inputs: try makeInputs(t), host: h, gate: ApprovalGate(source: ScriptedApproval(["y"]), out: { _ in }),
+                         ceiling: 2, audit: audit, control: control, recovery: Picking([("Full name", Self.retype)]),
+                         recoveryPolicy: RecoveryPolicy(classification: "official-closed"), log: { _ in })
+        let report = r.run()
+        guard case .stopped = report.outcome else { return XCTFail("\(report.outcome)") }
+        XCTAssertTrue(audit.kinds.contains(.recovered), "the stop came after the record")
+        XCTAssertEqual(h.actions.filter { $0 == "set:full-name" }.count, 1, "recovery typed after the stop was sent")
+    }
 }
