@@ -265,8 +265,9 @@ public final class Replayer {
 
     /// Up to three attempts on one step (TD 5.4), then the officer. `spent` is the step's budget, shared by every
     /// stage of the step. Each attempt: look at the window, build the
-    /// request (the one builder), ask, check the answer, record it, and only then act. A recovery act is written
-    /// to the trail as `recovered` before it is done; a refused answer as `step_diverged`. A stop is honoured
+    /// request (the one builder), ask, hold for any pause, look at the window again, check the answer against it,
+    /// record it, and only then act. A recovery act is written to the trail as `recovered` before it is done; a
+    /// refused answer as `step_diverged`. A stop is honoured
     /// before asking, after the answer, and before acting; a pause, however late it is read, holds before each request, after each answer, before acting and after recovering.
     /// Holds while paused, however late the pause arrived, then says whether a stop was asked for. A pause read
     /// by a stop check is held here too, not passed over.
@@ -330,6 +331,9 @@ public final class Replayer {
                     return .gaveUp("\(first). The audit trail could not be written, so recovery stopped there. \(officer)")
                 }
             case .success(.setValue(let ref)):
+                // The pause comes first: the window is read and the answer checked after the last point the run
+                // can be held, so what is checked is what is typed into. The record still comes before the act.
+                if settled(hold) { return .stopped }
                 guard let now = host.snapshot() else { return .gaveUp("\(last). Recovery could not see the window. \(officer)") }
                 let node: UINode
                 switch RecoveryAnswer.check(ref: ref, built: built, step: step, task: task, now: now) {
@@ -342,7 +346,6 @@ public final class Replayer {
                 guard written("\(head): type the step's own input into \(node.role) \"\(node.label ?? "")\". Why: \(last).") else {
                     return .gaveUp("\(first). The audit trail could not be written, so recovery stopped there. \(officer)")
                 }
-                if settled(hold) { return .stopped }
                 guard let input = step.value, let v = inputs.resolve(input) else { return .gaveUp("\(first). No value for this step. \(officer)") }
                 tried = true
                 let result = host.setValue(node, to: v.reveal())
