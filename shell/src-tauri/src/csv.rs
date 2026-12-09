@@ -215,6 +215,8 @@ pub fn preview(file: &Csv, task: &Value, header: bool) -> Value {
         "inputs": names,
         "suggested": if header { suggest_mapping(&file.header, &inputs) } else { Default::default() },
         "approval_steps": crate::listrun::approval_steps(task),
+        // Why Start is refused, in the shell's words; null when the task may run over a list.
+        "refusal": crate::listrun::refusal(task).map(|r| r.text()),
         "duplicate_rows": { "pairs": pairs, "total": total },
     })
 }
@@ -356,6 +358,25 @@ mod tests {
         let p = preview(&c, &task, false);
         assert_eq!(p["duplicate_rows"], json!({"pairs": [[1, 2]], "total": 1}));
         assert!(!p.to_string().contains("Ann"));
+    }
+
+    #[test]
+    fn the_preview_counts_steps_by_the_shells_rule_and_says_why_it_refuses() {
+        let c = parse(b"a\n1\n").unwrap();
+        let task = |steps: Value| json!({ "steps": steps });
+        let step = |action: &str, role: &str, flag: &str| json!({"action": action, "target": {"role": role}, "consequential": flag});
+        // A press flagged `no` still asks: the old count (`consequential != "no"`) gave 0 here.
+        let p = preview(&c, &task(json!([step("press", "AXButton", "no")])), true);
+        assert_eq!(p["approval_steps"], 1);
+        assert_eq!(p["refusal"], Value::Null);
+        // A step that cannot be read counts nothing: the old count gave 1 for the good step beside it.
+        let p = preview(&c, &task(json!([step("press", "AXButton", "yes"), json!({"action": "press"})])), true);
+        assert_eq!(p["approval_steps"], 0);
+        assert_eq!(p["refusal"], crate::listrun::Refusal::Unreadable.text());
+        // Readable, but nothing the shell can be sure asks.
+        let p = preview(&c, &task(json!([step("set_value", "AXTextField", "no")])), true);
+        assert_eq!(p["approval_steps"], 0);
+        assert_eq!(p["refusal"], crate::listrun::Refusal::NoneSure.text());
     }
 
     #[test]
