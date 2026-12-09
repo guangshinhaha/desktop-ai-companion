@@ -12,6 +12,8 @@
 //! An `approved` record is accepted only for the step of the card the officer last answered yes to, and each
 //! yes covers one record (#112). Its `shown` is that card as the shell showed it (JSON), never the executor's
 //! `shown`. A `rejected` record has no `shown` (#107).
+//! An unused yes also ends at any other record and when progress moves on (#130). The card shown and kept is
+//! rebuilt from the executor's known fields; one that is mistyped or too big is answered no and never shown.
 //! No answer is never a yes: if the executor ends, or the officer's window closes, the run stops.
 //! Nothing here logs, prints or puts a value in an error.
 
@@ -31,6 +33,44 @@ pub const EXECUTOR_EVENTS: [&str; 7] =
 
 /// Longest `shown` or `step` text taken from the executor.
 const MAX_FIELD: usize = 16 * 1024;
+
+/// Largest card, as JSON, that is shown. Its text is the `approved` record's `shown`.
+const MAX_CARD: usize = MAX_FIELD;
+
+/// The executor's card (`ApprovalCard.json` in ApprovalGate.swift) with only the fields the screen draws
+/// (`ui/approval.js`), each of the type it draws. Any other key is dropped. `None` if one is missing or mistyped.
+fn card_from_executor(card: &Value) -> Option<Value> {
+    let mut out = serde_json::Map::new();
+    for k in ["step", "task", "app", "will_do"] {
+        out.insert(k.into(), card[k].as_str()?.into());
+    }
+    for k in ["unknown", "undoable_claim"] {
+        out.insert(k.into(), card[k].as_bool()?.into());
+    }
+    for k in ["inputs", "constants"] {
+        let pairs = card[k].as_array()?;
+        // Exactly a name and a value: anything more would not be drawn.
+        let ok = |p: &Value| p.as_object().is_some_and(|o| o.len() == 2) && p["name"].is_string() && p["value"].is_string();
+        if !pairs.iter().all(ok) {
+            return None;
+        }
+        out.insert(k.into(), card[k].clone());
+    }
+    match &card["summary"] {
+        Value::Null => {}
+        Value::String(s) => {
+            out.insert("summary".into(), s.as_str().into());
+        }
+        _ => return None,
+    }
+    Some(Value::Object(out))
+}
+
+/// Every step has an id as the task schema writes it, so the id on a card and in a record read the same.
+pub fn step_ids_ok(task: &Value) -> bool {
+    let ok = |s: &Value| s["id"].as_str().is_some_and(crate::store::valid_step_id);
+    task["steps"].as_array().is_some_and(|steps| !steps.is_empty() && steps.iter().all(ok))
+}
 
 pub struct RunContext {
     pub officer: String,
@@ -173,6 +213,10 @@ pub fn drive_with<R: BufRead, W: Write>(
         let params = &msg["params"];
         match method {
             "run.progress" => {
+                // The run moved on, so an unused yes is over. A pause between the yes and its record keeps it.
+                if params["state"] == "started" || params["state"] == "done" {
+                    granted = None;
+                }
                 if params["state"] == "done" {
                     if let Some(s) = params["step"].as_str() {
                         seen.done.push(s.to_string());
@@ -187,6 +231,10 @@ pub fn drive_with<R: BufRead, W: Write>(
             }
             "audit.append" => {
                 let event = params["event"].as_str().unwrap_or("");
+                // Any other record ends an unused yes.
+                if event != "approved" {
+                    granted = None;
+                }
                 if !EXECUTOR_EVENTS.contains(&event) {
                     reply_err(writer, &id, -32602, "not an event the executor may record")?;
                     continue;
@@ -246,23 +294,19 @@ pub fn drive_with<R: BufRead, W: Write>(
             "approval.request" => {
                 // A new card ends any earlier yes, whatever becomes of this one.
                 granted = None;
-                let mut card = params["card"].clone();
-                if !card.is_object() {
+                let card = card_from_executor(&params["card"]).and_then(|mut card| {
+                    card["officer"] = json!(ctx.officer);
+                    card["run"] = json!(ctx.run);
+                    // A list run's card says which row it is for.
+                    if let Some(row) = ctx.item {
+                        card["row"] = json!(row);
+                    }
+                    (card.to_string().len() <= MAX_CARD).then_some(card)
+                });
+                let Some(card) = card else {
                     reply(writer, &id, json!({ "approved": false }))?;
                     continue;
-                }
-                card["officer"] = json!(ctx.officer);
-                card["run"] = json!(ctx.run);
-                // A list run's card says which row it is for.
-                match ctx.item {
-                    Some(row) => card["row"] = json!(row),
-                    // A single run has no row, and the executor cannot give its card one.
-                    None => {
-                        if let Some(fields) = card.as_object_mut() {
-                            fields.remove("row");
-                        }
-                    }
-                }
+                };
                 obs.approval_asked(store);
                 let approved = decide(&card);
                 if approved {
@@ -313,6 +357,7 @@ pub struct Hooks<'a> {
 /// Records a stop the executor could not record, because the officer stopped the run and the executor had
 /// to be ended: `run_stopped` (if the executor had not written it) and `run_finished`. Both name the list row
 /// and the step in flight, when there is one. Step ids only.
+/// Nothing is written once the executor has recorded the finish: the trail ends there.
 pub fn record_forced_stop(
     store: &mut Store,
     ctx: &RunContext,
@@ -320,6 +365,9 @@ pub fn record_forced_stop(
     seen: &Observed,
     at: i64,
 ) -> Result<(), String> {
+    if seen.finish_recorded {
+        return Ok(());
+    }
     let all: Vec<String> = task["steps"]
         .as_array()
         .map(|a| a.iter().filter_map(|s| s["id"].as_str().map(str::to_string)).collect())
@@ -341,9 +389,7 @@ pub fn record_forced_stop(
     if !seen.stop_recorded {
         rows.push(("run_stopped", shown.as_str()));
     }
-    if !seen.finish_recorded {
-        rows.push(("run_finished", "stopped"));
-    }
+    rows.push(("run_finished", "stopped"));
     for (event, text) in rows {
         let e = AuditEntry {
             at,
@@ -388,6 +434,9 @@ pub fn run_replay_observed(
     hooks: &mut Hooks,
     obs: &mut dyn ItemObserver,
 ) -> Result<Value, String> {
+    if !step_ids_ok(task) {
+        return Err("a step id in this task is not valid, so the run did not start".into());
+    }
     let mut child = Command::new(bin)
         .arg("serve")
         .stdin(Stdio::piped())
@@ -495,7 +544,7 @@ mod tests {
     fn an_approval_waits_for_the_officer_and_only_a_true_answer_is_a_yes() {
         let (mut s, _d) = store();
         for decision in [true, false] {
-            let input = line(json!({"jsonrpc":"2.0","id":"x1","method":"approval.request","params":{"card":{"step":"s5","summary":"Create a staff account for Test Person"}}}))
+            let input = card_request(with(full_card("s5"), "summary", json!("Create a staff account for Test Person")))
                 + &line(json!({"jsonrpc":"2.0","id":1,"result":{"outcome":"finished"}}));
             let mut out = Vec::new();
             let mut seen = None;
@@ -516,7 +565,7 @@ mod tests {
     #[test]
     fn the_executor_ending_is_an_error_never_an_approval() {
         let (mut s, _d) = store();
-        let input = line(json!({"jsonrpc":"2.0","id":"x1","method":"approval.request","params":{"card":{"step":"s5"}}}));
+        let input = card_line("s5");
         let mut out = Vec::new();
         let mut asked = 0;
         let r = drive(Cursor::new(input), &mut out, &mut s, &ctx(), 1, &|| 5, &mut |_| {
@@ -538,7 +587,7 @@ mod tests {
             line(json!({"jsonrpc":"2.0","id":id,"method":"audit.append","params":p}))
         };
         let input = mk("x1", "run_started", json!({}))
-            + &line(json!({"jsonrpc":"2.0","id":"c","method":"approval.request","params":{"card":{"step":"s5","summary":"Create a staff account for Test Person (test@example.test)"}}}))
+            + &card_request(with(full_card("s5"), "summary", json!("Create a staff account for Test Person (test@example.test)")))
             + &mk("x2", "approved", json!({"step":"s5"}))
             + &mk("x3", "run_finished", json!({"shown":"finished"}))
             + &line(json!({"jsonrpc":"2.0","id":1,"result":{"outcome":"finished"}}));
@@ -652,8 +701,23 @@ mod tests {
         assert_eq!(s.audit_count().unwrap(), 0);
     }
 
+    /// A card with every key the executor sends. Made-up values.
+    fn full_card(step: &str) -> Value {
+        json!({"step":step,"task":"Test task","app":"com.example.test","will_do":"press the AXButton \"Create\"",
+               "unknown":false,"undoable_claim":false,"inputs":[{"name":"full_name","value":"Test Person"}],"constants":[]})
+    }
+
+    fn with(mut card: Value, key: &str, value: Value) -> Value {
+        card[key] = value;
+        card
+    }
+
+    fn card_request(card: Value) -> String {
+        line(json!({"jsonrpc":"2.0","id":"c","method":"approval.request","params":{"card":card}}))
+    }
+
     fn card_line(step: &str) -> String {
-        line(json!({"jsonrpc":"2.0","id":"c","method":"approval.request","params":{"card":{"step":step}}}))
+        card_request(full_card(step))
     }
 
     fn approved_line(step: &str) -> String {
@@ -744,13 +808,14 @@ mod tests {
     #[test]
     fn the_approved_record_keeps_the_card_the_shell_showed_not_the_executors_text() {
         // The card tries to name its own officer, run and row.
-        let card = json!({"step":"s5","summary":"Create an account for Test Person","officer":"evil","run":"run_9","row":9});
-        let input = line(json!({"jsonrpc":"2.0","id":"c","method":"approval.request","params":{"card":card}}))
+        let said = with(full_card("s5"), "summary", json!("Create an account for Test Person"));
+        let card = with(with(with(said.clone(), "officer", json!("evil")), "run", json!("run_9")), "row", json!(9));
+        let input = card_request(card)
             + &append_line(json!({"event":"approved","step":"s5","shown":"Create an account for Someone Else"}));
         let (cards, recs) = trail(input, &RunContext { item: Some(2), ..ctx() }, true);
         let kept: Value = serde_json::from_str(recs[0]["shown"].as_str().unwrap()).unwrap();
         assert_eq!(kept, cards[0]);
-        assert_eq!(kept, json!({"step":"s5","summary":"Create an account for Test Person","officer":"officer-1","run":"run_1","row":2}));
+        assert_eq!(kept, with(with(with(said, "officer", json!("officer-1")), "run", json!("run_1")), "row", json!(2)));
         assert!(!recs[0]["shown"].as_str().unwrap().contains("Someone Else"));
         // With no text from the executor at all, the record still holds the card.
         let input = card_line("s5") + &append_line(json!({"event":"approved","step":"s5"}));
@@ -760,8 +825,7 @@ mod tests {
 
     #[test]
     fn a_single_runs_card_carries_no_row_from_the_executor() {
-        let card = json!({"step":"s5","summary":"Create an account for Test Person","row":9});
-        let input = line(json!({"jsonrpc":"2.0","id":"c","method":"approval.request","params":{"card":card}}))
+        let input = card_request(with(full_card("s5"), "row", json!(9)))
             + &append_line(json!({"event":"approved","step":"s5"}));
         let (cards, recs) = trail(input, &ctx(), true);
         assert_eq!(cards[0].get("row"), None);
