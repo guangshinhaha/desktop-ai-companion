@@ -22,6 +22,7 @@ pub mod store;
 pub mod today;
 pub mod usage;
 pub mod verification;
+pub mod wake;
 
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use std::sync::Mutex;
@@ -136,10 +137,14 @@ fn expand_canvas(app: AppHandle) {
     }
 }
 
-/// The one list, for today and the task list (#163). Titles go to the canvas only.
+/// The one list, for today and the task list (#163). Titles go to the canvas only. The canvas reads it as
+/// it opens, so the rules run first and the read already shows the new period (#164).
 #[tauri::command]
 async fn items_list() -> Result<Vec<serde_json::Value>, String> {
-    tauri::async_runtime::spawn_blocking(|| today::list(&open_store()?, now_secs()))
+    tauri::async_runtime::spawn_blocking(|| {
+        rules::run_now();
+        today::list(&open_store()?, now_secs())
+    })
         .await
         .map_err(|e| e.to_string())?
 }
@@ -153,7 +158,9 @@ async fn todo_add(title: String, due_at: Option<i64>, classification: String, al
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        today::add_todo(&mut open_store()?, &title, due_at, &classification, allow_duplicate, &format!("todo:typed:{nanos}"), now_secs())
+        let added = today::add_todo(&mut open_store()?, &title, due_at, &classification, allow_duplicate, &format!("todo:typed:{nanos}"), now_secs());
+        rules::run_now();
+        added
     })
     .await
     .map_err(|e| e.to_string())?
@@ -162,9 +169,58 @@ async fn todo_add(title: String, due_at: Option<i64>, classification: String, al
 /// The officer's one step on an item: done, snooze, dismiss, accept or undo.
 #[tauri::command]
 async fn item_act(id: i64, action: String, until: Option<i64>) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || today::act(&mut open_store()?, id, &action, until, now_secs()))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let acted = today::act(&mut open_store()?, id, &action, until, now_secs());
+        rules::run_now();
+        acted
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Makes an open to-do of the officer's repeat, `weekly` or `monthly` (#164).
+#[tauri::command]
+async fn todo_repeat(id: i64, every: String) -> Result<(), String> {
+    let every = rules::Every::parse(&every).ok_or("not a repeat")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        open_store()?.set_schedule(id, every, &rules::LocalZone, now_secs()).map_err(|e| e.to_string())?;
+        rules::run_now();
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The series the officer has muted. Titles go to the canvas only.
+#[tauri::command]
+async fn rules_muted() -> Result<Vec<serde_json::Value>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let muted = open_store()?.muted_rules().map_err(|e| e.to_string())?;
+        Ok(muted
+            .iter()
+            .map(|m| serde_json::json!({ "rule": m.rule, "subject": m.subject, "title": m.title, "every": m.every.as_str() }))
+            .collect())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Unmutes a series, from the list's Undo or the settings tab.
+#[tauri::command]
+async fn rule_unmute(rule: String, subject: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        open_store()?.unmute(&rule, &subject, &rules::LocalZone, now_secs()).map_err(|e| e.to_string())?;
+        rules::run_now();
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The other TD 2B events (a run ends, a list-run row changes, a task is saved) run the rules on a thread
+/// of their own, so the caller never waits on them.
+fn rules_soon() {
+    std::thread::spawn(rules::run_now);
 }
 
 /// Starts the executor on demand, pings it, returns its version, and lets it exit.
@@ -366,6 +422,7 @@ async fn replay_start(
             _ => "stopped",
         };
         let _ = store.finish_run(&run, status);
+        rules_soon();
         // Remember which steps passed, and flag the version if a step that used to pass diverged (#42).
         // A failure to record is shown with the result, not dropped.
         let mut result = result;
@@ -567,6 +624,7 @@ fn review_save(app: AppHandle, author: String) -> Result<serde_json::Value, Stri
     *phase = recording::Phase::Idle;
     drop(phase);
     close_review_window(&app);
+    rules_soon();
     Ok(serde_json::json!({ "id": id, "version": version }))
 }
 
@@ -726,6 +784,7 @@ fn spawn_listrun(
         }
         if let Some(by) = end_by.lock().ok().and_then(|mut b| b.take()) {
             let ended = open_store().and_then(|mut s| listrun::end_run(&mut s, &run, &by, now_secs()));
+            rules_soon();
             if let Err(e) = ended {
                 set_listrun_error(&app, &run, format!("the run could not be ended: {e}"));
             }
@@ -853,7 +912,9 @@ fn listrun_answer(session: tauri::State<Session>, run: String, item: i64, answer
     };
     let mut store = open_store()?;
     listrun::settle_orphans(&mut store, &run)?;
-    listrun::officer_answer(&mut store, &run, item, a, &officer, now_secs())
+    let answered = listrun::officer_answer(&mut store, &run, item, a, &officer, now_secs());
+    rules_soon();
+    answered
 }
 
 /// Ends the run. If it is going, it stops after the row it is on and the end is recorded then; if that
@@ -870,7 +931,9 @@ fn listrun_end(session: tauri::State<Session>, run: String, officer: String) -> 
         return Ok(());
     }
     drop(active);
-    listrun::end_run(&mut open_store()?, &run, &officer, now_secs())
+    let ended = listrun::end_run(&mut open_store()?, &run, &officer, now_secs());
+    rules_soon();
+    ended
 }
 
 /// Stops between rows without ending: the run can be resumed.
@@ -944,13 +1007,20 @@ pub fn run() {
             task_note_remove,
             items_list,
             todo_add,
-            item_act
+            item_act,
+            todo_repeat,
+            rules_muted,
+            rule_unmute
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             recording::sweep_at_launch(recording::drafts_dir());
+
+            // The rules run on events, never a timer (#164): launch here, wake below, the rest in the commands.
+            rules_soon();
+            wake::on_wake(rules_soon);
 
             let quit = tauri::menu::MenuItem::with_id(app, "quit", "Quit Companion", true, None::<&str>)?;
             let list = tauri::menu::MenuItem::with_id(app, "listrun", "Run a task over a spreadsheet...", true, None::<&str>)?;
