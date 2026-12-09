@@ -35,9 +35,8 @@ fn tmp(name: &str) -> PathBuf {
 
 fn has_node() -> bool {
     if Command::new("node").arg("-v").stdout(Stdio::null()).status().is_err() {
-        assert!(std::env::var_os("CI").is_none(), "node is required in CI");
-        eprintln!("node not found: skipping");
-        return false;
+        // A missing node fails the run, here and in CI: a test that skips passes without checking anything.
+        panic!("node is required to run these tests (install Node 24+)");
     }
     true
 }

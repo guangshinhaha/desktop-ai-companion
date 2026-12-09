@@ -190,8 +190,9 @@ public final class Replayer {
                 switch gate.request(step: step, task: task, inputs: inputs, target: match.node) {
                 case .rejected:
                     // A stop while the card is open answers it no; the stop is what is recorded.
+                    // A rejection records no values: only `approved` carries the card (decision 0005).
                     if stopAsked { return stopReport(at: i) }
-                    _ = audit?.record(AuditEvent(.rejected, step: step.id, shown: shown))
+                    _ = audit?.record(AuditEvent(.rejected, step: step.id))
                     return report(.notApproved(step: step.id), at: i)
                 case .approved(let a):
                     // A pause pressed while the card was open holds here, before the approval is recorded,
