@@ -166,7 +166,7 @@ struct Fixture {
     emails: Vec<String>,
     rows: Vec<Value>,
     inputs: Vec<csv::InputSpec>,
-    map: std::collections::BTreeMap<String, String>,
+    map: std::collections::BTreeMap<String, usize>,
 }
 
 fn task_body() -> Value {
@@ -191,9 +191,14 @@ fn fixture(name: &str) -> Fixture {
     let emails = file.rows.iter().map(|r| r[1].clone()).collect();
     let mut s = open(&dir);
     s.save_task("tsk_p", "Provision", &task.to_string(), 1).unwrap();
-    let loaded = listrun::start_or_resume(&mut s, &csv_path, "tsk_p", 1, &inputs, true, &map, "run_1", 1).unwrap();
+    let loaded = listrun::start_or_resume(&mut s, &csv_path, "tsk_p", 1, &inputs, true, &map, &sha(&csv_path), "run_1", 1).unwrap();
     assert!(!loaded.resumed);
     Fixture { dir, csv_path, emails, rows: loaded.rows, inputs, map }
+}
+
+/// The fingerprint the preview would have given for this file as it is now.
+fn sha(path: &Path) -> String {
+    csv::fingerprint(&std::fs::read(path).unwrap())
 }
 
 fn open(dir: &Path) -> Store {
@@ -469,7 +474,7 @@ fn after_a_restart_the_same_file_picks_the_run_up_and_does_not_ask_done_rows_aga
     let listed = listrun::unfinished(&s).unwrap();
     assert_eq!(listed.as_array().unwrap().len(), 1, "the unfinished run can be found");
     assert_eq!(listed[0]["run"], "run_1");
-    let again = listrun::start_or_resume(&mut s, &fx.csv_path, "tsk_p", 1, &fx.inputs, true, &fx.map, "run_2", 99).unwrap();
+    let again = listrun::start_or_resume(&mut s, &fx.csv_path, "tsk_p", 1, &fx.inputs, true, &fx.map, &sha(&fx.csv_path), "run_2", 99).unwrap();
     assert!(again.resumed);
     assert_eq!(again.run, "run_1", "no second run over the same file");
     assert_eq!(listrun::unfinished(&s).unwrap().as_array().unwrap().len(), 1);
@@ -499,7 +504,7 @@ fn stop_at_row_two(fx: &Fixture, url: &str) {
 /// What an officer's second Start does: if the shell lets it make a run, that run is run.
 fn start_again_and_run(fx: &Fixture, url: &str, csv_path: &Path, version: i64) -> Result<listrun::Loaded, String> {
     let mut s = open(&fx.dir);
-    let loaded = listrun::start_or_resume(&mut s, csv_path, "tsk_p", version, &fx.inputs, true, &fx.map, "run_2", 99)?;
+    let loaded = listrun::start_or_resume(&mut s, csv_path, "tsk_p", version, &fx.inputs, true, &fx.map, &sha(csv_path), "run_2", 99)?;
     let never = || false;
     let task_ref = format!("tsk_p@{version}");
     let p = RunParams { run: &loaded.run, task_ref: &task_ref, officer: OFFICER, rows: &loaded.rows, from: None, stop: &never, usage: &Tally::off() };
@@ -552,7 +557,7 @@ fn ending_the_unfinished_run_allows_a_new_one() {
     open(&fx.dir).save_task("tsk_p", "Provision", &task_body().to_string(), 2).unwrap();
     let mut s = open(&fx.dir);
     listrun::end_run(&mut s, "run_1", OFFICER, 10).unwrap();
-    let again = listrun::start_or_resume(&mut s, &fx.csv_path, "tsk_p", 2, &fx.inputs, true, &fx.map, "run_2", 99).unwrap();
+    let again = listrun::start_or_resume(&mut s, &fx.csv_path, "tsk_p", 2, &fx.inputs, true, &fx.map, &sha(&fx.csv_path), "run_2", 99).unwrap();
     assert!(!again.resumed);
     assert_eq!(again.run, "run_2");
     assert_eq!(s.run_items("run_2").unwrap().len(), fx.rows.len());
