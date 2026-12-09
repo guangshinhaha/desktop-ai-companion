@@ -52,8 +52,12 @@ if (fake.diverge_on === inputs.full_name) {
   await finish({ outcome: "diverged", step: "s4", reason: "element not found", completed: [], not_run: ["s4"] });
 }
 
+// Every key the executor's card has (ApprovalGate.swift); the shell refuses one that lacks any.
+const card = (step, summary) => ({ step, task: task.name ?? "t", app: "com.example.test", will_do: "press the AXButton",
+  unknown: false, undoable_claim: false, inputs: [], constants: [], summary });
+
 const shown = `Create a staff account for ${inputs.full_name} (${inputs.email}) with role ${inputs.role}`;
-const a = await ask("approval.request", { card: { step: "s4", task: task.name ?? "t", summary: shown } });
+const a = await ask("approval.request", { card: card("s4", shown) });
 if (a.result?.approved !== true && !fake.ignore_no) {
   // No values: what was declined is the step, not the person it was for (decision 0005).
   await must("rejected", { step: "s4", shown: "not approved" });
@@ -78,7 +82,7 @@ if (fake.ignore_no && fake.ignore_no_end) {
 }
 if (fake.steps === 2) {
   const shown2 = `Create a second account for ${inputs.full_name} (second.${inputs.email})`;
-  const b = await ask("approval.request", { card: { step: "s5", task: task.name ?? "t", summary: shown2 } });
+  const b = await ask("approval.request", { card: card("s5", shown2) });
   if (b.result?.approved !== true) {
     await must("rejected", { step: "s5", shown: "not approved" });
     await must("run_finished", { shown: "not_approved" });

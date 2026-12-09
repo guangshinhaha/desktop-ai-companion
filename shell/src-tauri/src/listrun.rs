@@ -6,7 +6,8 @@
 //!     become `committing`, and only once: a second observer finds it `committing` and is refused.
 //!  2. A row found `committing` when a run is picked up again is `unknown`, never retried by the shell. So is a
 //!     row whose later step failed after an earlier step of the same row acted. So is a row whose executor sent
-//!     an `approved` the officer never gave (#112): it may have acted anyway, however the run then ends.
+//!     an `approved` the officer never gave (#112): it may have acted anyway, however the run then ends. The
+//!     refusal is also held in memory, and the run stops with an error if the mark cannot be saved (#130).
 //!  3. A run will not continue while any row is `unknown` or `diverged`. Only the officer clears one, by saying
 //!     what happened in the target app, and that is written to the audit trail.
 //!  4. Every state change is a compare-and-set in the store, so a second caller cannot take a row the first holds.
@@ -17,7 +18,8 @@
 //!     up; any other start is refused. Where a store already holds more than one, none starts or continues
 //!     until the officer has ended all but one.
 //!  7. A task with no step that asks for approval never starts or continues a list run (#113): its rows would
-//!     act without ever reaching `committing`.
+//!     act without ever reaching `committing`. So a row is `done` by a replay only from `committing`: one
+//!     reported finished without an accepted approval is `unknown` (#130).
 //!
 //! No cell value is stored in `runs` or `run_items`: the run keeps the file's fingerprint, row count, whether
 //! the first row is a header, and the column mapping, and a resume must be given the same file again. A value
@@ -111,6 +113,10 @@ pub fn require_approval_step(store: &Store, task_id: &str, version: i64) -> Resu
                     cannot be read, so rows could run without your approval."
             .into());
     }
+    // Here as well as in `run_replay_observed`, so a list run stops before any row is claimed.
+    if !crate::approval::step_ids_ok(&task) {
+        return Err("a step id in this task is not valid, so the run did not start".into());
+    }
     Ok(AsksApproval(()))
 }
 
@@ -153,11 +159,13 @@ struct Row<'a> {
     began: bool,
     /// The latest `commit_begins` was the one that moved the row (its first approval), not a later step's.
     fresh: bool,
+    /// An `approved` the officer never gave was refused, whether or not the mark was saved.
+    refused: bool,
 }
 
 impl<'a> Row<'a> {
     fn new(run: &'a str, item: i64) -> Self {
-        Row { run, item, began: false, fresh: false }
+        Row { run, item, began: false, fresh: false, refused: false }
     }
 }
 
@@ -182,6 +190,7 @@ impl ItemObserver for Row<'_> {
     fn approval_refused(&mut self, store: &mut Store) {
         // Saved at once, so the row stays `unknown` however the run ends, a crash of the shell included.
         // No later approval is accepted for it either: an `unknown` row cannot begin to commit.
+        self.refused = true;
         let _ = store.move_run_item(self.run, self.item, &[RUNNING, AWAITING, COMMITTING], UNKNOWN, None);
     }
     fn commit_aborted(&mut self, store: &mut Store) {
@@ -262,8 +271,15 @@ pub fn run_rows(store: &mut Store, p: &RunParams, replay: &mut ReplayRow) -> Res
         }
         let ctx = RunContext { officer: p.officer.into(), task_ref: p.task_ref.into(), run: p.run.into(), item: Some(item) };
         let inputs = &p.rows[(item - 1) as usize];
-        let result = replay(store, &ctx, inputs, &mut Row::new(p.run, item));
-        match settle(store, p.run, item, &result)? {
+        let mut row = Row::new(p.run, item);
+        let result = replay(store, &ctx, inputs, &mut row);
+        // A refusal decides the row whatever the executor reports.
+        let settled = if row.refused {
+            mark_refused(store, p.run, item)?
+        } else {
+            settle(store, p.run, item, &result)?
+        };
+        match settled {
             Settled::Done => p.usage.note(Event::RowDone),
             Settled::Next => {}
             Settled::Halt(state) => {
@@ -293,24 +309,39 @@ enum Settled {
     Paused,
 }
 
+/// Makes sure a row with a refused approval is saved as `unknown`. If it cannot be, the run ends in an error.
+fn mark_refused(store: &mut Store, run: &str, item: i64) -> Result<Settled, String> {
+    let moved = store.move_run_item(run, item, &[PENDING, RUNNING, AWAITING, COMMITTING], UNKNOWN, None);
+    let saved = matches!(moved, Ok(true)) || matches!(store.item_state(run, item), Ok(Some(s)) if s == UNKNOWN);
+    if !saved {
+        let _ = store.finish_run(run, "stopped");
+        return Err(format!(
+            "row {item} may have been acted on without approval and could not be marked unknown; check the app \
+             before running again"
+        ));
+    }
+    Ok(Settled::Halt(UNKNOWN.into()))
+}
+
 /// Writes the row's end state from what the replay reported.
 ///
 /// The rule that prevents a second submit: a row that reached `committing` is `done` only when the executor
-/// says the run finished. Every other end, including an executor that died, is `unknown`.
+/// says the run finished. Every other end, including an executor that died, is `unknown`. A row that did not
+/// reach `committing` is never `done` here (#130).
 fn settle(store: &mut Store, run: &str, item: i64, result: &Result<Value, String>) -> Result<Settled, String> {
     let outcome = result.as_ref().ok().and_then(|r| r["outcome"].as_str());
     let committed = |store: &Store| db(store.item_state(run, item)).map(|s| s.as_deref() == Some(COMMITTING));
-    // Already `unknown`: an `approval_refused`. Nothing the executor reports changes that.
+    // Already `unknown`: nothing the executor reports changes that.
     if db(store.item_state(run, item))?.as_deref() == Some(UNKNOWN) {
         return Ok(Settled::Halt(UNKNOWN.into()));
     }
     match outcome {
         Some("finished") => {
-            if db(store.move_run_item(run, item, &[COMMITTING, RUNNING], DONE, None))? {
+            if db(store.move_run_item(run, item, &[COMMITTING], DONE, None))? {
                 return Ok(Settled::Done);
             }
-            // Finished, but the row is in a state the shell did not expect: do not call it done.
-            db(store.move_run_item(run, item, &[AWAITING, PENDING], UNKNOWN, None))?;
+            // Finished without an accepted approval, or in a state the shell did not expect: not done.
+            db(store.move_run_item(run, item, &[RUNNING, AWAITING, PENDING], UNKNOWN, None))?;
             Ok(Settled::Halt(UNKNOWN.into()))
         }
         Some("not_approved") => {
@@ -683,6 +714,13 @@ mod tests {
         assert!(require_approval_step_of_run(&s, "run_1").is_ok());
     }
 
+    /// A replay of a row that is approved, recorded and finished.
+    fn finishes_approved(st: &mut Store, _: &RunContext, _: &Value, obs: &mut dyn ItemObserver) -> Result<Value, String> {
+        obs.approval_asked(st);
+        assert!(obs.commit_begins(st));
+        Ok(json!({"outcome":"finished"}))
+    }
+
     fn store() -> Store {
         store_with_path().0
     }
@@ -790,7 +828,9 @@ mod tests {
         let mut ran = vec![];
         let mut p = params(&rows, &never);
         p.from = Some(3);
-        let out = run_rows(&mut s, &p, &mut |_, ctx, _, _| {
+        let out = run_rows(&mut s, &p, &mut |st, ctx, _, obs| {
+            obs.approval_asked(st);
+            assert!(obs.commit_begins(st));
             ran.push(ctx.item.unwrap());
             Ok(json!({"outcome":"finished"}))
         })
@@ -808,7 +848,7 @@ mod tests {
         run_rows(&mut s, &params(&rows, &never), &mut |_, _, _, _| Ok(json!({"outcome":"diverged"}))).unwrap();
         let mut p = params(&rows, &never);
         p.from = Some(1);
-        let out = run_rows(&mut s, &p, &mut |_, _, _, _| Ok(json!({"outcome":"finished"}))).unwrap();
+        let out = run_rows(&mut s, &p, &mut finishes_approved).unwrap();
         assert_eq!(out, Outcome::Finished);
         assert_eq!(states(&s), ["done", "done", "done"]);
     }
@@ -864,7 +904,9 @@ mod tests {
         let rows = vec![json!({}); 3];
         let flag = std::cell::Cell::new(false);
         let stop = || flag.get();
-        let out = run_rows(&mut s, &params(&rows, &stop), &mut |_, _, _, _| {
+        let out = run_rows(&mut s, &params(&rows, &stop), &mut |st, _, _, obs| {
+            obs.approval_asked(st);
+            assert!(obs.commit_begins(st));
             flag.set(true);
             Ok(json!({"outcome":"finished"}))
         })
@@ -965,7 +1007,7 @@ mod tests {
         end_run(&mut s, "run_a", "Test Officer", 9).unwrap();
         let mut p = params(&rows, &never);
         p.run = "run_b";
-        let out = run_rows(&mut s, &p, &mut |_, _, _, _| Ok(json!({"outcome":"finished"}))).unwrap();
+        let out = run_rows(&mut s, &p, &mut finishes_approved).unwrap();
         assert_eq!(out, Outcome::Finished);
     }
 
@@ -1079,9 +1121,10 @@ mod tests {
         let mut b = Store::open(&db_dir, &Fixed([9u8; 32])).unwrap();
         let mut inner = None;
         let out = run_rows(&mut a, &params(&rows, &never), &mut |st, _, _, obs| {
+            obs.approval_asked(st);
+            assert!(obs.commit_begins(st));
             if inner.is_none() {
-                obs.approval_asked(st);
-                assert!(obs.commit_begins(st)); // row 1 is committing, held by a
+                // Row 1 is committing, held by a.
                 // b tries to take the run while a is live: refused, and row 1 is not reset.
                 inner = Some((
                     run_rows(&mut b, &params(&rows, &never), &mut |_, _, _, _| panic!("b must not run")).is_err(),
@@ -1130,7 +1173,7 @@ mod tests {
         run_rows(&mut s, &params(&rows, &never), &mut |_, _, _, _| Ok(json!({"outcome":"diverged"}))).unwrap();
         let mut p = params(&rows, &never);
         p.from = Some(1);
-        run_rows(&mut s, &p, &mut |_, _, _, _| Ok(json!({"outcome":"finished"}))).unwrap();
+        run_rows(&mut s, &p, &mut finishes_approved).unwrap();
         let export = s.export_audit().unwrap();
         let marks: Vec<Value> = export.lines().skip(1).map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|r| r["event"] == "item_marked_by_officer").collect();
         assert_eq!(marks.len(), 1);
