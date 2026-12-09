@@ -1,6 +1,8 @@
 //! Task versions and re-verification (#42). Synthetic data only. Keys are injected, so no test touches
 //! the login keychain.
 
+mod common;
+
 use companion_shell::router::catalog;
 use companion_shell::store::{Fixed, Store};
 use companion_shell::verification::{
@@ -10,8 +12,7 @@ use serde_json::{json, Value};
 use std::cell::RefCell;
 
 fn open(tag: &str) -> (Store, std::path::PathBuf) {
-    let d = std::env::temp_dir().join(format!("companion-verif-{tag}-{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
+    let d = common::tmp(&format!("verif-{tag}"));
     (Store::open(&d.join("s.db"), &Fixed([6u8; 32])).unwrap(), d)
 }
 
@@ -119,8 +120,7 @@ fn a_flagged_version_that_passes_again_is_cleared() {
 
 #[test]
 fn the_flag_survives_reopening_the_store() {
-    let d = std::env::temp_dir().join(format!("companion-verif-reopen-{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
+    let d = common::tmp("verif-reopen");
     {
         let mut s = Store::open(&d.join("s.db"), &Fixed([6u8; 32])).unwrap();
         s.save_task("tsk_a", "n", &body("o"), 1).unwrap();

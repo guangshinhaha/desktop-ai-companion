@@ -510,10 +510,8 @@ mod tests {
 
     #[test]
     fn a_link_is_not_followed() {
-        let d = std::env::temp_dir().join(format!("companion-csv-link-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+        let d = crate::testdir::tmp("csv-link");
         std::fs::write(d.join("real.csv"), b"a\n1\n").unwrap();
-        let _ = std::fs::remove_file(d.join("link.csv"));
         std::os::unix::fs::symlink(d.join("real.csv"), d.join("link.csv")).unwrap();
         assert!(read_file(&d.join("real.csv"), true).is_ok());
         assert!(read_file(&d.join("link.csv"), true).is_err());

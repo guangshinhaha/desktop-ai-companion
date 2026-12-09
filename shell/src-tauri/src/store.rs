@@ -1115,8 +1115,7 @@ mod tests {
 
     #[test]
     fn a_dropped_lease_is_free_even_while_a_copy_of_its_file_handle_is_still_open() {
-        let dir = std::env::temp_dir().join(format!("companion-lease-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testdir::tmp("lease");
         let store = Store::open(&dir.join("s.db"), &Fixed([9u8; 32])).unwrap();
         let lease = store.lease_run("run_1").unwrap().expect("the first holder gets the run");
         // What a child spawned on another thread holds between fork and exec: the same open file.

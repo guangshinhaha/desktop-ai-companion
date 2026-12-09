@@ -4,6 +4,9 @@
 //! `cd shell/src-tauri && cargo test --test store -- --ignored`. Every test has a hard timeout. Tests that attack the audit table use a second plain
 //! connection (same key, no recursive_triggers) so they do not depend on the Store's own setup.
 
+mod common;
+
+use common::tmp;
 use companion_shell::executor::verify_audit;
 use companion_shell::store::*;
 use rusqlite::Connection;
@@ -26,16 +29,6 @@ fn guarded<F: FnOnce() + Send + 'static>(secs: u64, f: F) {
         Ok(Err(p)) => std::panic::resume_unwind(p),
         Err(_) => panic!("test timed out after {secs}s (blocked keychain call?)"),
     }
-}
-
-fn tmp(name: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let d = std::env::temp_dir().join(format!("companion-store-{name}-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
 }
 
 fn open(dir: &Path) -> Store {

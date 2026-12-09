@@ -1,19 +1,11 @@
 //! The officer and prototype builds keep separate stores and keys (#162). Made-up keys and temp
 //! directories only: no real keychain, no change to the environment.
 
-use companion_shell::store::*;
-use std::path::PathBuf;
-use std::sync::Mutex;
+mod common;
 
-fn tmp(name: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let d = std::env::temp_dir().join(format!("companion-profile-{name}-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
+use common::tmp;
+use companion_shell::store::*;
+use std::sync::Mutex;
 
 /// One in-memory keychain holding items by (service, account), as the real one does.
 #[derive(Default)]

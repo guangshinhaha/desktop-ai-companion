@@ -3,6 +3,9 @@
 //! progress it passes on, the record of the stop, and ending an executor that does not stop.
 //! Synthetic data only. No window, no network.
 
+mod common;
+
+use common::tmp;
 use companion_shell::approval::{run_replay_with, Hooks, RunContext};
 use companion_shell::progress::{Progress, RunHandle};
 use companion_shell::store::{Fixed, Store};
@@ -11,13 +14,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
-fn tmp(name: &str) -> PathBuf {
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let d = std::env::temp_dir().join(format!("companion-stop-{name}-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 fn task() -> Value {
     json!({ "name": "Provision a staff account", "steps": [

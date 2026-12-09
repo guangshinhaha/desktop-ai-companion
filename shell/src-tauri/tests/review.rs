@@ -1,6 +1,9 @@
 //! Review tests (#26). Synthetic data only. The store key is injected (never the login keychain).
 //! Saved tasks are checked by the real `scripts/validate-task`.
 
+mod common;
+
+use common::tmp;
 use companion_shell::recording::{self, Phase};
 use companion_shell::review::{check_task, iso_utc, Draft};
 use companion_shell::store::{Fixed, Store};
@@ -13,13 +16,6 @@ use std::time::Duration;
 
 const SECRET: &str = "Zebra-Quokka-7731"; // synthetic stand-in for a typed value
 const NOW: i64 = 1_795_000_000;
-
-fn tmp(name: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let d = std::env::temp_dir().join(format!("companion-review-{name}-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 fn open(dir: &Path) -> Store {
     Store::open(&dir.join("store.db"), &Fixed([3u8; 32])).unwrap()
