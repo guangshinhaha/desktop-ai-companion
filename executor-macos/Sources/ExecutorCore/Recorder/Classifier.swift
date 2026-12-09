@@ -36,18 +36,55 @@ public enum Classifier {
         return ["password", "passcode", "passwd", "pwd", "kata laluan"].contains(where: hay.contains)
     }
 
+    /// A month name, whole word only. Letter lookarounds, not `\b`: `\b` finds no boundary between a digit and
+    /// a letter, so it would miss `12Mar2014`. "Mark" and "Maybe" do not match.
+    private static let month = "(?<![a-z])(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sep(t(ember)?)?|oct(ober)?|nov(ember)?|dec(ember)?)(?![a-z])"
+
+    /// Matched case-insensitively.
     static let personalPatterns = [
         "[STFGMstfgm][0-9]{7}[A-Za-z]",                 // NRIC / FIN
-        "[0-9]{6,}",                                    // long digit runs (phone, ids)
+        "[0-9](?:[ ./()+-]{0,3}[0-9]){5,}",             // six or more digits, with spaces or dashes between (phone, ids, dates)
         "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+",             // email address
+        "[0-9]{1,2}(st|nd|rd|th)?( of)?[ -]?\(month)",  // 12 Mar 2014, 12Mar2014, 3rd of March
+        "\(month)\\.?[ -]?[0-9]{1,2}",                  // March 12, Mar-12
+        "[0-9]{1,2}[/-][0-9]{1,2}[/-][0-9]{2,4}",       // 12/03/2014, 12-03-14
+        "[0-9]{1,2}\\.[0-9]{1,2}\\.[0-9]{4}",           // 12.03.2014 (a dotted version like 1.2.10 is not a date)
     ]
+
+    /// Words that name a control, not a person. A link or a row press keeps its label only if it is made
+    /// of these alone (a person's name never is).
+    static let controlWords: Set<String> = ReplayTask.commitWords.union([
+        "edit", "view", "open", "more", "details", "read", "next", "back", "previous", "cancel", "close", "download",
+        "upload", "search", "filter", "help", "home", "menu", "settings", "add", "new", "select", "show", "hide",
+        "expand", "collapse", "print", "export", "reject", "archive", "copy", "rename", "move", "refresh",
+    ])
+
+    static func isControlLabel(_ label: String) -> Bool {
+        let words = label.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init)
+        return !words.isEmpty && words.allSatisfy(controlWords.contains)
+    }
+
+    /// True for a link, or a control inside a table, list, row or cell (`RecoveryRequest.rowHolders`), up to the
+    /// nearest web area or window. Such a label is often a person's name.
+    static func isRowOrLink(_ el: ElementReading, role: String) -> Bool {
+        if role == "AXLink" { return true }
+        var p = el.element("AXParent")
+        var hops = 0
+        while let cur = p, hops < 60 {
+            guard let r = cur.string("AXRole") else { p = cur.element("AXParent"); hops += 1; continue }
+            if r == "AXWebArea" || r == "AXWindow" { return false }
+            if RecoveryRequest.rowHolders.contains(r) { return true }
+            p = cur.element("AXParent"); hops += 1
+        }
+        return false
+    }
 
     /// Labels and ids come from the page, so one can carry a person's data (a link named after a
     /// citizen). A label that contains an NRIC, an email or a long number is dropped. A name alone
     /// cannot be detected; the review screen (#26) is where the officer sees every label.
     public static func scrub(_ s: String?) -> String? {
         guard var t = s?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
-        for p in personalPatterns where t.range(of: p, options: .regularExpression) != nil { return nil }
+        for p in personalPatterns where t.range(of: p, options: [.regularExpression, .caseInsensitive]) != nil { return nil }
         // Braces mean "input reference" in a summary; a label never gets to be one.
         t = t.replacingOccurrences(of: "{", with: "(").replacingOccurrences(of: "}", with: ")")
         return t.count > maxLabel ? String(t.prefix(maxLabel)) : t
@@ -77,7 +114,12 @@ public enum Classifier {
                     let d = Descriptor(role: role, label: label(of: cur, role: role, secure: true), domId: domId)
                     return Target(kind: .secure, descriptor: d)
                 }
-                let lbl = label(of: cur, role: role, secure: false)
+                var lbl = label(of: cur, role: role, secure: false)
+                // A link or row press is often named after a person. Only a label made of plain control words
+                // survives; the DOM id and path stay, so the element can still be found, and the approval card
+                // shows the live element's own label. Text and select fields keep theirs: a field label names
+                // the field, and the password check needs it.
+                if kind == .press, let l = lbl, isRowOrLink(cur, role: role), !isControlLabel(l) { lbl = nil }
                 if kind == .text, looksLikePassword(label: lbl, domId: domId) {
                     return Target(kind: .secure, descriptor: Descriptor(role: role, label: lbl, domId: domId))
                 }
