@@ -1171,7 +1171,7 @@ mod tests {
 
     #[test]
     fn an_answer_is_refused_while_another_holder_has_the_run_and_nothing_is_written() {
-        let (mut a, path) = store_with_path();
+        let (a, path) = store_with_path();
         a.move_run_item("run_1", 1, &[PENDING], DIVERGED, None).unwrap();
         let before = trail(&a);
         let _held = a.lease_run("run_1").unwrap().expect("the first holder takes the lease");
