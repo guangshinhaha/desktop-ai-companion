@@ -414,6 +414,49 @@ fn concurrent_first_opens_end_with_one_key_in_memory() {
     });
 }
 
+/// Many threads first-open ONE new store file at once (#126). Whoever loses the race must not see the
+/// winner's zero-byte file and call it damaged.
+fn first_opens_of_one_new_file(name: &str, source: impl Fn() -> Box<dyn KeySource + Send>) {
+    use std::sync::{Arc, Barrier};
+    for round in 0..20 {
+        let d = tmp(&format!("{name}-{round}"));
+        let n = 8;
+        let barrier = Arc::new(Barrier::new(n));
+        let handles: Vec<_> = (0..n)
+            .map(|_| {
+                let (b, keys, path) = (barrier.clone(), source(), d.join("s.db"));
+                std::thread::spawn(move || {
+                    b.wait();
+                    Store::open(&path, &*keys).map(|_| ()).map_err(|e| e.to_string())
+                })
+            })
+            .collect();
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert!(results.iter().all(|r| r.is_ok()), "round {round}: {results:?}");
+        // One more open sees a single, complete schema.
+        let mut s = Store::open(&d.join("s.db"), &*source()).unwrap();
+        s.save_task("t", "n", "{}", 1).unwrap();
+    }
+}
+
+#[test]
+fn concurrent_first_opens_of_one_new_store_all_succeed() {
+    guarded(60, || {
+        first_opens_of_one_new_file("one-file-fixed", || Box::new(Fixed([1u8; 32])));
+        // Shared key backend with the 20 ms add delay: one opener's key is new, the others' are not.
+        // A fresh keychain per round, so the "key is new" case happens every round.
+        let kc = std::sync::Arc::new(MemKeychain(std::sync::Mutex::new(None)));
+        let counter = std::sync::atomic::AtomicUsize::new(0);
+        first_opens_of_one_new_file("one-file-mem", move || {
+            // 8 openers + 1 verifying open per round = 9 calls; reset the keychain at each round's start.
+            if counter.fetch_add(1, Ordering::SeqCst) % 9 == 0 {
+                *kc.0.lock().unwrap() = None;
+            }
+            Box::new(Shared(kc.clone()))
+        });
+    });
+}
+
 #[test]
 fn a_wrong_length_or_failing_keychain_is_an_error_not_a_new_key() {
     let bad = MemKeychain(std::sync::Mutex::new(Some(vec![1, 2, 3])));
@@ -475,6 +518,12 @@ fn an_empty_store_file_with_an_existing_key_is_an_error() {
     std::fs::write(d.join("s.db"), b"").unwrap();
     assert!(Store::open(&d.join("s.db"), &Fixed([1u8; 32])).is_err());
     assert_eq!(std::fs::metadata(d.join("s.db")).unwrap().len(), 0, "left untouched");
+    // The open lock was released: a second try is refused the same way, not left waiting.
+    guarded(10, {
+        let p = d.join("s.db");
+        move || assert!(Store::open(&p, &Fixed([1u8; 32])).is_err())
+    });
+    assert_eq!(std::fs::metadata(d.join("s.db")).unwrap().len(), 0, "still untouched");
 }
 
 #[test]
