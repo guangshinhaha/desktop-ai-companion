@@ -560,6 +560,22 @@ mod tests {
     }
 
     #[test]
+    fn an_executor_that_vanished_mid_step_does_not_list_that_step_as_not_done() {
+        let mut p = Progress::new("r", &task());
+        p.apply(&ev("started", "s1", 1));
+        p.apply(&ev("done", "s1", 1));
+        p.apply(&ev("started", "s2", 2));
+        p.finish(&Err("the executor ended before the run finished".into()));
+        let v = p.view();
+        assert_eq!(v["state"], "ended");
+        assert_eq!(v["report"]["completed"], json!(["s1"]));
+        assert_eq!(v["report"]["not_run"], json!(["s3"]));
+        assert_eq!(v["report"]["step"], "s2");
+        assert_eq!(v["report"]["action_done"], "unknown");
+        assert_eq!(marks(&p), ["done", "failed", "todo"]);
+    }
+
+    #[test]
     fn a_divergence_marks_its_step_failed_and_carries_the_reason() {
         let mut p = Progress::new("r", &task());
         p.finish(&Ok(json!({ "outcome": "diverged", "step": "s1", "reason": "element not found within 30 s", "completed": [], "not_run": ["s1", "s2", "s3"] })));
