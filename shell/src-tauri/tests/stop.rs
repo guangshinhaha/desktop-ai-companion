@@ -236,7 +236,7 @@ fn no_card_is_put_up_once_the_officer_has_stopped_the_run() {
             r#"read -r start
 {STARTED}
 sleep 0.3
-echo '{{"jsonrpc":"2.0","id":"x1","method":"approval.request","params":{{"card":{{"step":"s2"}}}}}}'
+echo '{{"jsonrpc":"2.0","id":"x1","method":"approval.request","params":{{"card":{{"step":"s2","task":"t","app":"com.example.test","will_do":"press the AXButton","unknown":false,"undoable_claim":false,"inputs":[],"constants":[]}}}}}}'
 while read -r line; do
   case "$line" in
     *'"id":"x1"'*) echo "$line" > '{reply}'
@@ -271,7 +271,7 @@ fn approved_after_the_stop_guard_declined_is_refused_and_writes_nothing() {
             r#"read -r start
 {STARTED}
 sleep 0.3
-echo '{{"jsonrpc":"2.0","id":"x1","method":"approval.request","params":{{"card":{{"step":"s2"}}}}}}'
+echo '{{"jsonrpc":"2.0","id":"x1","method":"approval.request","params":{{"card":{{"step":"s2","task":"t","app":"com.example.test","will_do":"press the AXButton","unknown":false,"undoable_claim":false,"inputs":[],"constants":[]}}}}}}'
 while read -r line; do
   case "$line" in
     *'"id":"x1"'*) echo '{{"jsonrpc":"2.0","id":"x2","method":"audit.append","params":{{"event":"approved","step":"s2","shown":"synthetic"}}}}';;

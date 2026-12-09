@@ -33,7 +33,7 @@ case "$start" in
   *MODE:diverge*) echo '{"jsonrpc":"2.0","id":1,"result":{"outcome":"diverged","step":"s1","reason":"seeded-screen-text"}}';;
   *MODE:stop*) echo '{"jsonrpc":"2.0","id":1,"result":{"outcome":"stopped","step":"s1"}}';;
   *)
-    echo '{"jsonrpc":"2.0","id":"x1","method":"approval.request","params":{"card":{"step":"s1","summary":"seeded-screen-text"}}}'
+    echo '{"jsonrpc":"2.0","id":"x1","method":"approval.request","params":{"card":{"step":"s1","summary":"seeded-screen-text","task":"t","app":"com.example.test","will_do":"press the AXButton","unknown":false,"undoable_claim":false,"inputs":[],"constants":[]}}}'
     read -r answer
     case "$answer" in
       *'"approved":true'*)
