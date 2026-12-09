@@ -119,23 +119,50 @@ public struct ReplayTask {
 
     // MARK: parsing
 
+    /// The keys task/v1 allows at each level: exactly the `properties` names in schema/task.v1.json
+    /// (a drift test keeps the two equal). Replay refuses any other key, so a literal such as a
+    /// person's name cannot ride along in a field the executor does not read (issue #76, decision 0015).
+    /// The executor runs no JSON Schema engine; this and the strict parser below are its checks.
+    static let allowedKeys: [String: Set<String>] = [
+        "top": ["format", "id", "version", "name", "description", "author", "created", "platform", "apps",
+                "preconditions", "inputs", "steps", "provenance"],
+        "app": ["key", "bundle", "url"],
+        "input": ["name", "type", "source", "choices"],
+        "precondition": ["app", "check"],
+        "step": ["id", "say", "app", "action", "target", "value", "into", "expect", "consequential", "approval",
+                 "timeout_seconds"],
+        "approval": ["summary", "undoable"],
+        "check": ["kind", "target", "matches", "input", "constant", "confirmed_no_personal_data"],
+    ]
+
+    /// Throws on a key outside the level's list. The message names the key, never its value.
+    static func requireKnownKeys(_ o: [String: Any], level: String, where w: String) throws {
+        let allowed = allowedKeys[level] ?? []
+        if let extra = o.keys.sorted().first(where: { !allowed.contains($0) }) {
+            throw Invalid("\(w) has key \(extra), which task/v1 does not allow")
+        }
+    }
+
     public static func load(from data: Data) throws -> ReplayTask {
         guard data.count <= maxTaskBytes else { throw Invalid("task file is larger than \(maxTaskBytes) bytes") }
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw Invalid("task file must hold a JSON object")
         }
+        try requireKnownKeys(root, level: "top", where: "the task")
         guard root["format"] as? String == "task/v1" else { throw Invalid("format must be task/v1") }
         guard root["platform"] as? String == "macos" else { throw Invalid("this executor replays macos tasks only") }
         let id = (root["id"] as? String) ?? "task"
         let name = (root["name"] as? String) ?? id
 
         guard let apps = root["apps"] as? [[String: Any]], !apps.isEmpty else { throw Invalid("task has no apps") }
+        for a in apps { try requireKnownKeys(a, level: "app", where: "an app") }
         guard apps.count == 1, let key = apps[0]["key"] as? String, let bundle = apps[0]["bundle"] as? String else {
             throw Invalid("Phase 0 replays a task in exactly one app; this task names \(apps.count)")
         }
 
         var inputs: [InputSpec] = []
         for i in (root["inputs"] as? [[String: Any]]) ?? [] {
+            try requireKnownKeys(i, level: "input", where: "an input")
             guard let n = i["name"] as? String, let t = i["type"] as? String else { throw Invalid("an input needs a name and a type") }
             if inputs.contains(where: { $0.name == n }) { throw Invalid("input \(n) is declared twice") }
             inputs.append(InputSpec(name: n, type: t, choices: i["choices"] as? [String]))
@@ -144,6 +171,7 @@ public struct ReplayTask {
 
         var pre: [Check] = []
         for p in (root["preconditions"] as? [[String: Any]]) ?? [] {
+            try requireKnownKeys(p, level: "precondition", where: "a precondition")
             guard p["app"] as? String == key else { throw Invalid("a precondition names an app this task does not use") }
             guard let c = p["check"] as? [String: Any] else { throw Invalid("a precondition has no check") }
             pre.append(try parseCheck(c, declared: declared, where: "a precondition"))
@@ -163,6 +191,7 @@ public struct ReplayTask {
     static func parseStep(_ s: [String: Any], appKey: String, declared: Set<String>) throws -> Step {
         guard let id = s["id"] as? String else { throw Invalid("a step has no id") }
         let w = "step \(id)"
+        try requireKnownKeys(s, level: "step", where: w)
         guard s["app"] as? String == appKey else { throw Invalid("\(w) uses another app; Phase 0 replays one app") }
         guard let say = s["say"] as? String, !say.isEmpty else { throw Invalid("\(w) has no say line") }
         guard let actionName = s["action"] as? String else { throw Invalid("\(w) has no action") }
@@ -193,6 +222,7 @@ public struct ReplayTask {
         var summary: String?
         var undoable = false
         if let a = s["approval"] as? [String: Any] {
+            try requireKnownKeys(a, level: "approval", where: "\(w) approval")
             summary = a["summary"] as? String
             undoable = (a["undoable"] as? Bool) ?? false
         }
@@ -234,6 +264,7 @@ public struct ReplayTask {
     }
 
     static func parseCheck(_ c: [String: Any], declared: Set<String>, where w: String) throws -> Check {
+        try requireKnownKeys(c, level: "check", where: "\(w) check")
         guard let kindName = c["kind"] as? String else { throw Invalid("\(w) has a check with no kind") }
         guard let kind = Check.Kind(rawValue: kindName) else {
             throw Invalid("\(w) uses check kind \(kindName), which this executor does not evaluate yet")
