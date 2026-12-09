@@ -1,22 +1,20 @@
-# 0011: Chat starts on Pi's agent core, with no tools
+# 0011: Chat calls the model adapter directly
 
-Status: proposed, 3 Dec 2026. Spike for #169. Merges no product code: the harness is in `spike/chat-engine/`. Refs TD Sections 2H, 2I and 15, decisions 0008 and 0009.
+Status: accepted by Shin, 9 Dec 2026 (proposed 3 Dec naming Pi; changed on acceptance). Spike for #169. Merges no product code: the harness is in `spike/chat-engine/`. Refs TD Sections 2H, 2I and 15, decisions 0008 and 0009.
 
 ## Decision
 
-The open-source chat engine behind our adapter is **Pi**: `@earendil-works/pi-agent-core` 1.7.0 with `@earendil-works/pi-ai` 1.7.0, both MIT (`github.com/earendil-works/pi`). It passed the four tests in TD Section 2H, on two conditions that any product code must keep:
-
-1. **Only the agent core, never `pi-coding-agent`.** The core has no tools unless the caller passes them. The coding agent is the package that ships `read`, `bash`, `edit` and `write`. Pi has no permission system, so "off" means the tools do not exist.
-2. **Our wrapper around it** (`createPiAgent` and `piEngine` in `spike/chat-engine/engine.ts`): the model adapter is its only model, it gets no key function, and any tool request ends the run.
-
-Pi's only model is a function we write that calls the model adapter, so the classification ceiling applies to every call:
+M1 uses **no open-source chat engine**. The chat adapter calls the model adapter directly (`directEngine` in `spike/chat-engine/engine.ts`), the fallback TD Section 2H allows:
 
 ```
-chat(messages, classification) ─▶ adapter.validate ─▶ Pi Agent (tools: [])
-                                                         │ streamFn
-                                                         ▼
-                                                      model adapter ─▶ route
+chat(messages, classification) ─▶ model adapter ─▶ route
 ```
+
+Pi's agent core passed the four tests below. It is not taken because, with tools off and one model, it does nothing for chat that the direct call does not, and it adds 94 packages to the process that handles chat alongside the user's key (decision 0009). Look again when assistant tasks need tools; `chat()` is the same for both engines, so adding one does not change the shell.
+
+## What the trial found about Pi
+
+Pi here means `@earendil-works/pi-agent-core` 1.7.0 with `@earendil-works/pi-ai` 1.7.0, both MIT. It passed on two conditions that any later product code must keep: only the agent core, never `pi-coding-agent`; and our wrapper (`createPiAgent`, `piEngine`), which ends the run on any tool request.
 
 ## Why the wrapper is needed
 
@@ -250,22 +248,13 @@ The installed tree is 94 packages, about 109 MB: 46 MIT, 35 Apache-2.0, 11 BSD-3
 
 </details>
 
-## How the background process runs it
+## If Pi is taken later
 
-Pi is a library inside the background process that #168 builds. It has no server, port or child process of its own. As in the harness, each reply gets a fresh agent that is handed the whole conversation. Chat history stays ours. Loading it added about 6 to 19 MB of memory and 70 to 400 ms on first import (three runs).
-
-## What this costs
-
-With tools off and one model, Pi does nothing for chat that calling the adapter does not already do. What it buys is an engine to grow into for assistant tasks and later tools. The price is the tree above and a wrapper that depends on how Pi's loop behaves. `chat()` is the same for both, so #170 can fall back to `directEngine` by changing one line, and Desk can replace either.
-
-When the product takes the dependency:
-
-- pin exact versions, and run the tools-off and no-own-call tests in CI against them. A Pi upgrade merges only if they pass;
-- keep any tool out until its own decision. Content from mail or the web never goes through this engine (TD 2I).
+It is a library inside the background process, with no server, port or child process. Loading it added about 6 to 19 MB of memory and 70 to 400 ms on first import (three runs). Pin exact versions and run the tools-off and no-own-call tests in CI against them. Keep any tool out until its own decision. Content from mail or the web never goes through a chat engine (TD 2I).
 
 ## Not tested
 
 - A real route or a real model. The route was the stub or a fake.
 - Pi with the user's key route (#168, decision 0009).
-- opencode, Goose and Codex. TD 2H tries Pi first, and it passed.
+- opencode, Goose and Codex. TD 2H tries Pi first.
 - A SEED laptop, and idle cost over hours.
