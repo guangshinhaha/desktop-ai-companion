@@ -109,7 +109,7 @@
     }
 
     async function start() {
-      const run = await call("listrun_start", { path: s.path, taskId: s.taskId, version: Number(s.version), header: s.header, mapping: s.mapping, officer: s.officer, pid: null });
+      const run = await call("listrun_start", { path: s.path, taskId: s.taskId, version: Number(s.version), header: s.header, mapping: s.mapping, fingerprint: s.preview ? s.preview.fingerprint : "", officer: s.officer, pid: null });
       if (run) await open(run);
       // A refusal names an unfinished run: list what is there now, so it can be opened or ended.
       else await loadUnfinished();
@@ -179,11 +179,12 @@
       for (const name of s.preview.inputs) {
         const sel = el("select", { attrs: { "data-role": "map-" + name } });
         sel.appendChild(el("option", { value: "" }, "(choose a column)"));
-        for (const c of s.preview.columns) {
-          const o = el("option", { value: c, selected: s.mapping[name] === c }, c);
+        // The value is the column's position (from 1); the name is only a label on this screen and is never sent.
+        for (const [i, c] of s.preview.columns.entries()) {
+          const o = el("option", { value: String(i + 1), selected: s.mapping[name] === i + 1 }, c);
           sel.appendChild(o);
         }
-        sel.addEventListener("change", () => { if (sel.value) s.mapping[name] = sel.value; else delete s.mapping[name]; });
+        sel.addEventListener("change", () => { if (sel.value) s.mapping[name] = Number(sel.value); else delete s.mapping[name]; });
         mount.appendChild(el("label", {}, name + " comes from ", sel));
       }
       mount.appendChild(el("button", { type: "button", disabled: blocked, attrs: { "data-role": "start" }, on: { click: start } }, "Start: ask me before each row"));

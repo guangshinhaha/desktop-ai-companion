@@ -22,7 +22,7 @@
 //!     reported finished without an accepted approval is `unknown` (#130).
 //!
 //! No cell value is stored in `runs` or `run_items`: the run keeps the file's fingerprint, row count, whether
-//! the first row is a header, and the column mapping, and a resume must be given the same file again. A value
+//! the first row is a header, and the column mapping (positions, never header text), and a resume must be given the same file again. A value
 //! does reach the audit trail, in the `shown` text of an `approved` record (decision 0005), because the officer
 //! approved that text. Nothing here logs or prints a value.
 
@@ -44,8 +44,8 @@ pub const UNKNOWN: &str = "unknown";
 /// The officer chose to leave a diverged row out. Not in TD 6's diagram: the officer's answer to a divergence.
 pub const SKIPPED: &str = "skipped";
 
-/// Where a run's rows came from, kept in `runs.inputs_source`. Column names only, no values.
-pub fn source_json(file_sha256: &str, rows: usize, header: bool, mapping: &BTreeMap<String, String>) -> String {
+/// Where a run's rows came from, kept in `runs.inputs_source`. Column positions only, no header text and no values (#132).
+pub fn source_json(file_sha256: &str, rows: usize, header: bool, mapping: &BTreeMap<String, usize>) -> String {
     json!({ "kind": "csv", "sha256": file_sha256, "rows": rows, "header": header, "map": mapping }).to_string()
 }
 
@@ -528,7 +528,10 @@ pub struct Source {
     pub sha256: String,
     /// The officer said the first row holds column names.
     pub header: bool,
-    pub map: BTreeMap<String, String>,
+    /// Input name to column position, from 1. Never a column's text (#132).
+    pub map: BTreeMap<String, usize>,
+    /// Saved before positions: the map holds column text, so the run cannot be rebuilt.
+    pub names_kept: bool,
 }
 
 fn parse_source(source: &str) -> Option<Source> {
@@ -541,8 +544,9 @@ fn parse_source(source: &str) -> Option<Source> {
         header: v["header"].as_bool().unwrap_or(true),
         map: v["map"]
             .as_object()
-            .map(|m| m.iter().filter_map(|(k, c)| c.as_str().map(|c| (k.clone(), c.to_string()))).collect())
+            .map(|m| m.iter().filter_map(|(k, c)| c.as_u64().map(|c| (k.clone(), c as usize))).collect())
             .unwrap_or_default(),
+        names_kept: v["map"].as_object().is_some_and(|m| m.values().any(|c| !c.is_u64())),
     })
 }
 
@@ -552,6 +556,9 @@ pub fn check_same_file(source: &str, file_sha256: &str) -> Result<Source, String
     let src = parse_source(source).ok_or("this run was not started from a file")?;
     if src.sha256 != file_sha256 {
         return Err("this is not the file the run started with, so it cannot continue".into());
+    }
+    if src.names_kept {
+        return Err("this run was saved by an older version that kept column names, so it cannot continue. End it and start again.".into());
     }
     Ok(src)
 }
@@ -633,7 +640,7 @@ fn resumable(open: &[(OpenRun, bool)], version: i64, file_sha256: &str) -> Resul
 /// Starts a run over the file if the task has no unfinished list run. If it has exactly one, over this same
 /// version and file, that run is picked up, with the mapping it started with, and nothing new is created:
 /// rows already done are never asked again, and a row that was `committing` shows as `unknown` for the
-/// officer. Every other start is refused and writes nothing (#108), and so is any start of a task with no step
+/// officer. `read_sha` is the fingerprint the preview gave; a file that differs now is refused. Every other start is refused and writes nothing (#108), and so is any start of a task with no step
 /// that asks for approval (#113).
 #[allow(clippy::too_many_arguments)]
 pub fn start_or_resume(
@@ -643,13 +650,18 @@ pub fn start_or_resume(
     version: i64,
     inputs: &[InputSpec],
     header: bool,
-    mapping: &BTreeMap<String, String>,
+    mapping: &BTreeMap<String, usize>,
+    read_sha: &str,
     new_run: &str,
     now: i64,
 ) -> Result<Loaded, String> {
     require_approval_step(store, task_id, version)?;
     let bytes = csv::read_bytes(path)?;
     let sha = csv::fingerprint(&bytes);
+    // Positions mean what the officer saw only in the file they read; a changed file would put them on other columns.
+    if sha != read_sha {
+        return Err("the file changed since you read it; read it again".into());
+    }
     let mut open = db(store.open_list_runs_of(task_id))?;
     if open.is_empty() {
         let file = csv::parse(&bytes, header)?;
@@ -862,7 +874,7 @@ mod tests {
             assert!(require_approval_step(&s, task, 1).is_err());
             let path = dir.join("rows.csv");
             std::fs::write(&path, "name\nTest Person\n").unwrap();
-            let why = start_or_resume(&mut s, &path, task, 1, &[], true, &BTreeMap::new(), "run_n", 3).unwrap_err();
+            let why = start_or_resume(&mut s, &path, task, 1, &[], true, &BTreeMap::new(), &csv::fingerprint(&std::fs::read(&path).unwrap()), "run_n", 3).unwrap_err();
             assert!(why.contains(if task == "tsk_n" { "no step the shell can be sure asks" } else { "not readable" }), "{why}");
             assert_nothing_written(&s, "run_n");
         }
@@ -1094,10 +1106,42 @@ mod tests {
 
     #[test]
     fn a_different_file_cannot_resume_the_run() {
-        let src = source_json("aaaa", 3, true, &[("n".to_string(), "Name".to_string())].into());
-        assert_eq!(check_same_file(&src, "aaaa").unwrap().map["n"], "Name");
+        let src = source_json("aaaa", 3, true, &[("n".to_string(), 2usize)].into());
+        assert_eq!(check_same_file(&src, "aaaa").unwrap().map["n"], 2);
         assert!(check_same_file(&src, "bbbb").is_err());
         assert!(check_same_file("shell", "aaaa").is_err());
+    }
+
+    #[test]
+    fn a_run_saved_with_column_names_is_refused_in_plain_words() {
+        let old = r#"{"kind":"csv","sha256":"aaaa","rows":1,"header":true,"map":{"n":"Secret Cell"}}"#;
+        let e = check_same_file(old, "aaaa").unwrap_err();
+        assert!(e.contains("older version") && !e.contains("Secret Cell"), "{e}");
+    }
+
+    #[test]
+    fn a_saved_run_holds_no_first_row_cell() {
+        let (s, _dir) = store_with_open_run();
+        let saved = s.run_info("run_a").unwrap().unwrap().2;
+        assert!(!saved.contains("Name"), "{saved}");
+        let v: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(v["map"]["n"], 1);
+    }
+
+    #[test]
+    fn a_file_that_changed_since_the_read_is_refused_without_a_cell_in_the_error() {
+        let (mut s, db_path) = store_with_path();
+        let dir = db_path.parent().unwrap().to_path_buf();
+        s.finish_run("run_1", "ended").unwrap();
+        s.save_task("tsk_x", "Test task", GATED, 2).unwrap();
+        let read = csv::fingerprint(b"Old Cell\nZed Synthetic\n");
+        let path = dir.join("changed.csv");
+        std::fs::write(&path, "New Cell\nZed Synthetic\n").unwrap();
+        let inputs = csv::task_inputs(&json!({"inputs":[{"name":"n","type":"text"}]}));
+        let map = [("n".to_string(), 1usize)].into();
+        let e = start_or_resume(&mut s, &path, "tsk_x", 1, &inputs, true, &map, &read, "run_c", 5).unwrap_err();
+        assert!(e.contains("changed since you read it") && !e.contains("Cell"), "{e}");
+        assert_nothing_written(&s, "run_c");
     }
 
     /// A start of `tsk_x` over a synthetic file written beside the store.
@@ -1105,8 +1149,8 @@ mod tests {
         let path = dir.join(format!("{id}.csv"));
         std::fs::write(&path, text).unwrap();
         let inputs = csv::task_inputs(&json!({"inputs":[{"name":"n","type":"text"}]}));
-        let map = [("n".to_string(), "Name".to_string())].into();
-        start_or_resume(s, &path, "tsk_x", version, &inputs, true, &map, id, 5)
+        let map = [("n".to_string(), 1usize)].into();
+        start_or_resume(s, &path, "tsk_x", version, &inputs, true, &map, &csv::fingerprint(text.as_bytes()), id, 5)
     }
 
     const FILE: &str = "Name\nZed Synthetic\n";

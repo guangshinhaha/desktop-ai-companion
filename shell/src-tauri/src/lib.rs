@@ -570,8 +570,8 @@ async fn listrun_preview(path: String, task_id: String, version: i64, header: bo
     tauri::async_runtime::spawn_blocking(move || {
         let store = open_store()?;
         let task = saved_task(&store, &task_id, version)?;
-        let (file, _) = csv::read_file(std::path::Path::new(&path), header)?;
-        Ok(csv::preview(&file, &task, header))
+        let (file, bytes) = csv::read_file(std::path::Path::new(&path), header)?;
+        Ok(csv::preview(&file, &bytes, &task, header))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -697,7 +697,8 @@ fn run_id() -> String {
     format!("run_{nanos:x}")
 }
 
-/// Starts a run over the file. If the task has an unfinished run with this version and file (after a crash or
+/// Starts a run over the file. `mapping` is input name to column position (from 1), and `fingerprint` the one the
+/// preview gave. If the task has an unfinished run with this version and file (after a crash or
 /// a restart), that one is picked up: rows done are not asked again and a row that was mid-commit shows as
 /// unknown. Any other unfinished run of the task refuses the start (`listrun::start_or_resume`).
 #[tauri::command]
@@ -708,7 +709,8 @@ async fn listrun_start(
     task_id: String,
     version: i64,
     header: bool,
-    mapping: std::collections::BTreeMap<String, String>,
+    mapping: std::collections::BTreeMap<String, usize>,
+    fingerprint: String,
     officer: String,
     pid: Option<i64>,
 ) -> Result<String, String> {
@@ -722,7 +724,7 @@ async fn listrun_start(
         let new_run = run_id();
         let (guard, stop, end_by) = claim_listrun(&app, &new_run, gate)?;
         let inputs = csv::task_inputs(&saved_task(&store, &task_id, version)?);
-        let loaded = listrun::start_or_resume(&mut store, std::path::Path::new(&path), &task_id, version, &inputs, header, &mapping, &new_run, now_secs())?;
+        let loaded = listrun::start_or_resume(&mut store, std::path::Path::new(&path), &task_id, version, &inputs, header, &mapping, &fingerprint, &new_run, now_secs())?;
         if let Ok(mut s) = app.state::<Session>().listrun.lock() {
             if let Some(a) = s.as_mut() {
                 a.run = loaded.run.clone();

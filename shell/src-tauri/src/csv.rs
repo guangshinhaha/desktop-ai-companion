@@ -195,22 +195,24 @@ pub fn fingerprint(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Maps each task input to a column of the same name, when there is one.
-pub fn suggest_mapping(header: &[String], inputs: &[InputSpec]) -> BTreeMap<String, String> {
+/// Maps each task input to the position (from 1) of the column of the same name, when there is one.
+/// Positions, not names: a name is a cell when the header box was ticked wrongly, and a run never keeps one (#132).
+pub fn suggest_mapping(header: &[String], inputs: &[InputSpec]) -> BTreeMap<String, usize> {
     inputs
         .iter()
-        .filter(|i| header.iter().any(|h| h == &i.name))
-        .map(|i| (i.name.clone(), i.name.clone()))
+        .filter_map(|i| header.iter().position(|h| h == &i.name).map(|p| (i.name.clone(), p + 1)))
         .collect()
 }
 
 /// What the list run screen may know before Start: column names, counts and row numbers, never a data cell.
-pub fn preview(file: &Csv, task: &Value, header: bool) -> Value {
+pub fn preview(file: &Csv, bytes: &[u8], task: &Value, header: bool) -> Value {
     let inputs = task_inputs(task);
     let names: Vec<&String> = inputs.iter().map(|i| &i.name).collect();
     let (pairs, total) = duplicate_rows(file);
     json!({
         "columns": file.header,
+        // Sent back with Start: a file that changed since this read is refused, so a position never lands on another column.
+        "fingerprint": fingerprint(bytes),
         "rows": file.rows.len(),
         "inputs": names,
         "suggested": if header { suggest_mapping(&file.header, &inputs) } else { Default::default() },
@@ -246,19 +248,17 @@ pub struct Problem {
     pub why: &'static str,
 }
 
-/// The inputs object for each row, in row order. `mapping` is input name to column name. Refuses before any
-/// row runs: an unmapped input, an unknown column, or any row whose value is empty, too long or not one of
-/// a choice input's choices. Up to 20 problems are listed.
-pub fn build_rows(csv: &Csv, mapping: &BTreeMap<String, String>, inputs: &[InputSpec]) -> Result<Vec<Value>, String> {
+/// The inputs object for each row, in row order. `mapping` is input name to column position, from 1. Refuses
+/// before any row runs: an unmapped input, a position outside the file, or any row whose value is empty, too
+/// long or not one of a choice input's choices. Up to 20 problems are listed. No message holds a header cell.
+pub fn build_rows(csv: &Csv, mapping: &BTreeMap<String, usize>, inputs: &[InputSpec]) -> Result<Vec<Value>, String> {
     let mut cols: Vec<(&InputSpec, usize)> = Vec::new();
     for spec in inputs {
-        let col = mapping.get(&spec.name).ok_or_else(|| format!("the input \"{}\" is not matched to a column", spec.name))?;
-        let idx = csv
-            .header
-            .iter()
-            .position(|h| h == col)
-            .ok_or_else(|| format!("the column \"{col}\" is not in the file"))?;
-        cols.push((spec, idx));
+        let n = *mapping.get(&spec.name).ok_or_else(|| format!("the input \"{}\" is not matched to a column", spec.name))?;
+        if n == 0 || n > csv.header.len() {
+            return Err(format!("the input \"{}\" is matched to column {n}, but the file has {} columns", spec.name, csv.header.len()));
+        }
+        cols.push((spec, n - 1));
     }
     if let Some(extra) = mapping.keys().find(|k| !inputs.iter().any(|i| &i.name == *k)) {
         return Err(format!("\"{extra}\" is not an input of this task"));
@@ -350,12 +350,12 @@ mod tests {
         // Rows 3 and 4 repeat rows 1 and 2 once trimmed. Row 5 differs from row 1 in a column the task does not use.
         let c = parse(b"full_name,note\nAnn Test,a\nBo Test,b\n Ann Test ,\"a\"\nBo Test,b\nAnn Test,z\nAnn Test,a\n").unwrap();
         let task = json!({"inputs":[{"name":"full_name","type":"text"}]});
-        let p = preview(&c, &task, true);
+        let p = preview(&c, b"", &task, true);
         assert_eq!(p["duplicate_rows"], json!({"pairs": [[1, 3], [2, 4], [1, 6]], "total": 3}));
         assert!(!p.to_string().contains("Ann") && !p.to_string().contains("Bo Test"));
         // With no header the first row is data and is compared like any other.
         let c = super::parse(b"Ann Test\nAnn Test\n", false).unwrap();
-        let p = preview(&c, &task, false);
+        let p = preview(&c, b"", &task, false);
         assert_eq!(p["duplicate_rows"], json!({"pairs": [[1, 2]], "total": 1}));
         assert!(!p.to_string().contains("Ann"));
     }
@@ -366,15 +366,15 @@ mod tests {
         let task = |steps: Value| json!({ "steps": steps });
         let step = |action: &str, role: &str, flag: &str| json!({"action": action, "target": {"role": role}, "consequential": flag});
         // A press flagged `no` still asks: the old count (`consequential != "no"`) gave 0 here.
-        let p = preview(&c, &task(json!([step("press", "AXButton", "no")])), true);
+        let p = preview(&c, b"", &task(json!([step("press", "AXButton", "no")])), true);
         assert_eq!(p["approval_steps"], 1);
         assert_eq!(p["refusal"], Value::Null);
         // A step that cannot be read counts nothing: the old count gave 1 for the good step beside it.
-        let p = preview(&c, &task(json!([step("press", "AXButton", "yes"), json!({"action": "press"})])), true);
+        let p = preview(&c, b"", &task(json!([step("press", "AXButton", "yes"), json!({"action": "press"})])), true);
         assert_eq!(p["approval_steps"], 0);
         assert_eq!(p["refusal"], crate::listrun::Refusal::Unreadable.text());
         // Readable, but nothing the shell can be sure asks.
-        let p = preview(&c, &task(json!([step("set_value", "AXTextField", "no")])), true);
+        let p = preview(&c, b"", &task(json!([step("set_value", "AXTextField", "no")])), true);
         assert_eq!(p["approval_steps"], 0);
         assert_eq!(p["refusal"], crate::listrun::Refusal::NoneSure.text());
     }
@@ -382,12 +382,12 @@ mod tests {
     #[test]
     fn the_preview_lists_at_most_20_pairs_and_counts_them_all() {
         let c = parse(format!("a\n{}", "x\n".repeat(26)).as_bytes()).unwrap();
-        let d = preview(&c, &json!({}), true)["duplicate_rows"].clone();
+        let d = preview(&c, b"", &json!({}), true)["duplicate_rows"].clone();
         assert_eq!(d["pairs"].as_array().unwrap().len(), 20);
         assert_eq!(d["pairs"][19], json!([1, 21]));
         assert_eq!(d["total"], 25);
         let none = parse(b"a,b\n1,2\n1,3\n").unwrap();
-        assert_eq!(preview(&none, &json!({}), true)["duplicate_rows"], json!({"pairs": [], "total": 0}));
+        assert_eq!(preview(&none, b"", &json!({}), true)["duplicate_rows"], json!({"pairs": [], "total": 0}));
     }
 
     #[test]
@@ -410,7 +410,7 @@ mod tests {
     fn mapping_builds_one_inputs_object_per_row_and_checks_every_value_first() {
         let c = parse(b"Name,Mail\nAnn Test,ann@example.test\nBo Test,bo@example.test\n").unwrap();
         let inputs = [spec("full_name"), spec("email")];
-        let map: BTreeMap<_, _> = [("full_name".to_string(), "Name".to_string()), ("email".to_string(), "Mail".to_string())].into();
+        let map: BTreeMap<_, _> = [("full_name".to_string(), 1usize), ("email".to_string(), 2)].into();
         let rows = build_rows(&c, &map, &inputs).unwrap();
         assert_eq!(rows[1], json!({"full_name": "Bo Test", "email": "bo@example.test"}));
 
@@ -418,11 +418,33 @@ mod tests {
         let mut m2 = map.clone();
         m2.remove("email");
         assert!(build_rows(&c, &m2, &inputs).is_err());
-        m2.insert("email".into(), "Nope".into());
+        m2.insert("email".into(), 3);
         assert!(build_rows(&c, &m2, &inputs).is_err());
         let mut m3 = map.clone();
-        m3.insert("other".into(), "Name".into());
+        m3.insert("other".into(), 1);
         assert!(build_rows(&c, &m3, &inputs).is_err());
+    }
+
+    #[test]
+    fn the_preview_suggests_positions_and_carries_the_fingerprint() {
+        let bytes = b"id,full_name\n1,Ann Test\n";
+        let c = parse(bytes).unwrap();
+        let task = json!({"inputs":[{"name":"full_name","type":"text"}]});
+        let p = preview(&c, bytes, &task, true);
+        assert_eq!(p["suggested"], json!({"full_name": 2}));
+        assert_eq!(p["fingerprint"], json!(fingerprint(bytes)));
+    }
+
+    #[test]
+    fn a_mapping_error_names_the_input_and_position_never_a_first_row_cell() {
+        // The box was ticked on a file with no header: the first row's cells are "names", and a position past them is refused.
+        let c = parse(b"New Cell\nvalue\n").unwrap();
+        let inputs = [spec("n")];
+        let map: BTreeMap<_, _> = [("n".to_string(), 2usize)].into();
+        let e = build_rows(&c, &map, &inputs).unwrap_err();
+        assert!(e.contains("\"n\"") && e.contains("column 2") && !e.contains("New Cell"), "{e}");
+        let zero: BTreeMap<_, _> = [("n".to_string(), 0usize)].into();
+        assert!(build_rows(&c, &zero, &inputs).is_err());
     }
 
     #[test]

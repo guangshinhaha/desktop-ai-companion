@@ -23,7 +23,7 @@ function setup(status) {
     if (cmd === "listrun_start") return "run_1";
     if (cmd === "listrun_status") return status;
     if (cmd === "listrun_unfinished") return [{ run: "run_9", task: "tsk_x", version: 1, status: "stopped", counts: { done: 2, unknown: 1 } }];
-    if (cmd === "listrun_preview") return { columns: ["Name"], rows: 2, inputs: ["full_name"], suggested: {} };
+    if (cmd === "listrun_preview") return { columns: ["Name"], rows: 2, inputs: ["full_name"], suggested: {}, fingerprint: "f1" };
     return null;
   };
   const mount = new Node("main");
@@ -131,6 +131,23 @@ test("the first row is not taken as column names until the officer says so", asy
   await ui.start();
   assert.equal(calls.find((c) => c[0] === "listrun_start")[1].header, true);
   assert.ok(mount);
+});
+
+test("Start sends column positions and the fingerprint of the read, never a column name", async () => {
+  const { ui, mount, calls } = setup({ items: [] });
+  ui.state.path = "/tmp/a.csv"; ui.state.taskId = "t";
+  ui.state.header = true;
+  await ui.choose();
+  ui.state.preview = { columns: ["Secret A", "Secret B"], rows: 1, inputs: ["x"], suggested: { x: 2 }, fingerprint: "f1", approval_steps: 1 };
+  ui.state.mapping = { x: 2 };
+  ui.draw();
+  const sel = role(mount, "map-x")[0];
+  assert.deepEqual(sel.all((n) => n.tag === "option").map((o) => o.value), ["", "1", "2"]);
+  await ui.start();
+  const sent = calls.find((c) => c[0] === "listrun_start")[1];
+  assert.deepEqual(sent.mapping, { x: 2 });
+  assert.equal(sent.fingerprint, "f1");
+  assert.ok(!JSON.stringify(sent).includes("Secret"));
 });
 
 test("a run error is shown", async () => {
