@@ -518,6 +518,12 @@ fn an_empty_store_file_with_an_existing_key_is_an_error() {
     std::fs::write(d.join("s.db"), b"").unwrap();
     assert!(Store::open(&d.join("s.db"), &Fixed([1u8; 32])).is_err());
     assert_eq!(std::fs::metadata(d.join("s.db")).unwrap().len(), 0, "left untouched");
+    // The open lock was released: a second try is refused the same way, not left waiting.
+    guarded(10, {
+        let p = d.join("s.db");
+        move || assert!(Store::open(&p, &Fixed([1u8; 32])).is_err())
+    });
+    assert_eq!(std::fs::metadata(d.join("s.db")).unwrap().len(), 0, "still untouched");
 }
 
 #[test]

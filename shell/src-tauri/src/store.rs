@@ -199,18 +199,55 @@ pub fn default_path() -> Option<std::path::PathBuf> {
     Some(store_path_in(Path::new(&home), PROFILE))
 }
 
-/// Creates the parent directory as 0700 and the database file as 0600 before SQLite touches it.
-/// SQLite gives its journal and WAL files the database file's mode.
-fn private_dir_and_file(path: &Path) -> Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    let io = |e: std::io::Error| StoreError::Db(e.to_string());
+/// Creates the parent directory as 0700.
+fn private_dir(path: &Path) -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(io)?;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|e| StoreError::Db(e.to_string()))?;
     }
+    Ok(())
+}
+
+/// Creates the database file as 0600 before SQLite touches it. SQLite gives its journal and WAL
+/// files the database file's mode.
+fn private_file(path: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
     match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path) {
         Ok(_) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(e) => Err(io(e)),
+        Err(e) => Err(StoreError::Db(e.to_string())),
+    }
+}
+
+/// An exclusive advisory lock beside the database, held while a store is opened (#126). Released when
+/// dropped, or by the OS if the holder crashes.
+struct OpenLock(std::fs::File);
+
+impl OpenLock {
+    fn take(path: &Path) -> Result<OpenLock> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut name = path.as_os_str().to_owned();
+        name.push(".open-lock");
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(std::path::PathBuf::from(name))
+            .map_err(|e| StoreError::Db(format!("cannot open the open lock: {}", e.kind())))?;
+        f.lock().map_err(|e| StoreError::Db(format!("cannot take the open lock: {}", e.kind())))?;
+        Ok(OpenLock(f))
+    }
+}
+
+impl Drop for OpenLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
     }
 }
 
@@ -285,12 +322,16 @@ impl Store {
     pub fn open(path: &Path, keys: &dyn KeySource) -> Result<Store> {
         // Key first: if it fails, nothing is created on disk.
         let (key, key_is_new) = keys.key_and_origin()?;
+        private_dir(path)?;
+        // Held until the schema is in place, so another first open never meets this one's half-made file.
+        let lock = OpenLock::take(path)?;
         // An empty store file next to a key that already existed is a damaged store, not a new
-        // one; opening it as fresh would silently start a second history.
+        // one; opening it as fresh would silently start a second history. Under the open lock, an
+        // empty file means no creation is in progress, so it is really damaged.
         if !key_is_new && std::fs::metadata(path).is_ok_and(|m| m.len() == 0) {
             return Err(StoreError::Db("store file is empty but a key exists (delete the empty file to start fresh)".into()));
         }
-        private_dir_and_file(path)?;
+        private_file(path)?;
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "key", key.pragma())?;
         // Forces SQLCipher to decrypt page 1: a wrong key fails here, not later.
@@ -301,6 +342,7 @@ impl Store {
         store.ensure_notes()?;
         store.migrate_verification()?;
         store.migrate_items()?;
+        drop(lock);
         Ok(store)
     }
 
