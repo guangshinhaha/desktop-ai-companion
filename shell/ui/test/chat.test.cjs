@@ -192,15 +192,17 @@ const at = (...a) => new Date(...a).getTime() / 1000;
 const all = (n) => [n, ...n.children.flatMap(all)];
 const tick = () => new Promise((r) => setImmediate(r));
 
-function todos({ reply } = {}) {
+function todos({ reply, saved } = {}) {
   const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
-  const calls = { send: [], add: [], added: 0 };
+  const calls = { send: [], add: [], added: 0, pending: [] };
   const sent = [];
   const api = {
     expand() {},
     tasks: async () => [],
     send: async (c, m, on) => { calls.send.push(c); sent.push(m.at(-1).content); on("Sure."); return { ok: true }; },
     todoAdd: async (todo) => { calls.add.push({ ...todo }); return reply ? reply(todo, calls.add.length) : { added: calls.add.length }; },
+    pendingSet: async (card) => { calls.pending.push(card && { ...card }); },
+    pendingGet: async () => saved || null,
   };
   const chat = createChat(fakeDoc, api, ui, { now: () => NOW, onTodoAdded: () => { calls.added++; } });
   const say = async (t) => { ui.input.value = t; return chat.ask(); };
@@ -211,6 +213,103 @@ function todos({ reply } = {}) {
   const log = () => ui.log.children.map((c) => c.textContent).join("\n");
   return { chat, ui, calls, sent, say, button, press, field, log };
 }
+
+// A card waiting for an answer is kept by the shell, so closing the canvas on blur does not lose it (#243).
+const lastPending = (t) => t.calls.pending.at(-1);
+
+test("a to-do card waiting for a title is handed to the shell with the line as typed", async () => {
+  const t = todos();
+  t.ui.select.value = "synthetic";
+  await t.say("tomorrow 3pm");
+  assert.equal(lastPending(t).kind, "todo_title");
+  assert.equal(lastPending(t).line, "tomorrow 3pm");
+  assert.equal(lastPending(t).classification, "synthetic");
+  assert.equal(lastPending(t).dated, true);
+});
+
+test("a reopened canvas shows the same line and question, and answering adds the to-do once", async () => {
+  const first = todos();
+  first.ui.select.value = "synthetic";
+  await first.say("tomorrow 3pm");
+  const saved = lastPending(first);
+  const t = todos({ saved });
+  await t.chat.restore();
+  assert.equal(t.ui.select.value, "synthetic", "the pick comes back");
+  assert.equal(t.log(), first.log());
+  await t.say("water the made-up plants");
+  await t.say("yes");
+  assert.equal(t.calls.add.length, 1);
+  assert.equal(t.calls.add[0].title, "water the made-up plants");
+  assert.equal(t.calls.add[0].classification, "synthetic");
+  assert.equal(t.calls.send.length, 0, "nothing went to chat");
+});
+
+test("a restored when-card, confirm card and duplicate card each come back", async () => {
+  for (const [typed, kind, button] of [["remind me", "todo_when", "Set"], ["remind me Friday to send the return", "todo_confirm", "Add"]]) {
+    const first = todos();
+    await first.say(typed);
+    if (kind === "todo_when") await first.say("water the made-up plants");
+    assert.equal(lastPending(first).kind, kind);
+    const t = todos({ saved: lastPending(first) });
+    await t.chat.restore();
+    assert.ok(t.button(button), `${kind} has its ${button} button`);
+  }
+  const dup = todos({ reply: (todo) => (todo.allowDuplicate ? { added: 2 } : { duplicate: true }) });
+  await dup.say("remind me Friday to send the return");
+  await dup.press("Add");
+  assert.equal(lastPending(dup).kind, "todo_duplicate");
+  const t = todos({ saved: lastPending(dup) });
+  await t.chat.restore();
+  assert.ok(t.button("Add anyway"));
+  assert.match(t.log(), /You already have this\./);
+});
+
+test("an answered, cancelled or dropped card is cleared in the shell", async () => {
+  const added = todos();
+  await added.say("remind me Friday to send the return");
+  await added.press("Add");
+  assert.equal(lastPending(added), null);
+  const cancelled = todos();
+  await cancelled.say("tomorrow 3pm");
+  await cancelled.press("Cancel");
+  assert.equal(lastPending(cancelled), null);
+  const chatted = todos();
+  await chatted.say("send the made-up return tomorrow 3pm");
+  chatted.ui.select.value = "synthetic";
+  await chatted.press("Ask chat instead");
+  assert.equal(lastPending(chatted), null);
+});
+
+test("nothing is restored when the shell holds no card", async () => {
+  const t = todos();
+  await t.chat.restore();
+  assert.equal(t.log(), "");
+  assert.equal(t.calls.pending.length, 0);
+});
+
+test("streamed chat chunks do not call the shell again", async () => {
+  const t = todos();
+  t.ui.select.value = "synthetic";
+  await t.say("tell me about made-up cats");
+  assert.equal(t.calls.pending.length, 0, "a chat turn is no to-do card");
+});
+
+test("a card is sent to the shell only when it changes", async () => {
+  const t = todos();
+  await t.say("remind me");
+  const n = t.calls.pending.length;
+  assert.equal(n, 1);
+  await t.say("what did you do?");
+  assert.equal(t.calls.pending.length, n);
+});
+
+test("tauriApi names the two pending commands", async () => {
+  const seen = [];
+  const api = tauriApi(async (...a) => { seen.push(a); return null; }, class {});
+  await api.pendingGet();
+  await api.pendingSet({ kind: "todo_title" });
+  assert.deepEqual(seen, [["todo_pending_get"], ["todo_pending_set", { card: { kind: "todo_title" } }]]);
+});
 
 for (const [typed, title, date] of [
   ["remind me Friday to send the return", "send the return", "Fri 4 Dec, 9:00 am"],
