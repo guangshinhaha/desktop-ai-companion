@@ -4,7 +4,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { createChat, tauriApi, SUMMARY_PROMPT } = require("../chat.js");
+const { createChat, tauriApi, applyProfile, loadProfile, SUMMARY_PROMPT } = require("../chat.js");
 
 class Node {
   constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.value = ""; this._text = ""; this.on = {}; }
@@ -455,4 +455,52 @@ test("the page's calls use the names the Rust commands take", async () => {
   const api = tauriApi(async (...a) => { seen.push(a); return { added: 1 }; });
   await api.todoAdd({ title: "t", dueAt: null, classification: "", allowDuplicate: false });
   assert.deepEqual(seen, [["todo_add", { title: "t", dueAt: null, classification: "", allowDuplicate: false }]]);
+});
+
+// #219: the select offers only the build's levels, and the prototype says to use made-up data only.
+function profileUi() {
+  const select = new Node("select");
+  select.value = "";
+  const notice = new Node("p");
+  notice.hidden = true;
+  return { select, notice };
+}
+const options = (select) => select.children.map((o) => [o.attrs.value, o.textContent]);
+
+test("the prototype offers the placeholder, made-up and personal, and shows the notice", () => {
+  const ui = profileUi();
+  applyProfile(fakeDoc, ui, { profile: "prototype", levels: ["synthetic", "personal"] });
+  assert.deepEqual(options(ui.select), [["", "Classification"], ["synthetic", "Made-up (synthetic)"], ["personal", "Personal"]]);
+  assert.equal(ui.notice.textContent, "Prototype: use made-up data only.");
+  assert.equal(ui.notice.hidden, false);
+  assert.equal(ui.select.value, "", "nothing is pre-selected");
+});
+
+test("the officer build offers the five levels and hides the notice", () => {
+  const ui = profileUi();
+  applyProfile(fakeDoc, ui, { profile: "officer", levels: ["official-open", "official-closed", "restricted", "confidential", "secret"] });
+  assert.deepEqual(options(ui.select), [["", "Classification"], ["official-open", "Official (Open)"], ["official-closed", "Official (Closed)"], ["restricted", "Restricted"], ["confidential", "Confidential"], ["secret", "Secret"]]);
+  assert.equal(ui.notice.textContent, "");
+  assert.equal(ui.notice.hidden, true);
+  assert.equal(ui.select.value, "");
+});
+
+test("a level the page does not know is dropped, and a failed profile call offers no level at all", async () => {
+  const ui = profileUi();
+  applyProfile(fakeDoc, ui, { profile: "officer", levels: ["official-open", "made-up-level", 7] });
+  assert.deepEqual(options(ui.select).map((o) => o[0]), ["", "official-open"]);
+  const bad = profileUi();
+  await loadProfile(fakeDoc, bad, async () => { throw new Error("no"); });
+  assert.deepEqual(options(bad.select).map((o) => o[0]), [""]);
+  assert.notEqual(bad.notice.textContent, "");
+  const good = profileUi();
+  await loadProfile(fakeDoc, good, async (cmd) => (cmd === "profile_info" ? { profile: "prototype", levels: ["synthetic", "personal"] } : null));
+  assert.deepEqual(options(good.select).map((o) => o[0]), ["", "synthetic", "personal"]);
+});
+
+test("the page ships with only the placeholder in the select and a hidden notice", () => {
+  const html = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
+  const sel = html.match(/<select id="classification"[\s\S]*?<\/select>/)[0];
+  assert.equal((sel.match(/<option/g) || []).length, 1);
+  assert.match(html, /<p id="notice"[^>]*\bhidden\b/);
 });

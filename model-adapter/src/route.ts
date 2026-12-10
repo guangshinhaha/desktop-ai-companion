@@ -28,3 +28,16 @@ export function stubRoute(): ModelRoute {
     },
   };
 }
+
+/** The prototype's route (#219). Sends nothing anywhere, says it is a mock, and cannot recover. */
+export function mockRoute(): ModelRoute {
+  return {
+    name: "mock",
+    async *stream(req) {
+      for (const part of ["This is a mock reply. ", "No model ", "is connected."]) {
+        if (req.signal.aborted) return;
+        yield part;
+      }
+    },
+  };
+}

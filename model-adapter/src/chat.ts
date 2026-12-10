@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { knownLevel } from "./classification.ts";
 import { BadRequestError, CeilingError, type ChatRequest, type ModelAdapter } from "./adapter.ts";
 import type { AdapterConfig } from "./config.ts";
 import type { Logger, LogEvent } from "./log.ts";
@@ -133,7 +134,7 @@ export function createChatHandler(config: AdapterConfig, adapter: ModelAdapter, 
       ev.requestBytes = Buffer.byteLength(text);
       const body = parseBody(text) as Record<string, unknown>;
       if (typeof body !== "object" || body === null || Array.isArray(body)) throw new BadRequestError("body must be an object");
-      if (typeof body.classification === "string" && config.levels.includes(body.classification)) ev.classification = body.classification;
+      if (knownLevel(config.gate, body.classification)) ev.classification = body.classification;
       if (typeof body.model === "string" && config.models.includes(body.model)) ev.model = body.model;
       else if (body.model === undefined) ev.model = config.models[0]!;
       if (Array.isArray(body.messages)) ev.messages = body.messages.length;

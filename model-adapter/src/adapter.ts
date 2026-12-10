@@ -1,4 +1,4 @@
-import { withinCeiling } from "./classification.ts";
+import { gateLabel, withinCeiling } from "./classification.ts";
 import type { AdapterConfig } from "./config.ts";
 import type { ChatMessage, ModelRoute } from "./route.ts";
 
@@ -33,7 +33,7 @@ export type ModelAdapter = {
 export function createModelAdapter(config: AdapterConfig, route: ModelRoute): ModelAdapter {
   function validate(req: ChatRequest): ValidChat {
     // Ceiling first: an above-ceiling or unclassified request is refused whatever else is wrong with it.
-    if (!withinCeiling(config, req.classification)) throw new CeilingError(config.ceiling);
+    if (!withinCeiling(config.gate, req.classification)) throw new CeilingError(gateLabel(config.gate));
     const model = req.model === undefined ? config.models[0]! : req.model;
     if (typeof model !== "string" || !config.models.includes(model)) throw new BadRequestError("model is not available on this route");
     const m = req.messages;

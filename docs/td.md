@@ -329,6 +329,8 @@ shell ─▶ background process ─▶ chat adapter ─┬─ mock (no API key; 
 
 The adapter's first method is `chat(messages, classification) -> stream`, which `POST /chat` already shapes.
 
+**The prototype's background process (#219).** It is `service/`: the model adapter with a mock route, spoken to over stdin and stdout, one JSON object per line. It opens no port and reads no environment, so no `COMPANION_SERVICE_URL` is involved. The shell starts it on the first chat, from a Node path fixed when the shell is built (`COMPANION_NODE`, else `/opt/homebrew/bin/node`) with a cleared environment, and it stops when idle. There is no engine in it (decision 0011). Its gate accepts only `personal` and `synthetic`, and it refuses recovery requests, so a replay in the prototype asks the officer. The officer build keeps the HTTP path below.
+
 **Choosing the engine.** M1 starts with a trial. Pi is tried first. It passed on 3 Dec 2026, but M1 takes no engine and calls the model adapter directly (decision 0011). opencode (MIT), Pi (MIT), Goose (Apache-2.0) and Codex (Apache-2.0) have suitable licences. An engine passes only if:
 
 - its shell and file tools can be turned off, and a test proves a prompt cannot reach them;
@@ -401,7 +403,7 @@ Reminders do not use it.
 
 **The user's key (prototype).** The app window and web view never hold it. It is typed into a native prompt, kept in the macOS keychain and read only by the local background process (Section 2H). A decision record comes before any code that uses it.
 
-The model adapter serves `POST /chat` (streamed) and `POST /recover`, enforces the classification ceiling, and logs each call's metadata, never its content. In GCC it holds the route credentials. Audit sync stores the client's audit records where the owning team and auditors can read them (A-4). Agent registration is one record describing the companion, its owner and its tools, shaped to move to the Assistant Desk registry. Officer sign-in uses the officer's existing government identity. Which provider is an open question (Section 15).
+In the prototype the model adapter sits behind stdin and stdout in `service/` (Section 2H) and serves chat only. For officers it serves `POST /chat` (streamed) and `POST /recover` over HTTP. It enforces the classification ceiling, and logs each call's metadata, never its content. In GCC it holds the route credentials. Audit sync stores the client's audit records where the owning team and auditors can read them (A-4). Agent registration is one record describing the companion, its owner and its tools, shaped to move to the Assistant Desk registry. Officer sign-in uses the officer's existing government identity. Which provider is an open question (Section 15).
 
 ### 3.4 Local store
 

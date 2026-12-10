@@ -212,7 +212,7 @@ fn refused(why: &str) -> StoreError {
 }
 
 fn known_classification(level: &str) -> bool {
-    crate::chat::LEVELS.contains(&level) || ["personal", "synthetic", "unknown"].contains(&level)
+    crate::chat::OFFICER_LEVELS.contains(&level) || ["personal", "synthetic", "unknown"].contains(&level)
 }
 
 fn read_item(row: &Row<'_>) -> Result<ItemView> {

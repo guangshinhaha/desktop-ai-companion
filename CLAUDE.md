@@ -73,8 +73,8 @@ Every milestone description has these parts, so `/shinstack:coordinate` can run 
 - Real-keychain store tests (ignored in CI, run on a signed-in Mac): `cd shell/src-tauri && cargo test --test store -- --ignored`.
 - Needs Swift 6 (Xcode), Node 24+ (TypeScript runs via Node type stripping; no install step yet) and Rust (`brew install rustup`, `rustup-init -y`) for `shell/`.
 - Shell: `cd shell/src-tauri && cargo build --release`; run `target/release/companion-shell` (menu bar, Cmd+Shift+Space opens the canvas). `--ping-executor` does the sidecar ping headless; set `EXECUTOR_BIN` to the executor binary.
-- Prototype build (its own store file and keychain key; the default is the officer build): `cd shell/src-tauri && cargo build --release --features prototype`.
-- One package: `cd executor-macos && swift test`, or `cd <stand-in|harness|schema> && npm test`.
+- Prototype build (its own store file and keychain key; the default is the officer build): `cd shell/src-tauri && COMPANION_NODE="$(node -p process.execPath)" cargo build --release --features prototype`. It runs `service/` from that Node; without `COMPANION_NODE` the build uses `/opt/homebrew/bin/node`.
+- One package: `cd executor-macos && swift test`, or `cd <stand-in|harness|schema|model-adapter|service> && npm test`.
 - CI: `.github/workflows/test.yml` runs `scripts/test.sh` on a macOS runner for every PR.
 
 ## Scope (from the PRD)

@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { BadRequestError } from "./adapter.ts";
 import { ClientGoneError, errClass, guard, parseBody, readBody, requestRefusal, send, TimeoutError } from "./chat.ts";
-import { withinCeiling } from "./classification.ts";
+import { gateLabel, withinCeiling } from "./classification.ts";
 import type { AdapterConfig } from "./config.ts";
 import type { Logger, LogEvent } from "./log.ts";
 import type { ModelRoute } from "./route.ts";
@@ -21,6 +21,7 @@ function checkRequest(b: Record<string, unknown>): void {
     throw new BadRequestError("a recovery request needs app, step, divergence and tree");
   }
   if (b.values !== "masked" && b.values !== "included") throw new BadRequestError("values must be 'masked' or 'included'");
+  if (b.truncated !== undefined && typeof b.truncated !== "boolean") throw new BadRequestError("truncated must be a boolean");
   if (!Number.isInteger(b.attempt) || !Number.isInteger(b.max_attempts)) throw new BadRequestError("attempt and max_attempts must be integers");
 }
 
@@ -68,9 +69,9 @@ export function createRecoverHandler(config: AdapterConfig, route: ModelRoute, l
       ev.requestBytes = Buffer.byteLength(text);
       const body = parseBody(text);
       const classification = isObject(body) ? body.classification : undefined;
-      if (!withinCeiling(config, classification)) {
+      if (!withinCeiling(config.gate, classification)) {
         ev.outcome = "refused_ceiling"; ev.status = 403;
-        return send(res, 403, { error: "above_ceiling", reason: "This request is classified above what the model route is cleared for. It was not sent and was not changed.", ceiling: config.ceiling });
+        return send(res, 403, { error: "above_ceiling", reason: "This request is classified above what the model route is cleared for. It was not sent and was not changed.", ceiling: gateLabel(config.gate) });
       }
       ev.classification = classification as string;
       if (!isObject(body)) throw new BadRequestError("body must be an object");
