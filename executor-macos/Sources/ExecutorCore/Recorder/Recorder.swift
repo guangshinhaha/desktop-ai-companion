@@ -5,7 +5,11 @@ import Foundation
 /// `executor-macos record`: tap and indicator on, wait for stop, both off, then write the file.
 /// Nothing is written to disk until stop, and what is written holds descriptors and input names only,
 /// so a crash mid-recording leaves no file at all and never a file with keystrokes in it.
-/// If whoever started it goes away (`watchStarter`), it stops and writes nothing.
+/// If whoever started it goes away (`watchStarter`), it stops and writes nothing. The shell writes to the
+/// pipe it holds: a `.` as a beat every couple of seconds from its main thread, and a `Q` when it quits.
+/// A `Q`, or end of input, ends the recording and keeps nothing. Beats that stop for `lifelineTimeout`
+/// do the same, which catches a shell that is stopped, hung, or crashed with the pipe held open by a
+/// process that inherited it.
 @MainActor
 public final class Recorder {
     public struct Options {
@@ -39,16 +43,30 @@ public final class Recorder {
     private var signalSources: [DispatchSourceSignal] = []
     private var starterSource: DispatchSourceRead?
     private var starterFD: Int32?
+    private var lifelineTimer: DispatchSourceTimer?
+    /// How long the shell may go without a beat, once its first byte has arrived. The shell beats every
+    /// 2 s, and a false trip throws away an officer's recording, so this is generous: a managed laptop
+    /// can delay a background app's timers, and an accessibility read can keep this process busy.
+    var lifelineTimeout: TimeInterval = 30
     private var stopped = false
     private(set) var discarded = false
-    private var woken: [(AXUIElement, String)] = []
+    /// The accessibility attributes this run turned on, to turn off again on stop.
+    var woken: [(AXUIElement, String)] = []
+    // Seams, so a test can reach what the real tap, the real attributes and the real disk would do.
+    var startTap: () throws -> Void = {}
+    var setAX: (AXUIElement, String, CFBoolean) -> Void = { el, attr, value in
+        _ = AXUIElementSetAttributeValue(el, attr as CFString, value)
+    }
+    var writeOut: (Data, String) throws -> Void = Recorder.writePrivate
 
     public init(_ options: Options) {
         self.options = options
         let session = CaptureSession(source: AXSystemSource(), appBundle: options.appBundle,
                                      builder: TaskBuilder(appBundle: options.appBundle, name: options.name, author: options.author))
         self.session = session
-        self.tap = EventTap { type, event in session.handle(type, event) }
+        let tap = EventTap { type, event in session.handle(type, event) }
+        self.tap = tap
+        self.startTap = { try tap.start() }
     }
 
     /// Checks everything that can fail before the tap or the indicator is turned on.
@@ -66,11 +84,14 @@ public final class Recorder {
         // Browsers build the page's accessibility tree only when asked (same two writes as AXApp.wake).
         // Turned back off on stop when this run turned them on, so an idle browser is left as found.
         let el = AXUIElementCreateApplication(app.processIdentifier)
+        // A stuck browser must not hold the two writes, or the two that undo them, for the system's
+        // default six seconds each: quit gives the recorder 6 s in all.
+        AXUIElementSetMessagingTimeout(el, 2)
         for attr in ["AXEnhancedUserInterface", "AXManualAccessibility"] {
             var v: CFTypeRef?
             let wasOn = AXUIElementCopyAttributeValue(el, attr as CFString, &v) == .success && (v as? Bool) == true
             if !wasOn {
-                _ = AXUIElementSetAttributeValue(el, attr as CFString, kCFBooleanTrue)
+                setAX(el, attr, kCFBooleanTrue)
                 woken.append((el, attr))
             }
         }
@@ -84,57 +105,118 @@ public final class Recorder {
         do {
             session.snapshotter = try AXApp(bundleId: options.appBundle, observe: false)
         } catch {
-            for (el, attr) in woken { _ = AXUIElementSetAttributeValue(el, attr as CFString, kCFBooleanFalse) }
-            woken = []
+            restoreWoken()
             throw error
         }
+        try arm()
+        NSApplication.shared.run()
+        // Both are already off here (stop() ran). Write the file.
+        return try finish()
+    }
+
+    /// Everything `run()` does once the recorder is ready to go: capture, the indicator, the stop signals
+    /// and the watch on whoever started it. A tap that will not start puts the attributes back first.
+    func arm(stdin: Int32 = STDIN_FILENO, signals: [Int32] = [SIGINT, SIGTERM, SIGHUP]) throws {
         session.start()
-        try tap.start()
+        do {
+            try startTap()
+        } catch {
+            restoreWoken()
+            throw error
+        }
         indicator.show { [weak self] in self?.stop() }
-        for sig in [SIGINT, SIGTERM, SIGHUP] {
+        for sig in signals {
             signal(sig, SIG_IGN)
             let s = DispatchSource.makeSignalSource(signal: sig, queue: .main)
             s.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.stop() } }
             s.resume()
             signalSources.append(s)
         }
-        watchStarter(STDIN_FILENO)
+        watchStarter(stdin)
         log("recording \(options.appBundle): the menu bar shows REC. Ctrl-C or Stop in the menu ends it.")
-        NSApplication.shared.run()
-        // Both are already off here (stop() ran). Write the file.
-        return try finish()
     }
 
-    /// The shell holds the other end of a pipe on `fd` and never writes to it, so its end of input means
-    /// the shell quit or died, SIGKILL included. Only a pipe is watched: run by hand, with a terminal or
-    /// /dev/null as input, the recorder stops on its menu item or a signal as before.
+    /// Turns back off the attributes this run turned on, so an idle browser is left as found.
+    func restoreWoken() {
+        for (el, attr) in woken { setAX(el, attr, kCFBooleanFalse) }
+        woken = []
+    }
+
+    /// The shell holds the other end of a pipe (or a socket) on `fd` and writes to it. End of input means the
+    /// shell quit or died, SIGKILL included; a `Q` means it is quitting. Any other byte is a beat: the first
+    /// one starts a clock that each later beat restarts, and when `lifelineTimeout` passes with none the shell
+    /// is taken as stopped or hung. With no byte ever sent there is no clock: run by hand with a pipe nobody
+    /// types into, or a terminal or /dev/null as input, the recorder stops on its menu item or a signal as
+    /// before. Typing into such a pipe is a beat, and a typed `Q` is a quit.
     func watchStarter(_ fd: Int32) {
         var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFIFO else { return }
+        guard fstat(fd, &info) == 0, [S_IFIFO, S_IFSOCK].contains(info.st_mode & S_IFMT) else { return }
         let s = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
         s.setEventHandler { [weak self] in
-            var buf = [UInt8](repeating: 0, count: 64)
-            let n = read(fd, &buf, buf.count)
-            if n > 0 || (n < 0 && (errno == EINTR || errno == EAGAIN)) { return }
-            MainActor.assumeIsolated { self?.stop(discard: true) }
+            // Not a bare read: the silence timer reads this descriptor too, and may have taken what
+            // woke this handler, which would leave a blocking read here waiting for the next beat.
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                switch self.drainStarter(fd) {
+                case .gone: self.stop(discard: true)
+                case .beat: self.heard()
+                case .quiet: break
+                }
+            }
         }
         s.resume()
         starterSource = s
         starterFD = fd
     }
 
-    /// Whether the watched pipe is at end of input now, without blocking. A stop ends the watch above
-    /// before the file is written, and the starter can go in between.
-    private func starterIsGone() -> Bool {
-        guard let fd = starterFD else { return false }
+    /// A beat arrived: start the clock, or push its deadline out.
+    private func heard() {
+        let deadline = DispatchTime.now() + lifelineTimeout
+        if let t = lifelineTimer {
+            t.schedule(deadline: deadline, repeating: .never)
+            return
+        }
+        let t = DispatchSource.makeTimerSource(queue: .main)
+        t.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.silent() } }
+        t.schedule(deadline: deadline, repeating: .never)
+        t.resume()
+        lifelineTimer = t
+    }
+
+    /// The clock ran out. Beats may be waiting unread, because this process was busy (a long accessibility
+    /// read keeps the main queue from reading them): those count. Only end of input, a `Q` or nothing at
+    /// all ends the recording.
+    private func silent() {
+        guard let fd = starterFD else { return }
+        if drainStarter(fd) == .beat { heard() } else { stop(discard: true) }
+    }
+
+    private enum Starter { case gone, beat, quiet }
+
+    /// Reads whatever the starter has sent, without blocking.
+    private func drainStarter(_ fd: Int32) -> Starter {
         var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
         var buf = [UInt8](repeating: 0, count: 64)
+        var beat = false
         while poll(&p, 1, 0) > 0 {
             let n = read(fd, &buf, buf.count)
-            if n == 0 { return true }
-            if n < 0 && errno != EINTR { return errno != EAGAIN }
+            if n == 0 { return .gone }
+            if n < 0 {
+                if errno == EINTR { continue }
+                if errno == EAGAIN { break }
+                return .gone
+            }
+            if buf[0..<n].contains(UInt8(ascii: "Q")) { return .gone }
+            beat = true
         }
-        return false
+        return beat ? .beat : .quiet
+    }
+
+    /// Whether the starter has gone, or said it is quitting, now. A stop ends the watch above before the
+    /// file is written, and the starter can go in between. Beats waiting to be read are read and dropped.
+    private func starterIsGone() -> Bool {
+        guard let fd = starterFD else { return false }
+        return drainStarter(fd) == .gone
     }
 
     /// Writes what was recorded, unless this run is to keep nothing.
@@ -142,7 +224,7 @@ public final class Recorder {
         guard !discarded, !starterIsGone() else { throw Failure.starterGone }
         guard session.builder.stepCount > 0 else { throw Failure.noSteps }
         let data = try session.builder.json()
-        try Self.writePrivate(data, to: options.out)
+        try writeOut(data, options.out)
         if starterIsGone() {   // gone while writing
             unlink(options.out)
             throw Failure.starterGone
@@ -164,12 +246,13 @@ public final class Recorder {
         tap.stop()
         indicator.hide()
         if !discard { session.settle() }   // the last press's effect is on screen by now
-        for (el, attr) in woken { _ = AXUIElementSetAttributeValue(el, attr as CFString, kCFBooleanFalse) }
-        woken = []
+        restoreWoken()
         signalSources.forEach { $0.cancel() }
         signalSources = []
         starterSource?.cancel()
         starterSource = nil
+        lifelineTimer?.cancel()
+        lifelineTimer = nil
         NSApplication.shared.stop(nil)
         // stop(_:) takes effect after the next event; post one so run() returns now.
         if let e = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,

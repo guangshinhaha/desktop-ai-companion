@@ -62,7 +62,7 @@ fn recorded() -> Value {
 }
 
 fn draft() -> Draft {
-    Draft::from_json(&recorded().to_string(), None).unwrap()
+    Draft::from_json(&recorded().to_string()).unwrap()
 }
 
 fn edit(d: &mut Draft, e: Value) -> Result<(), String> {
@@ -167,8 +167,8 @@ fn the_view_shows_say_lines_inputs_unknown_and_consequential_steps() {
 
 #[test]
 fn something_that_is_not_a_recorded_task_is_refused() {
-    assert!(Draft::from_json("{\"format\":\"other\"}", None).is_err());
-    assert!(Draft::from_json("not json", None).is_err());
+    assert!(Draft::from_json("{\"format\":\"other\"}").is_err());
+    assert!(Draft::from_json("not json").is_err());
 }
 
 // ---- edits -----------------------------------------------------------------------------
@@ -247,7 +247,7 @@ fn a_task_edited_outside_the_api_with_an_unconfirmed_constant_cannot_be_saved() 
     assert!(!check_task(&t).is_empty());
     t["steps"][0]["value"] = json!({"constant": SECRET});
     assert!(!check_task(&t).is_empty());
-    let d = Draft::from_json(&t.to_string(), None).unwrap();
+    let d = Draft::from_json(&t.to_string()).unwrap();
     let dir = tmp("unconfirmed");
     let mut s = open(&dir);
     let err = d.save(&mut s, "officer-1", NOW).unwrap_err();
@@ -298,7 +298,7 @@ fn a_blank_author_or_an_unready_task_saves_nothing() {
     assert!(draft().save(&mut s, "   ", NOW).is_err());
     let mut t = recorded();
     t["steps"][0]["expect"] = json!([]);
-    assert!(Draft::from_json(&t.to_string(), None).unwrap().save(&mut s, "o", NOW).is_err());
+    assert!(Draft::from_json(&t.to_string()).unwrap().save(&mut s, "o", NOW).is_err());
     assert!(s.task_versions("tsk_ab12cd34").unwrap().is_empty());
     assert_eq!(s.audit_count().unwrap(), 0);
 }
@@ -335,6 +335,7 @@ fn discarding_leaves_no_typed_value_in_the_store_or_any_app_folder() {
     draft().save(&mut s, "officer-1", NOW).unwrap();
 
     let mut d = Draft::from_file(&source).unwrap();
+    std::fs::remove_file(&source).unwrap(); // what `recording::begin` does the moment it has read it
     edit(&mut d, json!({"op":"mark_constant","step":"s1","value":SECRET,"confirmed_no_personal_data":true})).unwrap();
     edit(&mut d, json!({"op":"mark_constant","step":"s2","value":format!("{SECRET}-2"),"confirmed_no_personal_data":true})).unwrap();
     assert!(d.view().to_string().contains(SECRET), "the officer sees what they typed while reviewing");
@@ -345,7 +346,6 @@ fn discarding_leaves_no_typed_value_in_the_store_or_any_app_folder() {
     }
     d.discard();
 
-    assert!(!source.exists(), "the recorder's file is deleted");
     drop(s);
     for (p, b) in all_bytes(&app) {
         assert!(!contains(&b, SECRET), "{} holds a typed value after discard", p.display());
@@ -415,9 +415,19 @@ fn wait_ready(dir: &Path) {
 type Exit = mpsc::Receiver<Result<PathBuf, String>>;
 const BOUND: Duration = Duration::from_secs(30);
 
+/// Runs the closure at once, on the calling thread: what the shell's main thread does for the
+/// heartbeat, with nothing in the way.
+fn inline() -> recording::OnMain {
+    Arc::new(|f| f())
+}
+
 fn start(bin: &Path, drafts: &Path) -> (recording::Recording, Exit) {
+    start_with(bin, drafts, inline())
+}
+
+fn start_with(bin: &Path, drafts: &Path, on_main: recording::OnMain) -> (recording::Recording, Exit) {
     let (tx, rx) = mpsc::channel();
-    let rec = recording::start(bin, "com.google.Chrome", drafts, move |r| {
+    let rec = recording::start(bin, "com.google.Chrome", drafts, on_main, move |r| {
         let _ = tx.send(r);
     })
     .unwrap();
@@ -434,7 +444,7 @@ fn choose_stop_in_rec_menu(dir: &Path) {
 /// The same call `record_start` makes. The receiver fires when the shell has what to show.
 fn begin(phase: &Arc<Mutex<Phase>>, bin: &Path, drafts: &Path) -> Result<mpsc::Receiver<()>, String> {
     let (tx, rx) = mpsc::channel();
-    recording::begin(phase, bin, "com.google.Chrome", drafts, move || {
+    recording::begin(phase, bin, "com.google.Chrome", drafts, inline(), move || {
         let _ = tx.send(());
     })?;
     Ok(rx)
@@ -457,7 +467,7 @@ fn stopping_a_recording_yields_the_file_the_review_opens() {
     let d = Draft::from_file(&path).unwrap();
     assert_eq!(d.view()["steps"].as_array().unwrap().len(), 4);
     d.discard();
-    assert!(!path.exists());
+    std::fs::remove_file(&path).unwrap();
 
     // Both sweeps must know the name and folder the recording was really written under.
     for (what, sweep) in [
@@ -588,7 +598,7 @@ fn a_recording_with_no_file_reports_failure_and_a_bad_bundle_never_starts() {
     rec.stopper().stop().unwrap();
     assert!(exit.recv_timeout(BOUND).unwrap().is_err());
     for bad in ["", "--out", "a b", "x;rm", "../x"] {
-        assert!(recording::start(&bin, bad, &dir.join("drafts"), |_| {}).is_err(), "{bad}");
+        assert!(recording::start(&bin, bad, &dir.join("drafts"), inline(), |_| {}).is_err(), "{bad}");
     }
 }
 
@@ -638,7 +648,7 @@ fn a_constant_value_is_never_copied_into_a_summary_even_after_its_step_is_delete
 
 fn saved_valid(t: Value, dir: &Path) -> Result<bool, String> {
     let mut s = open(dir);
-    let d = Draft::from_json(&t.to_string(), None).unwrap();
+    let d = Draft::from_json(&t.to_string()).unwrap();
     d.save(&mut s, "officer", NOW)?;
     Ok(validate(&s.task_body("tsk_ab12cd34", 1).unwrap().unwrap(), dir).0)
 }
@@ -648,7 +658,7 @@ fn a_summary_never_ends_up_empty() {
     let dir = tmp("empty-summary");
     let mut t = recorded();
     t["steps"][2]["approval"]["summary"] = json!("{full_name}");
-    let mut d = Draft::from_json(&t.to_string(), None).unwrap();
+    let mut d = Draft::from_json(&t.to_string()).unwrap();
     edit(&mut d, json!({"op":"delete_step","step":"s1"})).unwrap();
     edit(&mut d, json!({"op":"delete_step","step":"s2"})).unwrap();
     let mut s = open(&dir);
@@ -730,7 +740,7 @@ fn a_value_under_a_key_the_format_does_not_have_is_refused_at_save_at_any_depth(
             Value::Array(a) => a[key.parse::<usize>().unwrap()] = hidden,
             o => o[key] = hidden,
         }
-        let d = Draft::from_json(&t.to_string(), None).unwrap();
+        let d = Draft::from_json(&t.to_string()).unwrap();
         let err = d.save(&mut s, "officer", NOW).expect_err(at);
         assert!(!err.contains(SECRET), "{at}: errors never carry a value");
     }
@@ -812,7 +822,7 @@ fn changing_the_mark_builds_keeps_or_removes_the_approval() {
 
     let mut t = recorded();
     t["steps"][3]["approval"] = json!({"summary":"Create it","undoable":true});
-    let mut d = Draft::from_json(&t.to_string(), None).unwrap();
+    let mut d = Draft::from_json(&t.to_string()).unwrap();
     mark(&mut d, "s4", "yes");
     assert_eq!(step(&saved(&d), "s4")["approval"], json!({"summary":"Create it","undoable":true}), "kept");
     mark(&mut d, "s4", "no");
@@ -833,7 +843,7 @@ fn only_a_typed_or_chosen_value_becomes_a_constant() {
         for (k, v) in change.as_object().unwrap() {
             t["steps"][2][k] = v.clone();
         }
-        let mut d = Draft::from_json(&t.to_string(), None).unwrap();
+        let mut d = Draft::from_json(&t.to_string()).unwrap();
         let err = edit(&mut d, json!({"op":"mark_constant","step":"s3","value":"a","confirmed_no_personal_data":true}));
         assert_eq!(err.unwrap_err(), "only a typed or chosen value can be a constant", "{action}");
     }
@@ -864,7 +874,7 @@ fn a_new_constant_is_saved_in_its_own_value_and_check_and_nowhere_else() {
         t["steps"][0]["approval"] = json!({"summary":summary,"undoable":false});
         // Another step whose summary the removed input also leaves empty.
         t["steps"][2]["approval"]["summary"] = json!("{full_name}");
-        let mut d = Draft::from_json(&t.to_string(), None).unwrap();
+        let mut d = Draft::from_json(&t.to_string()).unwrap();
         edit(&mut d, json!({"op":"mark_constant","step":"s1","value":SECRET,"confirmed_no_personal_data":true})).unwrap();
         let body = saved(&d);
         let mut at = vec![];
@@ -898,7 +908,7 @@ fn the_validator_these_tests_rely_on_refuses_a_typed_value() {
 fn a_constant_for_a_choice_input_must_be_one_of_its_choices() {
     let mut t = recorded();
     t["inputs"][0] = json!({"name":"full_name","type":"choice","source":"ask","choices":["a","b"]});
-    let mut d = Draft::from_json(&t.to_string(), None).unwrap();
+    let mut d = Draft::from_json(&t.to_string()).unwrap();
     assert!(edit(&mut d, json!({"op":"mark_constant","step":"s1","value":"zzz","confirmed_no_personal_data":true})).is_err());
     edit(&mut d, json!({"op":"mark_constant","step":"s1","value":"a","confirmed_no_personal_data":true})).unwrap();
 }
@@ -980,17 +990,28 @@ fn quitting_during_a_recording_ends_the_recorder_and_leaves_no_draft() {
     assert!(!alive(pid));
 }
 
-#[test]
-fn quitting_kills_a_recorder_that_will_not_end_and_removes_what_it_wrote() {
-    let dir = tmp("rec-quit-stuck");
+/// A recorder that ignores a stop, a quit message and end of input: it has written its file and
+/// then it sleeps. Only SIGKILL ends it.
+fn fake_stuck(dir: &Path) -> PathBuf {
     let bin = dir.join("fake-stuck");
     std::fs::write(
         &bin,
         format!("#!/bin/sh\nfor a; do out=\"$a\"; done\necho '{{}}' > \"$out\"\necho $$ > \"{}/ready\"\nexec sleep 600\n", dir.display()),
     )
     .unwrap();
+    make_executable(&bin);
+    bin
+}
+
+fn make_executable(bin: &Path) {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn quitting_kills_a_recorder_that_will_not_end_and_removes_what_it_wrote() {
+    let dir = tmp("rec-quit-stuck");
+    let bin = fake_stuck(&dir);
     let drafts = dir.join("drafts");
     let phase = Arc::new(Mutex::new(Phase::Idle));
     let finished = begin(&phase, &bin, &drafts).unwrap();
@@ -1126,4 +1147,159 @@ fn a_signal_to_the_apps_process_group_leaves_no_draft() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(drafts_in(&dir.join("drafts")), 0);
+}
+
+// MARK: the lifeline: a heartbeat, a quit message, and a sweep that spares a live instance (#155)
+
+/// Counts what the shell has written to the stand-in's input so far.
+fn beats_so_far(dir: &Path) -> usize {
+    std::fs::read(dir.join("beats")).map(|b| b.iter().filter(|c| **c == b'.').count()).unwrap_or(0)
+}
+
+/// A stand-in that copies its input to `beats` in the background, then reports ready. Written in
+/// the fd-3 form of `fake_executor`: a plain `cat &` in a non-interactive /bin/sh reads /dev/null.
+fn fake_beat_counter(dir: &Path) -> PathBuf {
+    let bin = dir.join("fake-beat-counter");
+    std::fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\ntrap 'exit 0' INT\nexec 3<&0\ncat <&3 >> \"{d}/beats\" &\necho $$ > \"{d}/ready\"\nwhile :; do sleep 1 & wait $!; done\n",
+            d = dir.display()
+        ),
+    )
+    .unwrap();
+    make_executable(&bin);
+    bin
+}
+
+#[test]
+fn the_shell_beats_on_the_recorders_input() {
+    let dir = tmp("rec-beats");
+    let bin = fake_beat_counter(&dir);
+    let (rec, exit) = start(&bin, &dir.join("drafts"));
+    wait_ready(&dir);
+
+    let t = std::time::Instant::now();
+    let within = recording::HEARTBEAT * 3 + Duration::from_secs(2);
+    while beats_so_far(&dir) < 2 {
+        assert!(t.elapsed() < within, "only {} beat(s) in {within:?}", beats_so_far(&dir));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    rec.stopper().stop().unwrap();
+    let _ = exit.recv_timeout(BOUND);
+}
+
+#[test]
+fn a_hung_main_thread_stops_the_beats() {
+    let dir = tmp("rec-hung-main");
+    let bin = fake_beat_counter(&dir);
+    // The shell's main thread never gets to run what the beat thread hands it.
+    let (rec, exit) = start_with(&bin, &dir.join("drafts"), Arc::new(|_| {}));
+    wait_ready(&dir);
+    let t = std::time::Instant::now();
+    while beats_so_far(&dir) < 1 {
+        assert!(t.elapsed() < BOUND, "not even the beat at spawn arrived");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    std::thread::sleep(recording::HEARTBEAT * 3);
+
+    assert_eq!(beats_so_far(&dir), 1, "a beat came with the main thread stuck");
+    rec.stopper().stop().unwrap();
+    let _ = exit.recv_timeout(BOUND);
+}
+
+/// Item 1: a stand-in for a recorder whose input never ends, because some other process inherited
+/// the write end. It reads one byte at a time, quits on `Q` and otherwise ignores end of input.
+#[test]
+fn quitting_ends_a_recorder_that_never_sees_end_of_input() {
+    let dir = tmp("rec-quit-no-eof");
+    let bin = dir.join("fake-no-eof");
+    std::fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\necho $$ > \"{}/ready\"\n\
+             while :; do\n  c=$(dd bs=1 count=1 2>/dev/null)\n  [ \"$c\" = Q ] && exit 1\n  [ -z \"$c\" ] && break\ndone\nexec sleep 600\n",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    make_executable(&bin);
+    let drafts = dir.join("drafts");
+    let phase = Arc::new(Mutex::new(Phase::Idle));
+    let finished = begin(&phase, &bin, &drafts).unwrap();
+    wait_ready(&dir);
+    let pid = recorder_pid(&dir);
+
+    let t = std::time::Instant::now();
+    recording::quit_within(&phase, BOUND);
+
+    assert!(t.elapsed() < Duration::from_secs(5), "quit waited for the ceiling: {:?}", t.elapsed());
+    assert_eq!(drafts_in(&drafts), 0);
+    finished.recv_timeout(BOUND).unwrap();
+    assert!(!alive(pid));
+}
+
+/// Item 2: quit has its own bound, well inside the stop ceiling. At main this took 15 s.
+#[test]
+fn quit_ends_a_stuck_recorder_well_inside_the_stop_ceiling() {
+    let dir = tmp("rec-quit-bound");
+    let bin = fake_stuck(&dir);
+    let drafts = dir.join("drafts");
+    let phase = Arc::new(Mutex::new(Phase::Idle));
+    let finished = begin(&phase, &bin, &drafts).unwrap();
+    wait_ready(&dir);
+
+    let t = std::time::Instant::now();
+    recording::quit(&phase);
+
+    assert!(t.elapsed() < Duration::from_secs(9), "quit took {:?}", t.elapsed());
+    assert_eq!(drafts_in(&drafts), 0);
+    finished.recv_timeout(BOUND).expect("the stuck recorder was left running");
+}
+
+/// Item 6: the app's exit event is what quits a recording.
+#[test]
+fn the_exit_event_quits_a_recording() {
+    let dir = tmp("rec-exit-event");
+    let bin = fake_executor(&dir, &recorded().to_string(), true);
+    let drafts = dir.join("drafts");
+    let phase = Arc::new(Mutex::new(Phase::Idle));
+    let finished = begin(&phase, &bin, &drafts).unwrap();
+    wait_ready(&dir);
+    let pid = recorder_pid(&dir);
+
+    companion_shell::on_run_event(&tauri::RunEvent::Exit, &phase);
+
+    assert_eq!(drafts_in(&drafts), 0);
+    // The watcher then notes that the run ended unsaved; there is never a draft to review.
+    finished.recv_timeout(BOUND).unwrap();
+    assert!(!alive(pid), "the recorder was left running at exit");
+    assert!(!matches!(&*phase.lock().unwrap(), Phase::Review(_)));
+}
+
+/// Item 5: two app instances share the drafts folder. The sweep spares a draft whose owner is alive.
+#[test]
+fn sweep_keeps_drafts_of_a_live_instance() {
+    let dir = tmp("sweep-live");
+    let mut live = Command::new("sleep").arg("30").spawn().unwrap();
+    let files = [
+        (format!("draft-{}-1.json", live.id()), true),
+        ("draft-999999-1.json".to_string(), false), // no such process
+        ("draft-1-1.json".to_string(), false),      // pid 1 is not ours to signal (EPERM): dead to this user
+        (format!("draft-{}-1.json", std::process::id()), false), // ours: nothing else is writing it
+        ("keep.txt".to_string(), true),
+    ];
+    for (f, _) in &files {
+        std::fs::write(dir.join(f), "{}").unwrap();
+    }
+
+    recording::sweep(&dir, None);
+
+    let kept: Vec<_> = files.iter().filter(|(f, _)| dir.join(f).exists()).map(|(f, _)| f.clone()).collect();
+    let _ = live.kill();
+    let _ = live.wait();
+    let expected: Vec<_> = files.iter().filter(|(_, k)| *k).map(|(f, _)| f.clone()).collect();
+    assert_eq!(kept, expected);
 }
