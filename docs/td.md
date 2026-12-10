@@ -620,7 +620,7 @@ Chat is deliberately thin: one conversation view, drafting and summarising, and 
 | Input values (typed at run time, list rows, `read` values) | Memory during a run | Only to the cleared model route during recovery, and masked unless the route is cleared for them |
 | Values the officer approved | Encrypted local audit store (decision 0005), 7 years by default | Central copy later, via #29 |
 | Screenshots | Memory only, vision fallback only | Only to the cleared route. Never stored |
-| Chat content and dropped documents | Local chat history | To the model route. With no key, nowhere |
+| Chat content and dropped documents | Local chat history. A suggested to-do's title goes to the item list | To the model route. With no key, nowhere |
 | The user's model API key | macOS keychain | Only to the provider, as its credential |
 | Items typed or made by rules | Encrypted local store | To Google Tasks only for a linked task, under the rules in 2E. To the model only if the user discusses one in chat. In M4, to the hosted service |
 | Notification text | The operating system's notification store | No. Titles only, or no names with "hide names" |

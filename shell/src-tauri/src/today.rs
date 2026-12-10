@@ -2,7 +2,7 @@
 //! on one row. Every change is the officer's (`Via::Shell`). Item text is personal data: it goes to
 //! the canvas only, and no error here carries it.
 
-use crate::store::{Action, ItemDraft, ItemEvent, ItemView, Kind, Origin, Owner, State, Store, Via};
+use crate::store::{same_title, Action, ItemDraft, ItemEvent, ItemView, Kind, Origin, Owner, State, Store, Via};
 use serde_json::{json, Value};
 
 /// A snooze whose time has passed.
@@ -38,11 +38,6 @@ pub fn list(store: &Store, now: i64) -> Result<Vec<Value>, String> {
             })
         })
         .collect())
-}
-
-/// TD 2D: titles are the same after lowercasing and collapsing spaces.
-fn same_title(title: &str) -> String {
-    title.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Adds a to-do the officer typed and confirmed. `{"duplicate":true}`, and nothing written, when a

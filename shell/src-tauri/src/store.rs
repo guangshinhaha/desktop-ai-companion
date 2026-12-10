@@ -900,12 +900,37 @@ impl Store {
             .optional()?)
     }
 
-    pub fn add_chat(&self, at: i64, role: &str, content: &str) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO chat (at, role, content) VALUES (?1, ?2, ?3)",
-            params![at, role, content],
-        )?;
-        Ok(())
+    /// Saves one chat turn: the user's message and the reply, and a suggested to-do if the reply made one,
+    /// in a single transaction, so a failure leaves no half-written turn (#90). Returns the new item's id
+    /// only when this call created it: a key that already exists, in any state (a dismissed suggestion
+    /// stays dismissed), changes nothing and returns `None`.
+    pub fn add_chat_turn(&mut self, at: i64, user: &str, reply: &str, propose: Option<&ItemDraft<'_>>) -> Result<Option<i64>> {
+        let tx = self.write_tx()?;
+        for (role, content) in [("user", user), ("assistant", reply)] {
+            tx.execute("INSERT INTO chat (at, role, content) VALUES (?1, ?2, ?3)", params![at, role, content])?;
+        }
+        let created = match propose {
+            Some(draft) => {
+                let mut known: bool = tx.query_row("SELECT count(*) > 0 FROM items WHERE dedupe_key = ?1", [draft.dedupe_key], |r| r.get(0))?;
+                if !known {
+                    // A to-do the officer typed, or accepted, with this title is already on the list.
+                    let wanted = same_title(draft.title);
+                    let mut st = tx.prepare("SELECT title FROM items WHERE kind = 'todo' AND state IN ('proposed', 'open', 'snoozed')")?;
+                    let titles = st.query_map([], |r| r.get::<_, String>(0))?;
+                    for t in titles {
+                        known = known || same_title(&t?) == wanted;
+                    }
+                }
+                if known {
+                    None
+                } else {
+                    Some(items::upsert_in(&tx, draft, Via::Assistant, at)?)
+                }
+            }
+            None => None,
+        };
+        tx.commit()?;
+        Ok(created)
     }
 
     /// Appends a hash-chained audit record. Returns its seq.
@@ -1148,4 +1173,9 @@ mod tests {
         drop(copy);
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// TD 2D: titles are the same after lowercasing and collapsing spaces.
+pub fn same_title(title: &str) -> String {
+    title.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
 }

@@ -504,3 +504,85 @@ test("the page ships with only the placeholder in the select and a hidden notice
   assert.equal((sel.match(/<option/g) || []).length, 1);
   assert.match(html, /<p id="notice"[^>]*\bhidden\b/);
 });
+
+// #170: a reply may suggest one to-do. It shows as a line of text, the list refreshes, and nothing is added,
+// accepted or run from here.
+function suggesting(proposed, tasks = []) {
+  const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
+  ui.select.value = "synthetic";
+  const calls = { send: [], add: 0, replay: 0, refreshed: 0 };
+  const api = {
+    expand() {},
+    tasks: async () => tasks,
+    send: async (c, m, on) => { calls.send.push(m.at(-1).content); on("Sure. "); return { ok: true, proposed }; },
+    todoAdd: async () => { calls.add++; return { added: 1 }; },
+    replay: async () => { calls.replay++; return { ok: true }; },
+  };
+  const chat = createChat(fakeDoc, api, ui, { onTodoAdded: () => { calls.refreshed++; } });
+  const say = async (t) => { ui.input.value = t; return chat.ask(); };
+  const lines = () => ui.log.children.map((c) => [c.attrs["data-role"], c.textContent]);
+  return { chat, ui, calls, say, lines };
+}
+
+test("a reply with a suggested to-do shows it as a line, refreshes the list once, and adds and runs nothing", async () => {
+  const t = suggesting({ id: 3, title: "Book the made-up venue" });
+  await t.say("Help me plan the made-up offsite");
+  assert.deepEqual(t.lines(), [
+    ["user", "Help me plan the made-up offsite"],
+    ["assistant", "Sure. "],
+    ["assistant", "Suggested a to-do: Book the made-up venue. Accept it in your list if you want it."],
+  ]);
+  assert.equal(t.calls.refreshed, 1);
+  assert.equal(t.calls.add, 0);
+  assert.equal(t.calls.replay, 0);
+  assert.equal(t.chat.state().lastRequest.proposed, "Book the made-up venue");
+});
+
+test("a title is only ever shown as text", async () => {
+  const t = suggesting({ id: 4, title: "<img src=x onerror=alert(1)>" });
+  await t.say("hello");
+  assert.equal(t.lines()[2][1], "Suggested a to-do: <img src=x onerror=alert(1)>. Accept it in your list if you want it.");
+});
+
+test("no suggestion shows no line and does not refresh the list", async () => {
+  for (const proposed of [null, undefined, "x", { id: 1 }]) {
+    const t = suggesting(proposed);
+    await t.say("hello");
+    assert.equal(t.lines().length, 2, String(proposed));
+    assert.equal(t.calls.refreshed, 0);
+    assert.equal(t.chat.state().lastRequest.proposed, undefined);
+  }
+});
+
+test("a reply that offers to run a saved task cannot start it: the officer's yes goes to chat, never to replay", async () => {
+  const tasks = [{ id: "tsk_s", version: 1, name: "Send report", inputs: [] }];
+  const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
+  ui.select.value = "synthetic";
+  const sent = [];
+  let replays = 0;
+  const api = {
+    expand() {},
+    tasks: async () => tasks,
+    send: async (c, m, on) => {
+      sent.push(m.at(-1).content);
+      on(sent.length === 1 ? 'I have a saved task called "Send report". Run it? Say yes or no.' : "OK.");
+      return { ok: true, proposed: null };
+    },
+    replay: async () => { replays++; return { ok: true }; },
+  };
+  const chat = createChat(fakeDoc, api, ui);
+  ui.input.value = "What should I do next?";
+  await chat.ask();
+  ui.input.value = "yes";
+  await chat.ask();
+  assert.deepEqual(sent, ["What should I do next?", "yes"]);
+  assert.equal(replays, 0);
+});
+
+test("send maps chat_send's result: a suggestion, none, or nothing at all", async () => {
+  const run = async (result) => tauriApi(async () => result, class { })  .send("synthetic", [{ role: "user", content: "x" }], () => {});
+  assert.deepEqual(await run({ proposed: { id: 3, title: "x" } }), { ok: true, proposed: { id: 3, title: "x" } });
+  assert.deepEqual(await run({ proposed: null }), { ok: true, proposed: null });
+  assert.deepEqual(await run(undefined), { ok: true, proposed: null });
+  assert.deepEqual(await run({ proposed: "x" }), { ok: true, proposed: null });
+});

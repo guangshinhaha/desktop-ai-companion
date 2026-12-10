@@ -142,7 +142,7 @@ fn runs_items_and_chat_round_trip() {
         .query_row("SELECT state FROM run_items WHERE run_id='run_1' AND item=1", [], |r| r.get(0))
         .unwrap();
     assert_eq!(state, "done");
-    s.add_chat(4, "user", "synthetic message").unwrap();
+    s.add_chat_turn(4, "synthetic message", "synthetic reply", None).unwrap();
 }
 
 #[test]

@@ -5,7 +5,7 @@
 //!
 //! Prototype build only. The officer build keeps the HTTP path in `chat.rs`.
 
-use crate::chat::{SendError, Service};
+use crate::chat::{Proposal, SendError, Service};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -73,7 +73,7 @@ enum Wrote {
 }
 
 enum Reply {
-    Done,
+    Done(Option<Proposal>),
     /// A failure. `keep` is whether the process is still usable for the next turn.
     Failed(SendError, bool),
     /// The process ended before any reply line came back.
@@ -196,6 +196,7 @@ impl StdioService {
 
     fn read_reply(&self, run: &mut Running, id: u64, on_text: &mut dyn FnMut(&str)) -> Reply {
         let mut any = false;
+        let mut proposal: Option<Proposal> = None;
         loop {
             let line = match run.rx.recv_timeout(self.chunk_timeout) {
                 Ok(Msg::Line(l)) => l,
@@ -226,8 +227,12 @@ impl StdioService {
             if let Some(t) = v.get("text").and_then(Value::as_str) {
                 on_text(t);
             }
+            // The first suggestion counts; the shell checks its title again before it is saved.
+            if proposal.is_none() {
+                proposal = v.get("propose").and_then(|p| p.get("title")).and_then(Value::as_str).map(|t| Proposal { title: t.to_string() });
+            }
             if v.get("done") == Some(&Value::Bool(true)) {
-                return Reply::Done;
+                return Reply::Done(proposal);
             }
         }
     }
@@ -246,7 +251,7 @@ fn exit_code(run: &mut Running) -> Option<i32> {
 }
 
 impl Service for StdioService {
-    fn chat(&self, body: &Value, on_text: &mut dyn FnMut(&str)) -> Result<(), SendError> {
+    fn chat(&self, body: &Value, on_text: &mut dyn FnMut(&str)) -> Result<Option<Proposal>, SendError> {
         let mut state = self.state.lock().map_err(|_| SendError::Unreachable)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let line = json!({ "id": id, "method": "chat", "params": body }).to_string();
@@ -283,7 +288,7 @@ impl Service for StdioService {
                 }
             }
             match self.read_reply(run, id, on_text) {
-                Reply::Done => return Ok(()),
+                Reply::Done(p) => return Ok(p),
                 Reply::Failed(e, keep) => {
                     if !keep {
                         *state = None;

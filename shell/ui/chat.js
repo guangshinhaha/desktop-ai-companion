@@ -72,6 +72,7 @@
     let flow = null; // a question the companion has asked and is waiting on (task offer, inputs, learn)
     let officer = null; // who approves steps in a run; asked once, kept in memory only
     let lastRequest = null; // which path the latest request took, for "what did you do?"
+    let proposedTitle = null; // the to-do the latest chat reply suggested, if any (#170)
 
     function el(tag, text, attrs) {
       const e = doc.createElement(tag);
@@ -136,8 +137,20 @@
         return false;
       }
       messages = [...outgoing, { role: "assistant", content: reply.text }];
+      // The reply suggested a to-do (#170). It is already in the list as a proposal; the officer accepts it
+      // there. Nothing here adds it, accepts it or starts anything. The title is shown as text only.
+      const p = r.proposed;
+      proposedTitle = p && typeof p === "object" && typeof p.title === "string" ? p.title : null;
+      if (proposedTitle !== null) {
+        turns.push({ role: "assistant", text: `Suggested a to-do: ${proposedTitle}. Accept it in your list if you want it.` });
+        draw();
+        if (opts.onTodoAdded) opts.onTodoAdded();
+      }
       return true;
     }
+
+    /** What the officer's last request was, when it went to chat. */
+    const chatRequest = (sent) => ({ path: "chat", sent, ...(sent && proposedTitle !== null ? { proposed: proposedTitle } : {}) });
 
     // A local turn: answered on this machine, never sent to chat, never saved to chat history.
     function local(shown, reply) {
@@ -147,7 +160,7 @@
 
     async function chatPath(text) {
       const ok = await turn(text, text);
-      lastRequest = { path: "chat", sent: ok };
+      lastRequest = chatRequest(ok);
       return ok;
     }
 
@@ -324,7 +337,7 @@
       const { typed } = lastRequest;
       flow = null;
       const ok = await turn(typed, typed);
-      if (ok) lastRequest = { path: "chat", sent: true };
+      if (ok) lastRequest = chatRequest(true);
       else { flow = f; draw(); }
       return ok;
     }
@@ -467,7 +480,7 @@
         if (r.state === "added") return `I took the to-do path: I added it ${r.date ? `for ${r.date}` : "with no date"}. Nothing went to chat.`;
         return `I took the to-do path, but ${r.state === "waiting" ? "I have not added it yet" : "I did not add it"}. Nothing went to chat.`;
       }
-      if (r.path === "chat") return r.sent ? "I took the chat path: your request went to chat." : "I took the chat path, but it was not sent.";
+      if (r.path === "chat") return r.sent ? `I took the chat path: your request went to chat.${r.proposed ? " It suggested a to-do, which is in your list for you to accept. I did not start anything." : ""}` : "I took the chat path, but it was not sent.";
       if (r.path === "task") {
         const how = r.outcome === "did not finish" ? `started it, but it did not finish. ${CHECK_APP.slice(0, -1)}` : r.started ? `ran it (${r.outcome})` : r.outcome ? `${r.outcome}, so it did not run` : "offered it, and it has not run";
         return `I took the task path: I matched your saved task "${r.task}" and ${how}. Nothing went to chat.`;
@@ -551,8 +564,10 @@
         const ch = new Channel();
         ch.onmessage = (m) => m && typeof m.text === "string" && onChunk(m.text);
         try {
-          await invoke("chat_send", { classification, messages, onEvent: ch });
-          return { ok: true };
+          const r = await invoke("chat_send", { classification, messages, onEvent: ch });
+          // A suggested to-do, if the reply made a new one: { id, title }, else null.
+          const p = r && r.proposed;
+          return { ok: true, proposed: p && typeof p === "object" ? p : null };
         } catch (e) {
           return { ok: false, error: e && typeof e === "object" ? e : { message: String(e) } };
         }

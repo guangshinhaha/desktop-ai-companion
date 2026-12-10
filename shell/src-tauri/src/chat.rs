@@ -9,7 +9,7 @@
 //! The classification is the officer's. It is never changed, defaulted or lowered here: a chat
 //! with none set is not sent, and a chat above the route's ceiling is refused by the service.
 
-use crate::store::Store;
+use crate::store::{Action, ItemDraft, Kind, Origin, Owner, Store};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -88,9 +88,39 @@ impl SendError {
     }
 }
 
-/// The companion service's chat endpoint. Calls `on_text` with each reply chunk, in order.
+/// A to-do the reply suggested, as the service sent it. The title is not trusted until `proposal_title`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proposal {
+    pub title: String,
+}
+
+/// Characters with no width or a direction effect (Unicode Cf and line/paragraph separators). `is_control`
+/// misses them, and a title with one can look blank, show reversed or slip past the duplicate check.
+fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{AD}' | '\u{34F}' | '\u{600}'..='\u{605}' | '\u{61C}' | '\u{6DD}' | '\u{70F}' | '\u{890}'..='\u{891}' | '\u{8E2}'
+        | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}'
+        | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
+        | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFFB}'
+        | '\u{13430}'..='\u{1343F}' | '\u{110BD}' | '\u{110CD}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}'
+        | '\u{E0000}'..='\u{E0FFF}')
+}
+
+/// The one check on a suggested title before it reaches the store: trimmed, 1 to 200 characters, no control,
+/// invisible or direction-changing characters. Anything else gives no suggestion, and the turn still succeeds.
+pub fn proposal_title(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    let n = t.chars().count();
+    if !(1..=200).contains(&n) || t.chars().any(|c| c.is_control() || is_invisible(c)) {
+        return None;
+    }
+    Some(t.to_string())
+}
+
+/// The companion service's chat endpoint. Calls `on_text` with each reply chunk, in order, and returns the
+/// to-do the reply suggested, if the service sent one.
 pub trait Service {
-    fn chat(&self, body: &Value, on_text: &mut dyn FnMut(&str)) -> Result<(), SendError>;
+    fn chat(&self, body: &Value, on_text: &mut dyn FnMut(&str)) -> Result<Option<Proposal>, SendError>;
 }
 
 /// Plain http is allowed only to this machine (a local service during development).
@@ -186,7 +216,7 @@ impl HttpService {
 }
 
 impl Service for HttpService {
-    fn chat(&self, body: &Value, on_text: &mut dyn FnMut(&str)) -> Result<(), SendError> {
+    fn chat(&self, body: &Value, on_text: &mut dyn FnMut(&str)) -> Result<Option<Proposal>, SendError> {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(10)))
@@ -215,7 +245,8 @@ impl Service for HttpService {
             408 | 502 | 504 => return Err(SendError::ReplyFailed),
             _ => return Err(SendError::Unreachable),
         }
-        read_stream(BufReader::new(resp.into_body().into_reader()), on_text)
+        // The officer's HTTP path has no suggestions.
+        read_stream(BufReader::new(resp.into_body().into_reader()), on_text).map(|()| None)
     }
 }
 
@@ -258,29 +289,56 @@ pub fn check_messages(messages: &Value) -> Result<&Vec<Value>, SendError> {
     Ok(list)
 }
 
+/// The dedupe key of a suggested to-do: one key per title, ignoring case and extra spaces.
+fn proposal_key(title: &str) -> String {
+    format!("todo:chat:{}", title.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase())
+}
+
 /// One chat turn. Sends the conversation, streams chunks to `on_text`, and on a complete reply
-/// writes the last user message and the reply to the local `chat` table. A refused or failed
-/// turn writes nothing, so history holds only what the officer saw answered.
+/// writes the last user message and the reply to the local `chat` table, in one transaction with the
+/// to-do the reply suggested, if any. A refused or failed turn writes nothing, so history holds only
+/// what the officer saw answered.
+///
+/// Returns the new item's id and title when the reply suggested a to-do that is new. The item is always
+/// `proposed`, owned by the officer and has no action: code, not the reply, decides that (TD 2I). A title
+/// that fails `proposal_title`, that chat suggested before in any state, or that matches an open, proposed or
+/// snoozed to-do (typed or not) by case and spacing, gives no suggestion.
 pub fn chat_turn(
     service: &dyn Service,
-    store: &Store,
+    store: &mut Store,
     classification: &str,
     messages: &Value,
     now: i64,
     on_text: &mut dyn FnMut(&str),
-) -> Result<(), SendError> {
+) -> Result<Option<(i64, String)>, SendError> {
     if classification.trim().is_empty() {
         return Err(SendError::NoClassification);
     }
     let list = check_messages(messages)?;
     let body = json!({ "classification": classification, "messages": list });
     let mut reply = String::new();
-    service.chat(&body, &mut |t| {
+    let proposal = service.chat(&body, &mut |t| {
         reply.push_str(t);
         on_text(t);
     })?;
     let user = list.last().and_then(|m| m["content"].as_str()).unwrap_or("");
-    store.add_chat(now, "user", user).map_err(|_| SendError::NotSaved)?;
-    store.add_chat(now, "assistant", &reply).map_err(|_| SendError::NotSaved)?;
-    Ok(())
+    let title = proposal.and_then(|p| proposal_title(&p.title));
+    let key = title.as_deref().map(proposal_key);
+    let draft = title.as_deref().zip(key.as_deref()).map(|(title, key)| ItemDraft {
+        kind: Kind::Todo,
+        title,
+        why: "Suggested in chat",
+        rule: "chat",
+        owner: Owner::Me,
+        account: None,
+        external: None,
+        subject: None,
+        dedupe_key: key,
+        due_at: None,
+        action: Action::None,
+        classification,
+        origin: Origin::Proposed,
+    });
+    let id = store.add_chat_turn(now, user, &reply, draft.as_ref()).map_err(|_| SendError::NotSaved)?;
+    Ok(id.zip(title))
 }

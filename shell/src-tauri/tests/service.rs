@@ -26,7 +26,7 @@ fn convo(text: &str) -> Value {
 fn ask(svc: &StdioService, level: &str) -> (Result<(), SendError>, String) {
     let mut got = String::new();
     let r = svc.chat(&json!({ "classification": level, "messages": convo("hello") }), &mut |t| got.push_str(t));
-    (r, got)
+    (r.map(|_| ()), got)
 }
 
 fn until(what: &str, mut f: impl FnMut() -> bool) {
@@ -58,10 +58,17 @@ fn a_turn_starts_the_process_on_demand_streams_the_mock_and_saves_both_sides() {
     let svc = StdioService::prototype();
     assert_eq!(svc.pid(), None, "nothing is running before the first turn");
     let dir = tmp("turn");
-    let store = Store::open(&dir.join("store.db"), &Fixed([3u8; 32])).unwrap();
+    let mut store = Store::open(&dir.join("store.db"), &Fixed([3u8; 32])).unwrap();
     let mut got = String::new();
-    chat_turn(&svc, &store, "synthetic", &convo("hello there"), 100, &mut |t| got.push_str(t)).unwrap();
+    chat_turn(&svc, &mut store, "synthetic", &convo("hello there"), 100, &mut |t| got.push_str(t)).unwrap();
     assert_eq!(got, MOCK);
+    let c = rusqlite::Connection::open(dir.join("store.db")).unwrap();
+    c.pragma_update(None, "key", format!("x'{}'", "03".repeat(32))).unwrap();
+    let rows: Vec<(String, String)> = c
+        .prepare("SELECT role, content FROM chat ORDER BY id").unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+        .collect::<Result<_, _>>().unwrap();
+    assert_eq!(rows, vec![("user".to_string(), "hello there".to_string()), ("assistant".to_string(), MOCK.to_string())]);
     assert!(svc.pid().is_some() && svc.running());
     let (r, got) = ask(&svc, "personal");
     assert_eq!((r, got.as_str()), (Ok(()), MOCK));
@@ -200,4 +207,56 @@ fn the_process_holds_no_listening_socket() {
     assert!(lsof(&["-p", &pid]).contains(&pid), "lsof can see the process");
     assert_eq!(lsof(&["-a", "-p", &pid, "-iTCP", "-sTCP:LISTEN"]).trim(), "");
     assert_eq!(lsof(&["-a", "-p", &pid, "-iUDP"]).trim(), "");
+}
+
+/// A fake service that reads one request and answers with the given reply lines (shell `printf` text).
+fn scripted(dir: &Path, name: &str, lines: &[&str]) -> StdioService {
+    let script = dir.join(name);
+    let mut body = String::from("#!/bin/sh\nread line\n");
+    for l in lines {
+        body.push_str(&format!("printf '%s\\n' '{l}'\n"));
+    }
+    body.push_str("sleep 30\n");
+    std::fs::write(&script, body).unwrap();
+    StdioService::with_limits(Path::new("/bin/sh"), &script, Duration::from_secs(60), Duration::from_millis(500)).unwrap()
+}
+
+fn items(dir: &Path) -> Vec<(String, String, String)> {
+    let c = rusqlite::Connection::open(dir.join("store.db")).unwrap();
+    c.pragma_update(None, "key", format!("x'{}'", "03".repeat(32))).unwrap();
+    let rows = c
+        .prepare("SELECT title, state, action FROM items ORDER BY id").unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
+        .collect::<Result<_, _>>().unwrap();
+    rows
+}
+
+#[test]
+fn a_propose_frame_becomes_one_proposed_item_and_chat_turn_returns_it() {
+    let dir = tmp("propose");
+    let svc = scripted(&dir, "ok.sh", &[r#"{"id":1,"text":"ok"}"#, r#"{"id":1,"propose":{"title":"Book the venue"}}"#, r#"{"id":1,"propose":{"title":"Ignored second"}}"#, r#"{"id":1,"done":true}"#]);
+    let mut store = Store::open(&dir.join("store.db"), &Fixed([3u8; 32])).unwrap();
+    let got = chat_turn(&svc, &mut store, "synthetic", &convo("hi"), 5, &mut |_| {}).unwrap();
+    assert_eq!(got.as_ref().map(|g| g.1.as_str()), Some("Book the venue"));
+    assert_eq!(items(&dir), vec![("Book the venue".to_string(), "proposed".to_string(), "none".to_string())]);
+}
+
+#[test]
+fn a_propose_frame_followed_by_an_error_gives_no_item_and_no_history() {
+    let dir = tmp("propose-err");
+    let svc = scripted(&dir, "err.sh", &[r#"{"id":1,"propose":{"title":"Book the venue"}}"#, r#"{"id":1,"error":{"kind":"route_failed"}}"#]);
+    let mut store = Store::open(&dir.join("store.db"), &Fixed([3u8; 32])).unwrap();
+    let r = chat_turn(&svc, &mut store, "synthetic", &convo("hi"), 5, &mut |_| {});
+    assert_eq!(r, Err(SendError::ReplyFailed));
+    assert!(items(&dir).is_empty());
+}
+
+#[test]
+fn a_propose_frame_with_another_id_fails_the_reply_and_gives_no_item() {
+    let dir = tmp("propose-id");
+    let svc = scripted(&dir, "id.sh", &[r#"{"id":7,"propose":{"title":"Book the venue"}}"#, r#"{"id":1,"done":true}"#]);
+    let mut store = Store::open(&dir.join("store.db"), &Fixed([3u8; 32])).unwrap();
+    let r = chat_turn(&svc, &mut store, "synthetic", &convo("hi"), 5, &mut |_| {});
+    assert_eq!(r, Err(SendError::ReplyFailed));
+    assert!(items(&dir).is_empty());
 }
