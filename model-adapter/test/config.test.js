@@ -108,3 +108,10 @@ test("#87: the loaded set cannot be changed either", () => {
   assert.equal(withinCeiling(cfg.gate, "synthetic"), true);
   assert.ok(Object.isFrozen(cfg.gate) && Object.isFrozen(cfg.gate.accept));
 });
+
+test("a list with its own iterator is copied by index and the copy is what is checked", () => {
+  const accept = ["synthetic"];
+  Object.defineProperty(accept, Symbol.iterator, { value: function* () { yield "secret"; } });
+  const cfg = loadConfig({ route: { kind: "mock" }, accept, models: ["m"] });
+  assert.deepEqual(cfg.gate.accept.slice(), ["synthetic"]);
+});

@@ -64,6 +64,14 @@ pub struct StdioService {
     state: Mutex<Option<Running>>,
 }
 
+enum Wrote {
+    Yes,
+    /// The pipe is closed or broken: the process is gone, and nothing reached it.
+    No,
+    /// The process did not take the request within the silence limit.
+    TimedOut,
+}
+
 enum Reply {
     Done,
     /// A failure. `keep` is whether the process is still usable for the next turn.
@@ -162,6 +170,30 @@ impl StdioService {
         Ok(Running { child, stdin: Some(stdin), rx, pid })
     }
 
+    /// Writes the request on a helper thread, so a child that has stopped reading stdin (a full pipe) cannot
+    /// hold the turn, and the chat lock, forever. On a timeout the child is killed, which ends the helper.
+    fn write_line(&self, run: &mut Running, line: &str) -> Wrote {
+        let Some(mut stdin) = run.stdin.take() else { return Wrote::No };
+        let mut data = line.as_bytes().to_vec();
+        data.push(b'\n');
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let ok = stdin.write_all(&data).and_then(|_| stdin.flush()).is_ok();
+            let _ = tx.send((ok, stdin));
+        });
+        match rx.recv_timeout(self.chunk_timeout) {
+            Ok((true, stdin)) => {
+                run.stdin = Some(stdin);
+                Wrote::Yes
+            }
+            Ok((false, _)) => Wrote::No,
+            Err(_) => {
+                let _ = run.child.kill();
+                Wrote::TimedOut
+            }
+        }
+    }
+
     fn read_reply(&self, run: &mut Running, id: u64, on_text: &mut dyn FnMut(&str)) -> Reply {
         let mut any = false;
         loop {
@@ -235,16 +267,20 @@ impl Service for StdioService {
                 *state = Some(self.spawn()?);
             }
             let run = state.as_mut().ok_or(SendError::Unreachable)?;
-            let wrote = match run.stdin.as_mut() {
-                Some(s) => s.write_all(line.as_bytes()).and_then(|_| s.write_all(b"\n")).and_then(|_| s.flush()),
-                None => Err(std::io::ErrorKind::BrokenPipe.into()),
-            };
-            if wrote.is_err() {
-                *state = None;
-                if attempt == 0 {
-                    continue;
+            match self.write_line(run, &line) {
+                Wrote::Yes => {}
+                // A child that is alive but not reading: it may have seen part of the request, so no second try.
+                Wrote::TimedOut => {
+                    *state = None;
+                    return Err(SendError::Unreachable);
                 }
-                return Err(SendError::Unreachable);
+                Wrote::No => {
+                    *state = None;
+                    if attempt == 0 {
+                        continue;
+                    }
+                    return Err(SendError::Unreachable);
+                }
             }
             match self.read_reply(run, id, on_text) {
                 Reply::Done => return Ok(()),

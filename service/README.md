@@ -18,7 +18,7 @@ One JSON object per line, UTF-8, one request at a time.
 {"id":1,"done":true}             or  {"id":1,"error":{"kind":"above_ceiling"|"bad_request"|"route_failed"|"not_on_this_route"}}
 ```
 
-A line over 1,000,000 bytes, invalid UTF-8, invalid JSON, a repeated key, or a request without an integer `id`
+A line over 1,000,000 bytes, invalid UTF-8, invalid JSON, a repeated top-level key (a key repeated inside `params` is not checked: the last value wins), or a request without an integer `id`
 gets one `{"id":null,"error":{"kind":"bad_request"}}` line, and the process exits 1. It does not try to resync;
 the shell starts a fresh process on the next turn.
 

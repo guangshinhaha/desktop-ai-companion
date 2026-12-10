@@ -111,6 +111,26 @@ fn a_service_that_goes_quiet_is_ended_in_time() {
     assert!(!svc.running(), "the stalled process was ended");
 }
 
+#[test]
+fn a_service_that_stops_reading_does_not_hold_the_next_turn() {
+    let dir = tmp("deaf");
+    let script = dir.join("deaf.sh");
+    // Answers the first request, then never reads again, so a large request fills the pipe.
+    std::fs::write(&script, "#!/bin/sh\nread line\nprintf '{\"id\":1,\"done\":true}\\n'\nsleep 30\n").unwrap();
+    let svc = StdioService::with_limits(Path::new("/bin/sh"), &script, Duration::from_secs(60), Duration::from_millis(300)).unwrap();
+    assert_eq!(ask(&svc, "synthetic").0, Ok(()));
+    let big = "x".repeat(300_000);
+    let t0 = Instant::now();
+    let r = svc.chat(&json!({ "classification": "synthetic", "messages": convo(&big) }), &mut |_| {});
+    assert_eq!(r, Err(SendError::Unreachable));
+    assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+    assert!(!svc.running(), "the stuck process was ended");
+    // The chat lock is free again: a turn that cannot start answers at once instead of waiting.
+    let t1 = Instant::now();
+    let _ = ask(&svc, "synthetic");
+    assert!(t1.elapsed() < Duration::from_secs(3), "{:?}", t1.elapsed());
+}
+
 fn count_lines(p: &Path) -> usize {
     std::fs::read_to_string(p).map(|s| s.lines().count()).unwrap_or(0)
 }

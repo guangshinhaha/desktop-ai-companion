@@ -30,30 +30,31 @@ const isLevelList = (v: unknown): v is string[] => Array.isArray(v) && v.length 
 export function loadConfig(raw: unknown): AdapterConfig {
   if (typeof raw !== "object" || raw === null) throw new Error("adapter config must be an object");
   const c = raw as Record<string, unknown>;
-  const route = c.route as { kind?: unknown } | undefined;
-  if (!route || (route.kind !== "stub" && route.kind !== "mock")) throw new Error("adapter config: route.kind must be 'stub' (or 'mock' on the prototype) until #19 names a real route");
-  const models = c.models;
+  const rawRoute = c.route as { kind?: unknown } | undefined;
+  const kind = rawRoute?.kind;
+  if (!rawRoute || (kind !== "stub" && kind !== "mock")) throw new Error("adapter config: route.kind must be 'stub' (or 'mock' on the prototype) until #19 names a real route");
+  const models = Array.isArray(c.models) ? c.models.slice() : c.models;
   if (!Array.isArray(models) || models.length === 0 || !models.every((m) => typeof m === "string" && m.length > 0)) {
     throw new Error("adapter config: models must be a non-empty list of strings");
   }
   let gate: Gate;
   if (c.accept !== undefined) {
     if (c.levels !== undefined || c.ceiling !== undefined) throw new Error("adapter config: accept cannot be combined with levels or ceiling");
-    const accept = c.accept;
+    const accept = Array.isArray(c.accept) ? c.accept.slice() : c.accept;
     if (!isLevelList(accept) || !accept.every((l) => (PROTOTYPE_LEVELS as readonly string[]).includes(l))) {
       throw new Error("adapter config: accept must be a non-empty list drawn from personal and synthetic");
     }
-    if (route.kind !== "mock") throw new Error("adapter config: a set gate needs the mock route");
-    gate = Object.freeze({ kind: "set", accept: Object.freeze([...accept]) });
+    if (kind !== "mock") throw new Error("adapter config: a set gate needs the mock route");
+    gate = Object.freeze({ kind: "set", accept: Object.freeze(accept) });
   } else {
-    if (route.kind !== "stub") throw new Error("adapter config: the mock route needs a set gate (accept)");
-    const levels = c.levels === undefined ? [...DEFAULT_LEVELS] : c.levels;
+    if (kind !== "stub") throw new Error("adapter config: the mock route needs a set gate (accept)");
+    const levels = c.levels === undefined ? [...DEFAULT_LEVELS] : Array.isArray(c.levels) ? c.levels.slice() : c.levels;
     if (!isLevelList(levels)) throw new Error("adapter config: levels must be a non-empty list of distinct strings");
     if (levels.some((l) => (PROTOTYPE_LEVELS as readonly string[]).includes(l))) throw new Error("adapter config: an officer ladder cannot contain personal or synthetic");
     if (typeof c.ceiling !== "string" || !levels.includes(c.ceiling)) throw new Error("adapter config: ceiling must be one of levels");
-    gate = Object.freeze({ kind: "ladder", levels: Object.freeze([...levels]), ceiling: c.ceiling });
+    gate = Object.freeze({ kind: "ladder", levels: Object.freeze(levels), ceiling: c.ceiling });
   }
-  return Object.freeze({ route: Object.freeze({ kind: route.kind }) as RouteConfig, gate, models: Object.freeze([...models]) });
+  return Object.freeze({ route: Object.freeze({ kind }) as RouteConfig, gate, models: Object.freeze(models) });
 }
 
 /**
