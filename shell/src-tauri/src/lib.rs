@@ -72,14 +72,15 @@ fn close_canvas(app: AppHandle) {
     }
 }
 
-/// Chat turn (#31). Chunks stream to the canvas over `on_event`; the full reply is not returned.
+/// Chat turn (#31). Chunks stream to the canvas over `on_event`; the full reply is not returned. The result
+/// is `{"proposed": {"id", "title"}}` when the reply suggested a new to-do, else `{"proposed": null}` (#170).
 /// The error is plain words for the officer, with a kind the canvas can branch on.
 #[tauri::command]
 async fn chat_send(
     classification: String,
     messages: serde_json::Value,
     on_event: tauri::ipc::Channel<serde_json::Value>,
-) -> Result<(), serde_json::Value> {
+) -> Result<serde_json::Value, serde_json::Value> {
     tauri::async_runtime::spawn_blocking(move || {
         let now = now_secs();
         // The prototype talks to its own local process over stdin and stdout. The officer build uses the
@@ -95,9 +96,9 @@ async fn chat_send(
         let mut on_text = |t: &str| {
             let _ = on_event.send(serde_json::json!({ "text": t }));
         };
-        chat::chat_turn(service, &mut store, &classification, &messages, now, &mut on_text).map_err(|e| e.to_json())?;
+        let proposed = chat::chat_turn(service, &mut store, &classification, &messages, now, &mut on_text).map_err(|e| e.to_json())?;
         usage::Tally::device().note(usage::Event::ChatRequest);
-        Ok(())
+        Ok(serde_json::json!({ "proposed": proposed.map(|(id, title)| serde_json::json!({ "id": id, "title": title })) }))
     })
     .await
     .map_err(|_| chat::SendError::ReplyFailed.to_json())?
