@@ -19,7 +19,7 @@ Nothing here allows real data. Real mail and real Google Tasks still wait for #1
 |---|---|---|
 | 1 | What is stored | Item text and pointers only. Never a mail body, subject, attachment or another person's address in clear (Section 1) |
 | 2 | Filters | Address, marking and bulk filters on every message of a thread, in code, before any model call. Add Confidential and Secret to the markings. Drop every Gmail category except Primary. The address filter also drops calendar events (Section 2) |
-| 3 | Sync timing | On the Mac only at app launch, canvas open, wake, a manual refresh and right after sign-in, until the hosted service in M4. No timer, no push channel (Section 3) |
+| 3 | Sync timing | On the Mac only at app launch, canvas open, wake, a manual refresh and right after sign-in, until the hosted service in M4. Right after sign-in is an addition to the list in #172, which says launch or open, wake and manual refresh only. Accepting this record accepts the addition. No timer, no push channel (Section 3) |
 | 4 | Google app | A **Personal** OAuth project, one per Google account, set up by Shin in #180. Fallback: External in Testing, with a weekly sign-in (Section 4) |
 | 5 | Scopes | `gmail.readonly`, `calendar.events.readonly`, `tasks`, plus `openid` and `email`. Ask only for the connectors the user turns on (Section 4) |
 | 6 | Tokens | Refresh token and OAuth client in the macOS keychain, read only by the shell. The shell sends every Google request, as for the model key in 0009. The background process never holds a Google token. A `no-keychain` build has no Google sign-in at all (Section 5) |
@@ -44,7 +44,7 @@ Everything below lives in the encrypted local store (TD 3.4). Nothing goes into 
 Notes:
 
 - Mail bodies exist only in the background process's memory during extraction and in the preview. A crash dump could still contain one. That risk is accepted for the prototype.
-- The keyed hash (HMAC-SHA-256 with a key kept beside the store key) lets the calendar match a meeting to a follow-up by sender without keeping the address. It is not reversible without the key, but anyone holding the store key and a guessed address can test it.
+- The keyed hash (HMAC-SHA-256 with a key held as its own keychain item, read only by the shell; connectors are not compiled into a `no-keychain` build, so no key file exists there) lets the calendar match a meeting to a follow-up by sender without keeping the address. It is not reversible without the key, but anyone holding the store key and a guessed address can test it.
 - The follow-up `dedupe_key` becomes `followup:gmail:<account>:<thread>:<message>`, adding the account, because thread ids are per mailbox.
 - Audit records for connectors carry no values. This differs from replay approvals, which store approved values (decision 0005). It keeps the hash chain intact when a disconnect deletes derived data.
 
@@ -53,7 +53,7 @@ Notes:
 All filters are code, run in the background process, and run before any text reaches the model adapter. A failed filter drops the **whole thread**. Over-dropping is the safe error.
 
 1. **Read window.** Only messages received on or after the start of the connect day, local time. Spam, Trash and drafts are never fetched. Attachments are never fetched.
-2. **Address filter.** Every address in From, Sender, Reply-To, To, Cc and Bcc, and every address-shaped string in the subject and the text of the body, in every message of the thread. Drop if any domain is `gov.sg` or `edu.sg` or ends in `.gov.sg` or `.edu.sg`, or matches a domain on the user's list (exact or subdomain). The two fixed suffixes cannot be removed. The user's list starts empty. The same check refuses, at sign-in, an account whose own address it would block, whatever its label.
+2. **Address filter.** Every address in From, Sender, Reply-To, To, Cc and Bcc, and every address-shaped string in the subject and in every text part of the body, HTML parts included, in every message of the thread. Drop if any domain is `gov.sg` or `edu.sg` or ends in `.gov.sg` or `.edu.sg`, or matches a domain on the user's list (exact or subdomain). The two fixed suffixes cannot be removed. The user's list starts empty. The same check refuses, at sign-in, an account whose own address it would block, whatever its label.
 3. **Marking filter.** Case-insensitive, whole-word match in the subject or body of any message: `Restricted`, `Official (Closed)` and its spellings without brackets or with a hyphen, `Sensitive` (which also catches Sensitive Normal and Sensitive High), and, **recommended**, `Confidential` and `Secret` (which also catches Top Secret). This settles the item #174 left open. It will drop mail with a "this email is confidential" footer. The preview counts show how much.
 4. **Bulk filter.** Drop if any message has a `List-Id` or `List-Unsubscribe` header, `Precedence: bulk`, `list` or `junk`, or `Auto-Submitted` other than `no`, or a Gmail category other than Primary (`CATEGORY_PROMOTIONS`, `CATEGORY_SOCIAL`, `CATEGORY_UPDATES`, `CATEGORY_FORUMS`).
 5. **Preview.** Before the first model call for a connection, show the exact text that would be sent for the first batch, with counts dropped by each filter. Nothing is sent until the user confirms.
@@ -91,7 +91,7 @@ Mail that arrives between events waits, so a morning summary can miss it (TD 2E)
 
 ## 4. Sign-in, the Google app and scopes
 
-**Sign-in.** OAuth in the system browser with PKCE (S256) and a loopback redirect to `127.0.0.1` on a random port. Google says custom URI schemes "are no longer supported" and loopback is "the recommended mechanism" for desktop apps. The shell opens the loopback listener only for one sign-in: it accepts one request, checks `state`, and closes after it or after 5 minutes. This is an exception to 0009 item 5 ("Neither side opens a listening port") for the shell only, during a sign-in. The background process still opens no port.
+**Sign-in.** OAuth in the system browser with PKCE (S256) and a loopback redirect to `127.0.0.1` on a random port. Google's native-app page says custom URI schemes are no longer supported for Android and Chrome apps, and recommends a loopback redirect for desktop apps. The shell opens the loopback listener only for one sign-in: it binds to `127.0.0.1` only, accepts one request that carries the right `state`, and closes after it or after 5 minutes. A request with the wrong `state` is ignored and does not use up the one accept. This is an exception to 0009 item 5 ("Neither side opens a listening port") for the shell only, during a sign-in. The background process still opens no port.
 
 **The Google app (#180).** Recommended: a **Personal** OAuth project, created by Shin, one per Google account he connects.
 
@@ -120,14 +120,18 @@ Users can untick scopes on Google's consent screen. The shell reads the `scope` 
 
 1. **Keychain, read only by the shell.** One keychain item per connected Google account holds the refresh token, the OAuth client id and secret it was issued to, and the granted scopes, all in the item's secret data. Its attributes carry an opaque connection id, never the address. The service name differs from the officer store's and from the model key's (0009).
 2. **The OAuth client is typed in by Shin** in a native prompt, never in the web view, never committed, never in arguments, environment variables or files. Google treats a desktop client secret as not confidential ("Desktop apps are public clients and cannot keep secrets confidential"), but the repo treats it as a credential (#180).
-3. **The shell sends every Google request.** The background process builds a request (connection id, method, path, query, body). The shell checks it against a fixed allowlist, adds the access token, and sends it over HTTPS with no redirects followed. It returns status and body only. The access token lives in the shell's memory and is never written down. This reuses the relay built for 0009.
+3. **The shell sends every Google request.** The background process builds a request (connection id, method, path, query, body). The shell checks method, host, path and, for a write, the body fields against a fixed allowlist, adds the access token, and sends it over HTTPS with no redirects followed. It returns status and body only. The access token lives in the shell's memory and is never written down. Decision 0009's relay is not built yet (#168 is open), so #173 builds the shell relay and its allowlist, and #168 reuses it.
 
-   | Host | Methods allowed |
+   | Host and path | Allowed |
    |---|---|
-   | `gmail.googleapis.com` | GET |
-   | `www.googleapis.com/calendar/v3` | GET |
-   | `tasks.googleapis.com` | GET, POST, PATCH; DELETE only with a one-use approval the shell issued (Section 6) |
+   | `gmail.googleapis.com/gmail/v1/users/me/` `messages`, `threads`, `history`, `profile` | GET only |
+   | `www.googleapis.com/calendar/v3/` `calendars/{id}/events`, `calendarList` | GET only |
+   | `tasks.googleapis.com/tasks/v1/` `lists/{linked list}/tasks` and `tasks/{id}` | GET; POST (insert); PATCH with only the fields `title`, `notes`, `due`, `status`. Any other field, including `deleted` and `hidden`, is refused |
+   | the same host, `DELETE tasks/{id}` | Only with a one-use approval the shell issued (Section 6) |
+   | `clear`, `move`, any write to `tasklists`, any other path or host | Refused |
    | `oauth2.googleapis.com` (token, revoke) | Shell only. The background process cannot ask for these |
+
+   The rule is the pair of method and path with the field list, not the method alone. A test sends `POST .../clear`, `PATCH {"deleted":true}` and a `move` and checks each is refused with no request leaving the shell. If the shell cannot be made to hold this, drop the claim in Section 6 that the delete rule holds even if the background process is wrong.
 
 4. **The web view never holds a token** and learns only whether an account is connected.
 5. **`no-keychain` builds (decision 0016) have no Google sign-in.** The sign-in and token code is not compiled into a `no-keychain` build, as `own-key` is not. Such a build can run only the fake provider, whose made-up tokens stay in memory. A test checks that a `no-keychain` build has no Google sign-in.
@@ -163,7 +167,7 @@ TD 2E's table stands. This record adds how the hard parts work.
 - **Limited Use.** Data from these scopes may be used only to provide user-facing features. Humans may not read it except with the user's agreement, for security or for law. This repo's rule already bans putting real mail in issues, PRs or fixtures.
 - **No training.** Workspace data may not be used to "create, train, or improve" a machine learning or AI model. #179 must confirm the model account's terms say the provider does not train on inputs.
 - **Tokens encrypted at rest**, deletion requests honoured, and protection against prompt injection are required by Google's Workspace developer policy. Sections 5, 6 and TD 2I cover them.
-- **Workspace AI Tools Addendum (from 1 Feb 2027).** It applies to any "GWS Access Tool", which includes an "application" or a "service employing an AI model" that gets user data through a Workspace API. Clause 1 says such a tool "must use a Google MCP where the GWS Access Tool is or is driven by an AI Agent, an AI Harness or an AI model or service employing an AI model." Google runs remote MCP servers for Gmail, Calendar and Tasks. The text gives no single-user or personal-use exemption, and does not say whether code that calls the API and then sends filtered text to a model is "driven by" a model. It also bars keeping user data after the tool is disconnected (clause 2(d)), which Section 6 already does.
+- **Workspace AI Tools Addendum (from 1 Feb 2027).** It applies to any "GWS Access Tool", which includes an "application" or a "service employing an AI model" that gets user data through a Workspace API. Clause 1 says such a tool "must use a Google MCP where the GWS Access Tool is or is driven by an AI Agent, an AI Harness or an AI model or service employing an AI model." Google runs remote MCP servers for Gmail, Calendar and Tasks. The text gives no single-user or personal-use exemption, and does not say whether code that calls the API and then sends filtered text to a model is "driven by" a model. It also bars keeping user data after the tool is disconnected (clause 2(d)), which Section 6 already does. The 1 Feb 2027 date comes from Google's tools-safety page, not from the Addendum text. The verifier also reports that page says internal agentic use cases are not required to use MCP; confirm that wording before relying on it, since whether a single-user app the author builds counts as internal is not settled.
   **Recommended:** assume it applies. Keep the transport behind the connector's `sync()` and `push()`, so the REST calls can be replaced by calls to Google's MCP servers without changing stored data, filters or rules. #173 builds against the fake provider either way. #179 records the position before any real account connects.
 
 ## What Google's documentation says
@@ -202,7 +206,7 @@ Checked 10 Dec 2026. Quotes are verbatim.
 
 - Only Shin uses the prototype, with his own personal Google accounts. No work account connects (work stays off, PRD X-1).
 - A Personal project can hold a desktop OAuth client with a loopback redirect. Google's MCP page mentions desktop clients for single-user setups but does not say so for Personal mode outright. If it cannot, use the Testing fallback.
-- The shell's relay from 0009 can carry Google requests with a per-host allowlist without a new dependency.
+- The shell can carry Google requests through a relay with a per-host, per-path allowlist without a new dependency. The relay is built in #173, since 0009's is not built yet.
 - Revoking one token ends every grant to the project for that user, as Google's wording suggests. If it turns out to be per token, rule 6.3 still works and is only more cautious than needed.
 
 ## Still open
@@ -223,6 +227,7 @@ Once accepted, a docs follow-up updates:
 - TD 9, "Connector tokens": read only by the shell.
 - TD 15: "Do Gmail testing-mode access and token expiry work as assumed?" is answered by this record. Add the AI Tools Addendum as an open question blocking real data.
 - Decision 0009 item 5: the shell may open a loopback listener for one sign-in.
+- Decision 0009 item 7 says the model route is for chat only. Mail extraction (#174) also uses it, so item 7 is widened to name it, under the filters in Section 2.
 
 ## Consequences
 
@@ -233,4 +238,5 @@ Once accepted, a docs follow-up updates:
 - **#177** and **#178** build Section 7 and the delete rules in Section 6, with the crash test and the shell's refusal of an unapproved delete.
 - **#179** adds the AI Tools Addendum position and the model account's no-training term to its checks.
 - **#180** creates a Personal project per account, or a Testing project if Personal cannot take a desktop client, and runs the day-8 token check.
+- **#262** (meeting notes) is not a Google connector. Its token, filters and allowed hosts are not covered here, so it needs an amendment to this record, or its own record, before it is built.
 - Every connector PR is `risk:high` (CLAUDE.md rule 4). Real data waits for #179, #195 and Shin's line-by-line review.
