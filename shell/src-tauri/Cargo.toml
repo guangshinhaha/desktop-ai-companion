@@ -38,6 +38,14 @@ libc = "0.2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 pdf-extract = "0.12.1"
 
+# The wake observer (#164). All four are already in Cargo.lock; app-kit's default features stay off so
+# nothing new is pulled in.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+block2 = "0.6.2"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSNotification", "NSOperation", "NSString", "block2"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace"] }
+
 [profile.release]
 opt-level = "s"
 lto = true

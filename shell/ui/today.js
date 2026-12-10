@@ -46,6 +46,9 @@
       expand: () => invoke("expand_canvas"),
       list: () => invoke("items_list"),
       act: (id, action, until) => invoke("item_act", { id, action, until }),
+      repeat: (id, every) => invoke("todo_repeat", { id, every }),
+      muted: () => invoke("rules_muted"),
+      unmute: (rule, subject) => invoke("rule_unmute", { rule, subject }),
     };
   }
 
@@ -53,6 +56,7 @@
     // ui: { root, now }
     const now = ui.now || (() => new Date());
     let rows = null; // null until the list has been read
+    let muted = []; // the series the officer has muted (#164), read with the list
     let view = "today";
     let problem = "";
     const acted = new Map(); // id -> what was just done, kept on its row until the next read
@@ -76,12 +80,50 @@
       const mine = ++reads;
       let read;
       try { read = (await api.list()) || []; } catch (e) { read = null; }
+      let mutedRead = null;
+      try { mutedRead = (await api.muted()) || []; } catch (e) { mutedRead = null; }
       if (mine !== reads) return; // a later read is on its way
       rows = read;
+      if (mutedRead !== null) muted = mutedRead;
       acted.clear();
       if (!keepProblem) problem = "";
       if (read === null) problem = "Could not read your list. Close the canvas and open it again.";
       draw();
+    }
+
+    async function loadMuted() {
+      try { muted = (await api.muted()) || []; } catch (e) { /* the line stays as it was */ }
+    }
+
+    async function repeat(r, every) {
+      if (!every || busy.has(r.id)) return;
+      busy.add(r.id);
+      try {
+        await api.repeat(r.id, every);
+        problem = "";
+        await refresh();
+      } catch (e) {
+        problem = "Could not make that repeat. The list shows where things stand.";
+        await refresh(true);
+      } finally {
+        busy.delete(r.id);
+      }
+    }
+
+    async function unmute(m) {
+      const key = `unmute:${m.rule}:${m.subject}`;
+      if (busy.has(key)) return;
+      busy.add(key);
+      try {
+        await api.unmute(m.rule, m.subject);
+        problem = "";
+        await refresh();
+      } catch (e) {
+        problem = "Could not unmute that. The list shows where things stand.";
+        await refresh(true);
+      } finally {
+        busy.delete(key);
+      }
     }
 
     async function act(r, action) {
@@ -93,13 +135,49 @@
         problem = "";
         // Undo and accept move the row elsewhere. The others stay put, so Undo is where the press was.
         if (action === "undo" || action === "accept") await refresh();
-        else { acted.set(r.id, { state: result.state, until }); draw(); }
+        else {
+          acted.set(r.id, { state: result.state, until });
+          // A dismissal can be the second in a row. The list is not read again, so ask on its own,
+          // and the row keeps its Undo.
+          if (r.kind === "task_due" && action === "dismiss") await loadMuted();
+          draw();
+        }
       } catch (e) {
         problem = "Could not do that. The list shows where things stand.";
         await refresh(true);
       } finally {
         busy.delete(r.id);
       }
+    }
+
+    function repeatControl(r) {
+      const select = el("select", "", { "aria-label": `Repeat: ${r.title}` });
+      select.replaceChildren(el("option", "Repeat…", { value: "" }), el("option", "Every week", { value: "weekly" }), el("option", "Every month", { value: "monthly" }));
+      select.addEventListener("change", () => repeat(r, select.value));
+      return select;
+    }
+
+    function mutedLine(m) {
+      const line = el("div", "", { class: "muted-line" });
+      line.replaceChildren(
+        el("p", `Muted: ${m.title}`, { class: "title" }),
+        button("Undo", () => unmute(m), { "aria-label": `Undo: muted ${m.title}` }),
+      );
+      return line;
+    }
+
+    function settings() {
+      const list = el("ul");
+      list.replaceChildren(...muted.map((m) => {
+        const li = el("li", "", { "data-state": "muted" });
+        const words = el("div", "", { class: "words" });
+        words.replaceChildren(el("p", m.title, { class: "title" }), el("p", m.every === "monthly" ? "Repeats every month" : "Repeats every week", { class: "facts" }));
+        const steps = el("div", "", { class: "steps" });
+        steps.replaceChildren(button("Unmute", () => unmute(m), { "aria-label": `Unmute: ${m.title}` }));
+        li.replaceChildren(words, steps);
+        return li;
+      }));
+      return [el("h2", "Muted reminders"), ...(muted.length ? [list] : [el("p", "Nothing is muted", { class: "empty" })])];
     }
 
     function item(r) {
@@ -123,6 +201,8 @@
       else steps = state === "expired" ? [] : [step("Undo", "undo")];
       const words = el("div", "", { class: "words" });
       words.replaceChildren(el("p", r.title, { class: "title" }), el("p", facts.join(" · "), { class: "facts" }));
+      // Only a to-do of yours can start repeating; a repeating item is already a series.
+      if (!just && r.kind === "todo" && r.owner === "me" && (state === "open" || state === "snoozed")) steps.push(repeatControl(r));
       const controls = el("div", "", { class: "steps" });
       controls.replaceChildren(...steps);
       const li = el("li", "", { "data-state": state });
@@ -139,10 +219,12 @@
     function draw() {
       const tab = (name, label) => button(label, () => { view = name; draw(); refresh(); }, { "aria-pressed": String(view === name) });
       const tabs = el("div", "", { class: "tabs" });
-      tabs.replaceChildren(tab("today", "Today"), tab("tasks", "Tasks"));
+      tabs.replaceChildren(tab("today", "Today"), tab("tasks", "Tasks"), tab("settings", "Settings"));
       const body = [];
       if (problem) body.push(el("p", problem, { class: "problem", role: "alert" }));
-      if (rows !== null) {
+      if (view === "settings") body.push(...settings());
+      else if (rows !== null) {
+        body.push(...muted.map(mutedLine));
         const shown = view === "today" ? groups(rows, now()) : sections(rows).filter((s) => s.title !== "Closed" || s.rows.length);
         if (view === "today" && !shown.length) body.push(el("p", EMPTY, { class: "empty" }));
         body.push(...shown.flatMap(group));

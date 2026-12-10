@@ -133,7 +133,7 @@ A rule is a pure function from a snapshot of the store and the current time to t
 
 **A deliberate stop is quiet, but a due date is not.** When the user stopped a run or rejected an approval, the unfinished item appears in the list and sends no notification about the stop. Earlier steps may have acted, so the list still shows it. A divergence, an error or a crash sends one. Hiding an item never silences a due time: each new `task_due` period still notifies, through the shown item, even when that item is a quiet one. `check_row` always notifies.
 
-**Schedules.** A schedule belongs to a task or to a to-do series. Setting one on a typed to-do creates the series from it. Each period has its own item, keyed by subject and date.
+**Schedules.** A schedule belongs to a task or to a to-do series. Setting one on a typed to-do creates the series from it. Each period has its own item, keyed by subject and date. A to-do series is stored as JSON in `rule_state.schedule` (with its title and classification), and the to-do it was made from expires into its series.
 
 The patterns, exactly:
 
