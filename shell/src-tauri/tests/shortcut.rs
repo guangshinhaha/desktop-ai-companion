@@ -2,9 +2,10 @@
 //! system-wide shortcut, so this runs headless: what is tested is the order the shell takes the run slot
 //! and the shortcut in. No window, no network.
 
-use companion_shell::progress::{begin_run, end_run, ActiveRun, Progress, StopKey};
+use companion_shell::progress::{begin_run, end_row, end_run, with_slot, ActiveRun, Progress, Slot, StopKey};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 fn progress(run: &str) -> Progress {
@@ -37,9 +38,11 @@ impl StopKey for Fake<'_> {
     }
 }
 
-fn live(slot: &Mutex<Option<ActiveRun>>) -> bool {
+fn live(slot: &Mutex<Option<ActiveRun>>) -> (bool, bool) {
     // `try_lock`: the real unregister waits for the main thread, which takes this lock, so it must be free.
-    slot.try_lock().expect("the slot lock is held while the shortcut is let go of").as_ref().is_some_and(|r| r.is_live())
+    let g = slot.try_lock().expect("the slot lock is held while the shortcut is let go of");
+    let r = g.as_ref();
+    (r.is_some_and(|r| r.holds_slot()), r.is_some_and(|r| r.is_live()))
 }
 
 #[test]
@@ -49,15 +52,15 @@ fn the_ending_run_keeps_the_slot_until_it_has_let_go_of_the_shortcut() {
     let key = Fake {
         during_unregister: Some(Box::new(|k| {
             // A run that starts now is refused, so it cannot register into the gap and lose its handler.
-            seen.set(Some((live(&slot), begin_run(&slot, progress("next"), k, || ()).is_err())));
+            seen.set(Some((live(&slot).0, live(&slot).1, begin_run(&slot, progress("next"), k, || ()).is_err())));
         })),
         ..Fake::default()
     };
     begin_run(&slot, progress("first"), &key, || ()).unwrap();
     end_run(&slot, &finished(), &key);
-    assert_eq!(seen.get(), Some((true, true)), "(slot still live, next run refused) while unregistering");
+    assert_eq!(seen.get(), Some((true, false, true)), "(slot held, run over, next run refused) while unregistering");
     assert_eq!(*key.calls.borrow(), ["register", "unregister"]);
-    assert!(!live(&slot));
+    assert!(!live(&slot).0);
 }
 
 #[test]
@@ -80,4 +83,71 @@ fn a_shortcut_that_cannot_be_registered_shows_the_warning() {
     key.registered.set(true); // another app holds it
     begin_run(&slot, progress("run"), &key, || ()).unwrap();
     assert_eq!(slot.lock().unwrap().as_ref().unwrap().progress.view()["shortcut"], false);
+}
+
+fn press_stop(slot: &Slot) -> bool {
+    with_slot(slot, |s| {
+        let r = s.as_mut().unwrap();
+        r.stop();
+        r.stop_requested()
+    })
+}
+
+fn view(slot: &Slot) -> Value {
+    slot.lock().unwrap().as_ref().unwrap().progress.view()
+}
+
+fn executor_gone() -> Result<Value, String> {
+    Err("the executor ended before the run finished".into())
+}
+
+#[test]
+fn a_stop_pressed_before_the_end_is_recorded_stops_the_next_list_row() {
+    let slot = Mutex::new(None);
+    let key = Fake::default();
+    let flag = AtomicBool::new(false);
+    begin_run(&slot, progress("row"), &key, || ()).unwrap();
+    assert!(press_stop(&slot));
+    end_row(&slot, &executor_gone(), &key, &flag);
+    assert!(flag.load(Ordering::SeqCst));
+    assert_eq!(view(&slot)["state"], "stopped");
+}
+
+#[test]
+fn a_stop_pressed_while_the_shortcut_is_let_go_of_is_accepted_only_if_it_stops_the_next_row() {
+    let slot = Mutex::new(None);
+    let accepted = Cell::new(None);
+    let key = Fake { during_unregister: Some(Box::new(|_| accepted.set(Some(press_stop(&slot))))), ..Fake::default() };
+    let flag = AtomicBool::new(false);
+    begin_run(&slot, progress("row"), &key, || ()).unwrap();
+    end_row(&slot, &executor_gone(), &key, &flag);
+    assert_eq!(accepted.get(), Some(flag.load(Ordering::SeqCst)), "a Stop that was accepted must stop the next row");
+}
+
+#[test]
+fn a_stop_pressed_while_the_shortcut_is_let_go_of_is_refused_and_not_reported_as_stopped() {
+    let slot = Mutex::new(None);
+    let accepted = Cell::new(None);
+    let key = Fake { during_unregister: Some(Box::new(|_| accepted.set(Some(press_stop(&slot))))), ..Fake::default() };
+    let flag = AtomicBool::new(false);
+    begin_run(&slot, progress("row"), &key, || ()).unwrap();
+    end_row(&slot, &executor_gone(), &key, &flag);
+    assert_eq!(accepted.get(), Some(false), "the run was already over");
+    let v = view(&slot);
+    assert_eq!(v["state"], "ended");
+    assert_eq!(v["report"]["outcome"], "ended");
+    assert!(!flag.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_late_stop_leaves_a_finished_run_finished() {
+    let slot = Mutex::new(None);
+    let accepted = Cell::new(None);
+    let key = Fake { during_unregister: Some(Box::new(|_| accepted.set(Some(press_stop(&slot))))), ..Fake::default() };
+    let flag = AtomicBool::new(false);
+    begin_run(&slot, progress("row"), &key, || ()).unwrap();
+    end_row(&slot, &finished(), &key, &flag);
+    assert_eq!(accepted.get(), Some(false));
+    assert_eq!(view(&slot)["state"], "finished");
+    assert!(!flag.load(Ordering::SeqCst));
 }

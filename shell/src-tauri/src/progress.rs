@@ -365,15 +365,23 @@ pub struct ActiveRun {
     pub handle: Option<RunHandle>,
     /// Stop pressed before the handle existed. Honoured the moment it does.
     pub stop_wanted: bool,
+    /// The run is over but its shortcut is still being let go of, so the slot stays taken (#140).
+    pub releasing: bool,
 }
 
 impl ActiveRun {
     pub fn new(progress: Progress) -> Self {
-        ActiveRun { progress, handle: None, stop_wanted: false }
+        ActiveRun { progress, handle: None, stop_wanted: false, releasing: false }
     }
 
+    /// The run has not ended: a Stop is still accepted.
     pub fn is_live(&self) -> bool {
         !self.progress.is_over()
+    }
+
+    /// The slot is taken: the run is live, or over but still letting go of its shortcut. The next run is refused.
+    pub fn holds_slot(&self) -> bool {
+        self.is_live() || self.releasing
     }
 
     /// True once the officer has asked to stop, whether or not the executor has been told yet.
@@ -397,15 +405,17 @@ impl ActiveRun {
         }
     }
 
-    pub fn stop(&mut self) {
+    /// Whether the Stop was accepted: false once the run's end is recorded.
+    pub fn stop(&mut self) -> bool {
         if !self.is_live() {
-            return;
+            return false;
         }
         self.progress.note_stop_asked();
         match &self.handle {
             Some(h) => h.stop(),
             None => self.stop_wanted = true,
         }
+        true
     }
 
     pub fn attach(&mut self, h: RunHandle) {
@@ -437,7 +447,7 @@ pub trait StopKey {
 /// run's shortcut alone. `guard` is made as soon as the slot is ours, so a panic after it can give it back.
 pub fn begin_run<G>(slot: &Slot, progress: Progress, key: &impl StopKey, guard: impl FnOnce() -> G) -> Result<G, String> {
     let taken = with_slot(slot, |s| {
-        if s.as_ref().is_some_and(|r| r.is_live()) {
+        if s.as_ref().is_some_and(|r| r.holds_slot()) {
             return true;
         }
         *s = Some(ActiveRun::new(progress));
@@ -457,19 +467,38 @@ pub fn begin_run<G>(slot: &Slot, progress: Progress, key: &impl StopKey, guard: 
     Ok(guard)
 }
 
-/// Lets go of the shortcut, then ends the run in the slot with this result and drops the executor's controls.
+/// Ends the run in the slot with this result, drops the executor's controls, then lets go of the shortcut.
+/// Returns whether a Stop was accepted before the end was recorded.
 ///
-/// The order matters. The plugin releases a shortcut from macOS before it drops its handler entry, so a run
-/// that registered in between would lose its handler and have a dead shortcut with no warning (#140). The run
-/// stays live, and `begin_run` refuses the next one, until `unregister` has returned.
-pub fn end_run(slot: &Slot, result: &Result<Value, String>, key: &impl StopKey) {
+/// The end is recorded first, in one locked step that also reads whether a Stop was accepted: a Stop pressed
+/// before it counts, and one pressed after it is refused and cannot relabel the outcome (#220). The shortcut is
+/// let go of next, with the slot unlocked. The plugin releases a shortcut from macOS before it drops its handler
+/// entry, so a run that registered in between would lose its handler and have a dead shortcut with no warning
+/// (#140). `releasing` keeps the slot taken, and `begin_run` refuses the next run, until `unregister` has returned.
+pub fn end_run(slot: &Slot, result: &Result<Value, String>, key: &impl StopKey) -> bool {
+    let asked = with_slot(slot, |s| {
+        s.as_mut().map(|r| {
+            let asked = r.stop_requested();
+            r.progress.finish(result);
+            r.handle = None;
+            r.releasing = true;
+            asked
+        })
+    });
     key.unregister();
     with_slot(slot, |s| {
         if let Some(r) = s.as_mut() {
-            r.progress.finish(result);
-            r.handle = None;
+            r.releasing = false;
         }
     });
+    asked.unwrap_or(false)
+}
+
+/// The end of a list row: `end_run`, and the list's flag is set if the officer's Stop came before the end.
+pub fn end_row(slot: &Slot, result: &Result<Value, String>, key: &impl StopKey, stop_next: &AtomicBool) {
+    if end_run(slot, result, key) {
+        stop_next.store(true, Ordering::SeqCst);
+    }
 }
 
 #[cfg(test)]
@@ -481,6 +510,34 @@ mod tests {
             { "id": "s1", "say": "Type into Full name" },
             { "id": "s2", "say": "Type into Email" },
             { "id": "s3", "say": "Press Create account" } ] })
+    }
+
+    #[test]
+    fn a_stop_pressed_after_the_end_is_recorded_is_refused_and_tells_the_executor_nothing() {
+        struct Key<'a>(&'a Slot, std::cell::Cell<Option<bool>>);
+        impl StopKey for Key<'_> {
+            fn register(&self) -> bool {
+                true
+            }
+            fn unregister(&self) {
+                self.1.set(Some(with_slot(self.0, |s| s.as_mut().unwrap().stop())));
+            }
+        }
+        let h = RunHandle {
+            writer: SharedWriter::new(Vec::<u8>::new()),
+            stop_asked: Arc::default(),
+            ended: Arc::default(),
+            kill: Arc::new(|| {}),
+            grace: Duration::ZERO,
+        };
+        let slot: Slot = Mutex::new(None);
+        let key = Key(&slot, std::cell::Cell::new(None));
+        begin_run(&slot, Progress::new("run_1", &task()), &key, || ()).unwrap();
+        with_slot(&slot, |s| s.as_mut().unwrap().attach(h.clone()));
+        let asked = end_run(&slot, &Err("gone".into()), &key);
+        assert_eq!(key.1.get(), Some(false), "refused: the run's end is already recorded");
+        assert!(!asked);
+        assert!(!h.stop_asked(), "no stop is sent to an executor that has ended");
     }
 
     #[test]
