@@ -10,6 +10,8 @@ use std::path::Path;
 #[cfg(all(feature = "own-key", feature = "no-keychain"))]
 compile_error!("`no-keychain` keeps the store key in a file; `own-key` needs the keychain. Build one or the other (decision 0016).");
 
+#[cfg(feature = "prototype")]
+mod connections;
 mod items;
 #[cfg(any(test, feature = "no-keychain"))]
 mod keyfile;
@@ -18,6 +20,8 @@ mod rules;
 #[cfg(feature = "no-keychain")]
 pub use keyfile::KeyFile;
 pub use items::*;
+#[cfg(feature = "prototype")]
+pub use connections::{access_words, valid_connection_id, Connection as Account, Label};
 pub use notify::NotifyRun;
 pub use rules::MutedRule;
 
@@ -291,7 +295,7 @@ pub struct AuditEntry<'a> {
 }
 
 /// The events of TD 7.2, plus the one the store writes for itself. `append_event` accepts nothing else.
-pub const AUDIT_EVENTS: [&str; 12] = [
+pub const AUDIT_EVENTS: [&str; 17] = [
     "run_started",
     "approved",
     "rejected",
@@ -304,6 +308,11 @@ pub const AUDIT_EVENTS: [&str; 12] = [
     "task_shared",
     "task_handed_over",
     "audit_purged",
+    "connector_connected",
+    "connector_refused",
+    "connectors_paused",
+    "connectors_resumed",
+    "connector_removed",
 ];
 
 /// A step id as the task schema writes it: `s` and digits (`schema/task.v1.json`). Nothing else is stored.
@@ -369,6 +378,8 @@ impl Store {
         store.migrate_verification()?;
         store.migrate_items()?;
         store.migrate_notify()?;
+        #[cfg(feature = "prototype")]
+        store.migrate_connections()?;
         drop(lock);
         Ok(store)
     }
