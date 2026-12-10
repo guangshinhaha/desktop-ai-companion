@@ -72,6 +72,8 @@
     let flow = null; // a question the companion has asked and is waiting on (task offer, inputs, learn)
     let officer = null; // who approves steps in a run; asked once, kept in memory only
     let lastRequest = null; // which path the latest request took, for "what did you do?"
+    let todoLine = ""; // the line that started the to-do now being asked about
+    let handed = "null"; // the card last handed to the shell, as JSON, so it is sent only when it changes
 
     function el(tag, text, attrs) {
       const e = doc.createElement(tag);
@@ -93,6 +95,54 @@
       ui.log.replaceChildren(...nodes);
       ui.log.scrollTop = ui.log.scrollHeight;
       if (turns.length) open();
+      handOver();
+    }
+
+    // The canvas closes when it loses focus, and this page goes with it. A to-do card still waiting for an
+    // answer is handed to the shell, which keeps it in memory only (#243). Sent only when it changes, so
+    // streamed chat chunks cost no call.
+    function pendingCard() {
+      if (!flow || !flow.kind.startsWith("todo_")) return null;
+      return {
+        kind: flow.kind,
+        line: todoLine,
+        title: flow.title || "",
+        due: flow.due === undefined ? null : flow.due,
+        dated: !!flow.dated,
+        typed: (lastRequest && lastRequest.typed) || null,
+        classification: classification(),
+      };
+    }
+
+    function handOver() {
+      if (!api.pendingSet) return;
+      const card = pendingCard();
+      const key = JSON.stringify(card);
+      if (key === handed) return;
+      handed = key;
+      try {
+        Promise.resolve(api.pendingSet(card)).catch(() => { handed = undefined; });
+      } catch (e) {
+        handed = undefined;
+      }
+    }
+
+    /** A reopened canvas takes back the card it was showing when it closed, if the shell kept one. */
+    async function restore() {
+      let c = null;
+      try { c = api.pendingGet ? await api.pendingGet() : null; } catch (e) { c = null; }
+      if (!c || flow || turns.length || busy) return false;
+      if (c.classification) ui.select.value = c.classification;
+      todoLine = c.line;
+      lastRequest = { path: "todo", state: "waiting", typed: c.typed };
+      turns.push({ role: "user", text: c.line });
+      if (c.kind === "todo_duplicate") {
+        flow = { kind: "todo_duplicate", title: c.title, due: c.due, dated: true };
+        reply("You already have this.");
+      } else {
+        askTodo({ title: c.title, due: c.due, dated: c.dated });
+      }
+      return true;
     }
 
     function say(text, alert) {
@@ -308,6 +358,7 @@
     function startTodo(todo, text) {
       // `typed` is the line as written, kept while it can still go to chat: not for "remind me".
       lastRequest = { path: "todo", state: "waiting", typed: !todo.remindMe && todo.title ? text : null };
+      todoLine = text;
       turns.push({ role: "user", text });
       askTodo({ title: todo.title, due: todo.due, dated: todo.recognised && !todo.needsTime });
     }
@@ -517,6 +568,7 @@
     return {
       ask: () => ask(),
       sendDoc,
+      restore,
       /** A file dropped on the canvas. Extraction happens on this machine; then a summary is asked for. */
       async drop(paths) {
         if (busy || !paths || !paths.length) return false;
@@ -535,6 +587,7 @@
       /** The classification changed. A waiting document goes now. */
       async classificationChanged() {
         say("");
+        handOver(); // a waiting card is added at the level picked now
         if (pendingDoc && classification()) return sendDoc();
         return false;
       },
@@ -547,6 +600,8 @@
     return {
       expand: () => invoke("expand_canvas"),
       todoAdd: ({ title, dueAt, classification, allowDuplicate }) => invoke("todo_add", { title, dueAt, classification, allowDuplicate }),
+      pendingGet: () => invoke("todo_pending_get"),
+      pendingSet: (card) => invoke("todo_pending_set", { card }),
       async send(classification, messages, onChunk) {
         const ch = new Channel();
         ch.onmessage = (m) => m && typeof m.text === "string" && onChunk(m.text);
@@ -596,9 +651,10 @@
       const invoke = tauri.core.invoke;
       const d = root.document;
       const ui = { input: d.getElementById("ask"), select: d.getElementById("classification"), log: d.getElementById("log"), status: d.getElementById("status"), notice: d.getElementById("notice") };
-      loadProfile(d, ui, invoke);
       const today = root.CompanionToday.createToday(d, root.CompanionToday.todayApi(invoke), { root: d.getElementById("today") });
       const chat = createChat(d, tauriApi(invoke, tauri.core.Channel), ui, { onTodoAdded: () => today.refresh() });
+      // The levels are in the select before a held card picks one of them.
+      loadProfile(d, ui, invoke).then(() => chat.restore());
       ui.input.addEventListener("keydown", (e) => {
         if (e.key === "Enter" && !e.isComposing) chat.ask();
       });

@@ -271,7 +271,8 @@ test("an answered, cancelled or dropped card is cleared in the shell", async () 
   assert.equal(lastPending(added), null);
   const cancelled = todos();
   await cancelled.say("tomorrow 3pm");
-  await cancelled.press("Cancel");
+  assert.equal(lastPending(cancelled).kind, "todo_title");
+  await cancelled.say("cancel");
   assert.equal(lastPending(cancelled), null);
   const chatted = todos();
   await chatted.say("send the made-up return tomorrow 3pm");

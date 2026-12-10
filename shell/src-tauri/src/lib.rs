@@ -11,6 +11,7 @@ pub mod listrun;
 pub mod progress;
 pub mod recording;
 pub mod notes;
+pub mod pending;
 pub mod reuse;
 pub mod review;
 pub mod router;
@@ -151,8 +152,8 @@ async fn items_list() -> Result<Vec<serde_json::Value>, String> {
 
 /// Adds a to-do the officer typed and confirmed. No model and no network.
 #[tauri::command]
-async fn todo_add(title: String, due_at: Option<i64>, classification: String, allow_duplicate: bool) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+async fn todo_add(session: tauri::State<'_, Session>, title: String, due_at: Option<i64>, classification: String, allow_duplicate: bool) -> Result<serde_json::Value, String> {
+    let added = tauri::async_runtime::spawn_blocking(move || {
         // A key of its own each time, so "add anyway" makes a second item.
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -163,7 +164,23 @@ async fn todo_add(title: String, due_at: Option<i64>, classification: String, al
         added
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    // Cleared here, not by the page: the canvas may close while the add runs (#243).
+    session.pending.clear_if_added(&added);
+    Ok(added)
+}
+
+/// The to-do card the canvas was showing when it closed, if there is one (#243). Memory only.
+#[tauri::command]
+fn todo_pending_get(session: tauri::State<Session>) -> Option<serde_json::Value> {
+    session.pending.get().map(|card| card.to_json())
+}
+
+/// The canvas hands over the card it is waiting on, or `null` when there is none (#243).
+#[tauri::command]
+fn todo_pending_set(session: tauri::State<Session>, card: Option<serde_json::Value>) -> Result<(), String> {
+    session.pending.set(card.map(|c| pending::PendingTodo::from_json(&c)).transpose()?);
+    Ok(())
 }
 
 /// The officer's one step on an item: done, snooze, dismiss, accept or undo.
@@ -246,6 +263,8 @@ struct Session {
     listrun: Mutex<Option<ActiveListRun>>,
     /// What went wrong with a list run, for the screen: (run, why).
     listrun_error: Mutex<Option<(String, String)>>,
+    /// A to-do card the canvas was showing when it closed (#243).
+    pending: pending::PendingSlot,
 }
 
 /// A list run going on a background thread. The stop flag is read between rows.
@@ -1007,6 +1026,8 @@ pub fn run() {
             task_note_remove,
             items_list,
             todo_add,
+            todo_pending_get,
+            todo_pending_set,
             item_act,
             todo_repeat,
             rules_muted,
