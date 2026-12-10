@@ -120,6 +120,18 @@ fn a_refused_turn_saves_nothing_and_says_so_plainly() {
 }
 
 #[test]
+fn a_failed_reply_save_leaves_no_half_turn() {
+    let d = tmp("halfturn");
+    let mut store = open(&d);
+    side(&d)
+        .execute_batch("CREATE TRIGGER fail_reply BEFORE INSERT ON chat WHEN NEW.role = 'assistant' BEGIN SELECT RAISE(ABORT, 'test'); END")
+        .unwrap();
+    let e = chat_turn(&Fake::replying(&["ok"]), &mut store, "official-open", &convo("hi"), 5, &mut |_| {}).unwrap_err();
+    assert_eq!(e, SendError::NotSaved);
+    assert!(chat_rows(&d).is_empty(), "no user row is left without its reply");
+}
+
+#[test]
 fn no_classification_is_not_sent() {
     let d = tmp("nocls");
     let store = open(&d);
