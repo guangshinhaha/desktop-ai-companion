@@ -94,12 +94,19 @@ pub struct Proposal {
     pub title: String,
 }
 
-/// The one check on a suggested title before it reaches the store: trimmed, 1 to 200 characters, no control
-/// characters. Anything else gives no suggestion, and the turn still succeeds.
+/// Characters with no width or a direction effect (Unicode Cf and line/paragraph separators). `is_control`
+/// misses them, and a title with one can look blank, show reversed or slip past the duplicate check.
+fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
+        | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// The one check on a suggested title before it reaches the store: trimmed, 1 to 200 characters, no control,
+/// invisible or direction-changing characters. Anything else gives no suggestion, and the turn still succeeds.
 pub fn proposal_title(raw: &str) -> Option<String> {
     let t = raw.trim();
     let n = t.chars().count();
-    if !(1..=200).contains(&n) || t.chars().any(char::is_control) {
+    if !(1..=200).contains(&n) || t.chars().any(|c| c.is_control() || is_invisible(c)) {
         return None;
     }
     Some(t.to_string())
@@ -289,7 +296,8 @@ fn proposal_key(title: &str) -> String {
 ///
 /// Returns the new item's id and title when the reply suggested a to-do that is new. The item is always
 /// `proposed`, owned by the officer and has no action: code, not the reply, decides that (TD 2I). A title
-/// that fails `proposal_title`, or that is already in the list in any state, gives no suggestion.
+/// that fails `proposal_title`, that chat suggested before in any state, or that matches an open, proposed or
+/// snoozed to-do (typed or not) by case and spacing, gives no suggestion.
 pub fn chat_turn(
     service: &dyn Service,
     store: &mut Store,

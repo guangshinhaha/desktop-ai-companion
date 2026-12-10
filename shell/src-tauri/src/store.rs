@@ -911,7 +911,16 @@ impl Store {
         }
         let created = match propose {
             Some(draft) => {
-                let known: bool = tx.query_row("SELECT count(*) > 0 FROM items WHERE dedupe_key = ?1", [draft.dedupe_key], |r| r.get(0))?;
+                let mut known: bool = tx.query_row("SELECT count(*) > 0 FROM items WHERE dedupe_key = ?1", [draft.dedupe_key], |r| r.get(0))?;
+                if !known {
+                    // A to-do the officer typed, or accepted, with this title is already on the list.
+                    let wanted = same_title(draft.title);
+                    let mut st = tx.prepare("SELECT title FROM items WHERE kind = 'todo' AND state IN ('proposed', 'open', 'snoozed')")?;
+                    let titles = st.query_map([], |r| r.get::<_, String>(0))?;
+                    for t in titles {
+                        known = known || same_title(&t?) == wanted;
+                    }
+                }
                 if known {
                     None
                 } else {
@@ -1164,4 +1173,9 @@ mod tests {
         drop(copy);
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// TD 2D: titles are the same after lowercasing and collapsing spaces.
+pub fn same_title(title: &str) -> String {
+    title.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
 }

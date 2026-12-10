@@ -497,12 +497,13 @@ fn a_bad_title_gives_no_item_and_the_turn_still_succeeds() {
     let d = tmp("badtitle");
     let mut store = open(&d);
     let long = "x".repeat(201);
-    for (i, bad) in ["", "   ", long.as_str(), "two\nlines", "bell\u{7}", "tab\there"].iter().enumerate() {
+    for (i, bad) in ["", "   ", long.as_str(), "two\nlines", "bell\u{7}", "tab\there",
+        "\u{200b}", "\u{202e}llib yaP", "Pay\u{200b} bill", "a\u{200e}b", "a\u{2060}b", "\u{feff}x", "a\u{2028}b"].iter().enumerate() {
         let got = chat_turn(&Fake::proposing(&["ok"], bad), &mut store, "synthetic", &convo("hi"), i as i64, &mut |_| {}).unwrap();
         assert_eq!(got, None, "{bad:?}");
     }
     assert!(item_rows(&d).is_empty());
-    assert_eq!(chat_rows(&d).len(), 12);
+    assert_eq!(chat_rows(&d).len(), 26);
     assert_eq!(proposal_title("  Book it  "), Some("Book it".to_string()));
     assert_eq!(proposal_title(&"x".repeat(200)).map(|t| t.len()), Some(200));
 }
@@ -551,4 +552,21 @@ fn injected_replies_cannot_do_more_than_suggest_one_to_do() {
     chat_turn(&Fake::proposing(&["a"], "First"), &mut store, "synthetic", &convo("hi"), 5, &mut |_| {}).unwrap();
     chat_turn(&Fake::proposing(&["b"], "Second"), &mut store, "synthetic", &convo("hi"), 6, &mut |_| {}).unwrap();
     assert!(item_rows(&d).iter().all(|r| r.1 == "proposed" && r.2 == "none"));
+}
+
+#[test]
+fn a_suggestion_matching_a_typed_open_to_do_is_not_added_or_announced() {
+    let d = tmp("typedtwin");
+    let mut store = open(&d);
+    companion_shell::today::add_todo(&mut store, "Pay the water bill", None, "official-open", false, "todo:typed:123", 1).unwrap();
+    let got = chat_turn(&Fake::proposing(&["x"], "  pay the  WATER bill "), &mut store, "synthetic", &convo("hi"), 5, &mut |_| {}).unwrap();
+    assert_eq!(got, None);
+    let rows = item_rows(&d);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1, "open");
+    assert_eq!(chat_rows(&d).len(), 2, "the turn is still saved");
+    // Once the typed to-do is done, the same title can be suggested again.
+    let id: i64 = side(&d).query_row("SELECT id FROM items", [], |r| r.get(0)).unwrap();
+    store.apply(id, ItemEvent::Done, Via::Shell, None, 6).unwrap();
+    assert!(chat_turn(&Fake::proposing(&["x"], "Pay the water bill"), &mut store, "synthetic", &convo("again"), 7, &mut |_| {}).unwrap().is_some());
 }
