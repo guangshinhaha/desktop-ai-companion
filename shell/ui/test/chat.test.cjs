@@ -587,7 +587,7 @@ test("send maps chat_send's result: a suggestion, none, or nothing at all", asyn
   assert.deepEqual(await run({ proposed: "x" }), { ok: true, proposed: null });
 });
 
-// ---- the pending card survives a rebuilt main window (#253, decision 0017) ----
+// ---- the pending card survives a rebuilt main window (#253, decision 0018) ----
 
 /** A fake card store, like the Rust slot: `sets` records every call, `now()` is what a rebuilt window would read. */
 function slot() {

@@ -1,4 +1,4 @@
-// The prototype's main window page (#253, decision 0017) and the proof the officer page is unchanged.
+// The prototype's main window page (#253, decision 0018) and the proof the officer page is unchanged.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

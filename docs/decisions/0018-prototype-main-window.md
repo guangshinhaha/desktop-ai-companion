@@ -1,4 +1,4 @@
-# 0017: The prototype build has a main window that stays open
+# 0018: The prototype build has a main window that stays open
 
 Status: accepted for the prototype build only, made-up data only (issue #253, part of #252). Amends decision 0004. Written exception to the performance rules ("client is dormant when idle", PRD C-1 and C-2). Refs #253, #243.
 

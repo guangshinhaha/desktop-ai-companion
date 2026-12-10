@@ -1,4 +1,4 @@
-//! Which shell each build runs (#253, decision 0017). The officer build is the menu-bar popup, destroyed on
+//! Which shell each build runs (#253, decision 0018). The officer build is the menu-bar popup, destroyed on
 //! blur. The prototype build has a main window with a Dock icon. Pure data, so both builds can test it.
 
 use crate::store::{self, Profile};

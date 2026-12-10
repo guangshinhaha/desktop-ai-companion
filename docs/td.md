@@ -374,7 +374,7 @@ These rules limit what bad content can do. They do not stop a model from writing
 
 The shell is what the user sees: the menu-bar icon, chat, today's list, the task list, notifications settings, and for replay the progress view, approval card and review screen. It also runs the reminder rules (Section 2B) and schedules notifications. The rules are a Rust module over the local store, with no UI code in it.
 
-**Prototype main window (decision 0017).** The officer build is the menu-bar popup described above and is unchanged. The prototype build runs as a normal Mac app: one window labelled `main` (`main.html`, 900 by 640, resizable), a Dock icon and a Cmd+Tab entry. It stays open when focus moves away. The red button and Cmd+W hide it, the Dock icon (`RunEvent::Reopen`) shows it again, and Cmd+Q, the Dock Quit and the tray Quit end the app. Cmd+Shift+Space, the tray click and a clicked notification show it, the last on that item. The pending to-do card is also held in Rust memory (`Session.card`, never on disk, never in chat history), so a rebuilt page asks the same question again. Which shell a build runs is `window::shell(PROFILE)`. The main window is the prototype's written exception to the idle rule in Section 10.
+**Prototype main window (decision 0018).** The officer build is the menu-bar popup described above and is unchanged. The prototype build runs as a normal Mac app: one window labelled `main` (`main.html`, 900 by 640, resizable), a Dock icon and a Cmd+Tab entry. It stays open when focus moves away. The red button and Cmd+W hide it, the Dock icon (`RunEvent::Reopen`) shows it again, and Cmd+Q, the Dock Quit and the tray Quit end the app. Cmd+Shift+Space, the tray click and a clicked notification show it, the last on that item. The pending to-do card is also held in Rust memory (`Session.card`, never on disk, never in chat history), so a rebuilt page asks the same question again. Which shell a build runs is `window::shell(PROFILE)`. The main window is the prototype's written exception to the idle rule in Section 10.
 
 **UI design.** The UI uses the design, animation and library-choice skills from `emilkowalski/skills` (MIT), copied into `.claude/skills/` (its README records the source commit). Each is read before it is added to this repo. The Swift and mobile ones are added when the iOS app starts. Where one overlaps a shinstack design skill, Emil's comes first for this app; this document and `CLAUDE.md` win over a skill's recipe.
 
@@ -652,7 +652,7 @@ The companion service checks each request against the route's classification cei
 | Recording | One listen-only event tap; accessibility queries on each event | No input lag the officer can notice on the target laptop |
 | Replay | Accessibility observers on the target app only | Step overhead (resolve plus check, excluding the app's own response time) under 300 ms on SEED. Measured on a slower machine before the pilot |
 
-The idle row describes the officer build. The prototype build keeps its main window, and so a web view, while the app runs (decision 0017). That window runs no timers or polling; a static test fails if one is added.
+The idle row describes the officer build. The prototype build keeps its main window, and so a web view, while the app runs (decision 0018). That window runs no timers or polling; a static test fails if one is added.
 
 Rules run on events, so their budget is per run: under 50 ms over a store with 100 tasks and 10,000 runs, a target not yet measured.
 

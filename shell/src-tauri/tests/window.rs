@@ -1,4 +1,4 @@
-//! Which shell each build runs (#253, decision 0017). The officer build is the menu-bar popup; the prototype
+//! Which shell each build runs (#253, decision 0018). The officer build is the menu-bar popup; the prototype
 //! has a main window with a Dock icon.
 
 use companion_shell::store::Profile;

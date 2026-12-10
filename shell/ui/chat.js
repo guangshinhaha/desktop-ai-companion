@@ -63,7 +63,7 @@
 
   function createChat(doc, api, ui, opts = {}) {
     // ui: { input, select, log, status }. opts: { now, onTodoAdded, card, savedCard }. `card` is { set } and
-    // `savedCard` the card a rebuilt main window restores (#253, decision 0017); without `card` nothing is saved.
+    // `savedCard` the card a rebuilt main window restores (#253, decision 0018); without `card` nothing is saved.
     const now = opts.now || (() => new Date());
     let messages = []; // what the service has seen and answered
     let turns = []; // what the officer sees: { role, text }
@@ -645,7 +645,7 @@
   }
 
   /**
-   * What the main window (the prototype build, decision 0017) adds to `createChat`: a way to keep the pending
+   * What the main window (the prototype build, decision 0018) adds to `createChat`: a way to keep the pending
    * card in Rust and the card it left. Only a page with `data-window="main"` asks; the officer canvas page has
    * none, so it returns {} and calls nothing.
    */

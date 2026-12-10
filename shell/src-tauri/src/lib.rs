@@ -1,6 +1,6 @@
 //! Menu-bar shell. One tray icon, one canvas window created on demand and destroyed on close,
 //! so an idle officer shell holds no web view. The prototype build instead keeps one main window with a
-//! Dock icon (decision 0017). The only network call is chat to the companion service (`chat.rs`), over
+//! Dock icon (decision 0018). The only network call is chat to the companion service (`chat.rs`), over
 //! https or to this machine.
 
 pub mod approval;
@@ -103,7 +103,7 @@ fn open_on_item(app: &AppHandle, item: i64) {
     show_main(app, Some(item));
 }
 
-/// The prototype's main window (decision 0017): shown, or built on first use. It stays open when focus
+/// The prototype's main window (decision 0018): shown, or built on first use. It stays open when focus
 /// moves away. The red button and Cmd+W hide it, and the Dock icon brings it back.
 #[cfg(feature = "prototype")]
 fn show_main(app: &AppHandle, item: Option<i64>) {
@@ -139,7 +139,7 @@ fn show_main(app: &AppHandle, item: Option<i64>) {
     }
 }
 
-/// The pending card, for a rebuilt main window (decision 0017). Prototype build only.
+/// The pending card, for a rebuilt main window (decision 0018). Prototype build only.
 #[cfg(feature = "prototype")]
 #[tauri::command]
 fn card_get(session: tauri::State<Session>) -> Option<serde_json::Value> {
@@ -385,7 +385,7 @@ struct Session {
     listrun: Mutex<Option<ActiveListRun>>,
     /// What went wrong with a list run, for the screen: (run, why).
     listrun_error: Mutex<Option<(String, String)>>,
-    /// The pending to-do card of the prototype's main window. Memory only (decision 0017).
+    /// The pending to-do card of the prototype's main window. Memory only (decision 0018).
     #[cfg(feature = "prototype")]
     card: card::CardSlot,
 }
@@ -1226,7 +1226,7 @@ pub fn run() {
     app.run(|app, event| match event {
         // The canvas closing must not end the app: it lives in the menu bar.
         RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
-        // The Dock icon clicked with no window showing (decision 0017).
+        // The Dock icon clicked with no window showing (decision 0018).
         #[cfg(all(target_os = "macos", feature = "prototype"))]
         RunEvent::Reopen { .. } => show_main(app, None),
         _ => on_run_event(&event, &app.state::<Session>().recording),

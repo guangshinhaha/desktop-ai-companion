@@ -1,4 +1,4 @@
-//! The pending to-do card, held in memory only (#253, decision 0017). The page saves it here so a rebuilt
+//! The pending to-do card, held in memory only (#253, decision 0018). The page saves it here so a rebuilt
 //! or reloaded main window can ask the same question again. It lives and dies with the process: nothing
 //! here reaches disk, the chat engine or the network.
 

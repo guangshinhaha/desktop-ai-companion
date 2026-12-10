@@ -1,5 +1,5 @@
 //! A source scan that ties the main window's wiring in `lib.rs` to the pure functions tested in `window.rs`
-//! and `card.rs` (#253, decision 0017). Window code cannot run headless, so this checks the wiring is there.
+//! and `card.rs` (#253, decision 0018). Window code cannot run headless, so this checks the wiring is there.
 
 const LIB: &str = include_str!("../src/lib.rs");
 
