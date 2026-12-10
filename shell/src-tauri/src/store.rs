@@ -7,8 +7,15 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 use std::path::Path;
 
+#[cfg(all(feature = "own-key", feature = "no-keychain"))]
+compile_error!("`no-keychain` keeps the store key in a file; `own-key` needs the keychain. Build one or the other (decision 0016).");
+
 mod items;
+#[cfg(any(test, feature = "no-keychain"))]
+mod keyfile;
 mod rules;
+#[cfg(feature = "no-keychain")]
+pub use keyfile::KeyFile;
 pub use items::*;
 pub use rules::MutedRule;
 
@@ -198,7 +205,22 @@ pub fn store_path_in(home: &Path, profile: Profile) -> std::path::PathBuf {
 /// This build's store, under `HOME`. The usage log and recording drafts sit beside it.
 pub fn default_path() -> Option<std::path::PathBuf> {
     let home = std::env::var_os("HOME")?;
-    Some(store_path_in(Path::new(&home), PROFILE))
+    let path = store_path_in(Path::new(&home), PROFILE);
+    // A no-keychain build has its own folder, so it never opens the keychain-keyed prototype store.
+    #[cfg(feature = "no-keychain")]
+    let path = keyfile::separate_folder(path);
+    Some(path)
+}
+
+/// This build's key source: the keychain item, or in a `no-keychain` build the key file beside the store.
+#[cfg(not(feature = "no-keychain"))]
+pub fn app_key() -> Keychain {
+    Keychain::app_default()
+}
+
+#[cfg(feature = "no-keychain")]
+pub fn app_key() -> KeyFile {
+    KeyFile::beside(&default_path().unwrap_or_default())
 }
 
 /// Creates the parent directory as 0700.

@@ -74,6 +74,7 @@ Every milestone description has these parts, so `/shinstack:coordinate` can run 
 - Needs Swift 6 (Xcode), Node 24+ (TypeScript runs via Node type stripping; no install step yet) and Rust (`brew install rustup`, `rustup-init -y`) for `shell/`.
 - Shell: `cd shell/src-tauri && cargo build --release`; run `target/release/companion-shell` (menu bar, Cmd+Shift+Space opens the canvas). `--ping-executor` does the sidecar ping headless; set `EXECUTOR_BIN` to the executor binary.
 - Prototype build (its own store file and keychain key; the default is the officer build): `cd shell/src-tauri && COMPANION_NODE="$(node -p process.execPath)" cargo build --release --features prototype`. It runs `service/` from that Node; without `COMPANION_NODE` the build uses `/opt/homebrew/bin/node`.
+- Prototype without the keychain (made-up data only, decision 0016): add `no-keychain`, as in `cargo build --release --features prototype,no-keychain`. The store key is a file beside the store, in its own folder. Not with `own-key`; an officer build cannot contain it.
 - One package: `cd executor-macos && swift test`, or `cd <stand-in|harness|schema|model-adapter|service> && npm test`.
 - CI: `.github/workflows/test.yml` runs `scripts/test.sh` on a macOS runner for every PR.
 
