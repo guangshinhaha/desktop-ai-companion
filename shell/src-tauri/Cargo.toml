@@ -42,12 +42,14 @@ libc = "0.2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 pdf-extract = "0.12.1"
 
-# The wake observer (#164). All four are already in Cargo.lock; app-kit's default features stay off so
+# The wake observer (#164) and the notification centre (#166). All are already in Cargo.lock; app-kit's default features stay off so
 # nothing new is pulled in.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
 block2 = "0.6.2"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSNotification", "NSOperation", "NSString", "block2"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSNotification", "NSOperation", "NSString", "block2", "NSBundle", "NSCalendar", "NSDate", "NSDictionary", "NSValue", "NSError", "NSSet", "NSArray", "NSObject", "NSEnumerator"] }
+# Default features off: they pull objc2-core-location, which nothing here needs.
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "bitflags", "UNUserNotificationCenter", "UNNotificationRequest", "UNNotificationContent", "UNNotificationTrigger", "UNNotificationResponse", "UNNotification", "UNNotificationSettings", "UNError"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace"] }
 
 [profile.release]

@@ -65,8 +65,9 @@ fn log_holds_no_content() {
         for s in secrets {
             // Stand-in for the app handling the value; only counts and event names are logged.
             let _handled = s.len();
-            log.record(Event::RowDone, 1, MON).unwrap();
-            log.record(Event::ChatRequest, 1, MON).unwrap();
+            for event in Event::ALL {
+                log.record(event, 1, MON).unwrap();
+            }
         }
         let export = log.export_json().unwrap();
         for s in secrets {
@@ -90,6 +91,36 @@ fn log_holds_no_content() {
         .prepare("SELECT name FROM pragma_table_info('usage_daily')").unwrap()
         .query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
     assert_eq!(cols, ["day", "event", "n"]);
+}
+
+#[test]
+fn there_are_ten_events_with_fixed_names() {
+    let names: Vec<&str> = Event::ALL.iter().map(|e| e.name()).collect();
+    assert_eq!(
+        names,
+        ["replay_started", "replay_finished", "list_run", "row_done", "chat_request", "reminder_delivered",
+         "item_acted", "item_snoozed", "item_dismissed", "rule_muted"]
+    );
+}
+
+#[test]
+fn day_follows_singapore_time() {
+    // 2026-12-07 07:30 SGT is 2026-12-06 23:30 UTC, a Sunday in UTC and a Monday in Singapore.
+    let at = 1_796_599_800;
+    let log = UsageLog::open(&tmp("sgt").join("usage.db")).unwrap();
+    log.record(Event::ReplayStarted, 1, at).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&log.export_json().unwrap()).unwrap();
+    assert_eq!(v["days"][0]["date"], "2026-12-07");
+    let out = log.stats(at, 2).unwrap();
+    let replay = out.lines().find(|l| l.starts_with("replay returns")).unwrap();
+    assert!(replay.contains("2026-11-30:0") && replay.contains("2026-12-07:1"), "{replay}");
+    // Just before midnight Singapore time is still the same day; a second later is the next one.
+    log.record(Event::ChatRequest, 1, at + 16 * 3600 + 29 * 60 + 59).unwrap();
+    log.record(Event::ChatRequest, 1, at + 16 * 3600 + 30 * 60).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&log.export_json().unwrap()).unwrap();
+    assert_eq!(v["days"][0]["counts"]["chat_request"], 1);
+    assert_eq!(v["days"][1]["date"], "2026-12-08");
+    assert_eq!(v["days"][1]["counts"]["chat_request"], 1);
 }
 
 #[test]

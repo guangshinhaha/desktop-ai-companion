@@ -75,6 +75,7 @@ Every milestone description has these parts, so `/shinstack:coordinate` can run 
 - Shell: `cd shell/src-tauri && cargo build --release`; run `target/release/companion-shell` (menu bar, Cmd+Shift+Space opens the canvas). `--ping-executor` does the sidecar ping headless; set `EXECUTOR_BIN` to the executor binary.
 - Prototype build (its own store file and keychain key; the default is the officer build): `cd shell/src-tauri && COMPANION_NODE="$(node -p process.execPath)" cargo build --release --features prototype`. It runs `service/` from that Node; without `COMPANION_NODE` the build uses `/opt/homebrew/bin/node`.
 - Prototype without the keychain (made-up data only, decision 0016): add `no-keychain`, as in `cargo build --release --features prototype,no-keychain`. The store key is a file beside the store, in its own folder. Not with `own-key`; an officer build cannot contain it.
+- App bundle: `scripts/bundle-app.sh [--prototype]` builds, signs (ad hoc, with the bundle identifier) and installs `~/Applications/Companion.app` or `Companion Prototype.app`. Reminders work only from that bundle; a bare `target/release` binary has no notifications. `companion-shell --notify-check [--probe]` checks the notification centre from the bundle.
 - One package: `cd executor-macos && swift test`, or `cd <stand-in|harness|schema|model-adapter|service> && npm test`.
 - CI: `.github/workflows/test.yml` runs `scripts/test.sh` on a macOS runner for every PR.
 

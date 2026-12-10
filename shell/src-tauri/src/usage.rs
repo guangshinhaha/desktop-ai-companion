@@ -12,8 +12,14 @@
 //!  - `list_run`: a new list run. Picking an unfinished one up is the same list run.
 //!  - `row_done`: a row a replay finished. A row the officer marked done or did by hand is not counted.
 //!  - `chat_request`: a chat turn that got a reply.
+//!  - `reminder_delivered` (#166): a reminder the OS was holding whose time has passed, counted once per
+//!    reminder. Summaries are held only by the OS and are not counted.
+//!  - `item_acted`: the officer marked an item done or accepted a proposal. Undo counts nothing.
+//!  - `item_snoozed`: the officer snoozed an item.
+//!  - `item_dismissed`: the officer dismissed an item.
+//!  - `rule_muted`: a dismissal that muted a repeating series.
 //!
-//! Days are UTC.
+//! Days are Singapore days (UTC+8, #110): Singapore has no daylight saving, so a fixed offset is right.
 
 use crate::approval::{run_replay_observed, Hooks, ItemObserver, RunContext};
 use crate::listrun::Loaded;
@@ -25,6 +31,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 const SECONDS_PER_DAY: i64 = 86_400;
+/// Singapore is UTC+8 all year. Rows already written keep the UTC day they were counted under.
+const SGT_OFFSET: i64 = 8 * 3600;
+
+/// The Singapore day number (days since 1970-01-01) of unix second `t`.
+fn sgt_day(t: i64) -> i64 {
+    (t + SGT_OFFSET).div_euclid(SECONDS_PER_DAY)
+}
 
 /// The closed set of events. Names are fixed strings, never derived from user content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,11 +47,26 @@ pub enum Event {
     ListRun,
     RowDone,
     ChatRequest,
+    ReminderDelivered,
+    ItemActed,
+    ItemSnoozed,
+    ItemDismissed,
+    RuleMuted,
 }
 
 impl Event {
-    pub const ALL: [Event; 5] =
-        [Event::ReplayStarted, Event::ReplayFinished, Event::ListRun, Event::RowDone, Event::ChatRequest];
+    pub const ALL: [Event; 10] = [
+        Event::ReplayStarted,
+        Event::ReplayFinished,
+        Event::ListRun,
+        Event::RowDone,
+        Event::ChatRequest,
+        Event::ReminderDelivered,
+        Event::ItemActed,
+        Event::ItemSnoozed,
+        Event::ItemDismissed,
+        Event::RuleMuted,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -47,6 +75,11 @@ impl Event {
             Event::ListRun => "list_run",
             Event::RowDone => "row_done",
             Event::ChatRequest => "chat_request",
+            Event::ReminderDelivered => "reminder_delivered",
+            Event::ItemActed => "item_acted",
+            Event::ItemSnoozed => "item_snoozed",
+            Event::ItemDismissed => "item_dismissed",
+            Event::RuleMuted => "rule_muted",
         }
     }
 }
@@ -76,9 +109,17 @@ impl Tally {
 
     /// Adds one to today's count. A log that cannot be written is ignored: counting never affects the app.
     pub fn note(&self, event: Event) {
+        self.note_n(event, 1);
+    }
+
+    /// Adds `n` to today's count. Nothing is written for 0.
+    pub fn note_n(&self, event: Event, n: u32) {
         let Some(path) = &self.0 else { return };
+        if n == 0 {
+            return;
+        }
         let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else { return };
-        let _ = UsageLog::open(path).and_then(|log| log.record(event, 1, now.as_secs() as i64));
+        let _ = UsageLog::open(path).and_then(|log| log.record(event, n, now.as_secs() as i64));
     }
 
     /// Counts a list run the officer started. One picked up again was counted when it was new.
@@ -117,6 +158,31 @@ pub fn counted_replay(
     result
 }
 
+/// `today::act`, counted: `item_acted` for done and accept, `item_snoozed`, `item_dismissed`, and
+/// `rule_muted` when the step muted a series. A step that fails counts nothing, and undo counts nothing.
+pub fn counted_act(
+    tally: &Tally,
+    store: &mut Store,
+    id: i64,
+    action: &str,
+    until: Option<i64>,
+    now: i64,
+) -> std::result::Result<Value, String> {
+    let result = crate::today::act_muting(store, id, action, until, now);
+    if let Ok((_, muted)) = &result {
+        match action {
+            "done" | "accept" => tally.note(Event::ItemActed),
+            "snooze" => tally.note(Event::ItemSnoozed),
+            "dismiss" => tally.note(Event::ItemDismissed),
+            _ => {}
+        }
+        if *muted {
+            tally.note(Event::RuleMuted);
+        }
+    }
+    result.map(|(value, _)| value)
+}
+
 pub struct UsageLog {
     conn: Connection,
 }
@@ -151,13 +217,13 @@ impl UsageLog {
         Ok(UsageLog { conn })
     }
 
-    /// Adds `n` to the event's count for the UTC day of `now` (unix seconds).
+    /// Adds `n` to the event's count for the Singapore day of `now` (unix seconds).
     pub fn record(&self, event: Event, n: u32, now: i64) -> Result<()> {
         self.conn
             .execute(
                 "INSERT INTO usage_daily (day, event, n) VALUES (?1, ?2, ?3)
                  ON CONFLICT(day, event) DO UPDATE SET n = n + excluded.n",
-                params![now.div_euclid(SECONDS_PER_DAY), event.name(), n],
+                params![sgt_day(now), event.name(), n],
             )
             .map(|_| ())
             .map_err(s)
@@ -194,11 +260,11 @@ impl UsageLog {
 
     /// Weekly returns for the last `weeks` weeks ending at the week of `now`: the number of
     /// distinct days in that week with a replay started, and (separately) with a chat request.
-    /// Weeks start on Monday (UTC).
+    /// Weeks start on Monday (Singapore time).
     pub fn stats(&self, now: i64, weeks: u32) -> Result<String> {
         let rows = self.rows()?;
         let week_of = |day: i64| (day + 3).div_euclid(7); // epoch day 0 is a Thursday
-        let this = week_of(now.div_euclid(SECONDS_PER_DAY));
+        let this = week_of(sgt_day(now));
         let days_with = |ev: Event, w: i64| -> usize {
             rows.iter()
                 .filter(|(d, m)| week_of(**d) == w && m.get(ev.name()).copied().unwrap_or(0) > 0)

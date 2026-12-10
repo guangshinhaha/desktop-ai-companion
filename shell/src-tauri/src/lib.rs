@@ -22,23 +22,36 @@ pub mod store;
 pub mod today;
 pub mod usage;
 pub mod verification;
+pub mod notify;
+#[cfg(target_os = "macos")]
+pub mod notify_macos;
 pub mod wake;
 
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut, ShortcutState};
 
 const CANVAS: &str = "canvas";
 
 fn open_canvas(app: &AppHandle) {
+    open_canvas_at(app, None);
+}
+
+/// Opens the canvas, on one item when a notification was clicked (#166). An open canvas is told with a
+/// `focus-item` event instead of being rebuilt.
+fn open_canvas_at(app: &AppHandle, item: Option<i64>) {
     if let Some(w) = app.get_webview_window(CANVAS) {
         let _ = w.set_focus();
+        if let Some(id) = item {
+            let _ = w.emit("focus-item", id);
+        }
         return;
     }
-    let built = WebviewWindowBuilder::new(app, CANVAS, WebviewUrl::App("index.html".into()))
+    let page = item.map_or_else(|| "index.html".to_string(), notify::canvas_url_for_item);
+    let built = WebviewWindowBuilder::new(app, CANVAS, WebviewUrl::App(page.into()))
         .title("Companion")
-        .inner_size(560.0, 76.0)
+        .inner_size(560.0, if item.is_some() { 520.0 } else { 76.0 })
         .decorations(false)
         .resizable(false)
         .always_on_top(true)
@@ -53,6 +66,9 @@ fn open_canvas(app: &AppHandle) {
                 let _ = handle.close();
             }
         });
+        if item.is_some() {
+            let _ = w.set_focus();
+        }
     }
 }
 
@@ -171,12 +187,57 @@ async fn todo_add(title: String, due_at: Option<i64>, classification: String, al
 #[tauri::command]
 async fn item_act(id: i64, action: String, until: Option<i64>) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let acted = today::act(&mut open_store()?, id, &action, until, now_secs());
+        let acted = usage::counted_act(&usage::Tally::device(), &mut open_store()?, id, &action, until, now_secs());
         rules::run_now();
         acted
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The officer's notification settings (#166).
+#[tauri::command]
+async fn notify_settings_get() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let settings = open_store()?.notify_settings().map_err(|e| e.to_string())?;
+        Ok(settings_json(&settings))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn settings_json(s: &notify::NotifySettings) -> serde_json::Value {
+    serde_json::json!({
+        "hide_names": s.hide_names,
+        "quiet_from": s.quiet_hours.map(|q| q.start),
+        "quiet_to": s.quiet_hours.map(|q| q.end),
+    })
+}
+
+/// Saves the settings and runs the plan again, so the OS holds the new text and times. Quiet hours are
+/// minutes after midnight; both or neither.
+#[tauri::command]
+async fn notify_settings_set(hide_names: bool, quiet_from: Option<u32>, quiet_to: Option<u32>) -> Result<serde_json::Value, String> {
+    let quiet_hours = match (quiet_from, quiet_to) {
+        (Some(start), Some(end)) if start < 24 * 60 && end < 24 * 60 => Some(notify::QuietHours { start, end }),
+        (None, None) => None,
+        _ => return Err("quiet hours need a start and an end".into()),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = notify::NotifySettings { hide_names, quiet_hours };
+        open_store()?.set_notify_settings(&settings).map_err(|e| e.to_string())?;
+        rules::run_now();
+        Ok(settings_json(&settings))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Whether the OS lets this app notify: `on`, `off`, `not asked`, or `no bundle` when it runs outside an
+/// app bundle.
+#[tauri::command]
+async fn notify_status() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| notify::status()).await.map_err(|e| e.to_string())
 }
 
 /// Makes an open to-do of the officer's repeat, `weekly` or `monthly` (#164).
@@ -953,6 +1014,10 @@ fn listrun_open(app: AppHandle) {
 }
 
 pub fn run() {
+    // Before Tauri's event loop starts (decision 0010 point 8): a click that launches the app is delivered to
+    // the delegate, and without a bundle the centre is never touched.
+    #[cfg(target_os = "macos")]
+    notify_macos::launch(rules_soon);
     let shortcut = Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::Space);
     let app = tauri::Builder::default()
         .manage(Session::default())
@@ -1011,7 +1076,10 @@ pub fn run() {
             item_act,
             todo_repeat,
             rules_muted,
-            rule_unmute
+            rule_unmute,
+            notify_settings_get,
+            notify_settings_set,
+            notify_status
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -1022,6 +1090,9 @@ pub fn run() {
             // The rules run on events, never a timer (#164): launch here, wake below, the rest in the commands.
             rules_soon();
             wake::on_wake(rules_soon);
+            // A clicked notification opens the canvas on its item. A click that launched the app waits here.
+            let handle = app.handle().clone();
+            notify::set_click_handler(move |item| open_canvas_at(&handle, Some(item)));
 
             let quit = tauri::menu::MenuItem::with_id(app, "quit", "Quit Companion", true, None::<&str>)?;
             let list = tauri::menu::MenuItem::with_id(app, "listrun", "Run a task over a spreadsheet...", true, None::<&str>)?;

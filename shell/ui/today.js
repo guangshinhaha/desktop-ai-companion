@@ -40,6 +40,19 @@
     ];
   }
 
+  /** The item a clicked notification names: `#item=42` in the page's address. Anything else is nobody. */
+  function focusFromHash(hash) {
+    const m = /^#item=([1-9][0-9]{0,15})$/.exec(String(hash || ""));
+    return m ? Number(m[1]) : null;
+  }
+
+  /** `HH:MM` from minutes after midnight, and back. A time that is not `HH:MM` is `null`. */
+  const toTime = (min) => (min === null || min === undefined ? "" : `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`);
+  function fromTime(text) {
+    const m = /^([01][0-9]|2[0-3]):([0-5][0-9])$/.exec(String(text || ""));
+    return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+  }
+
   /** The page's calls into Rust. */
   function todayApi(invoke) {
     return {
@@ -49,12 +62,20 @@
       repeat: (id, every) => invoke("todo_repeat", { id, every }),
       muted: () => invoke("rules_muted"),
       unmute: (rule, subject) => invoke("rule_unmute", { rule, subject }),
+      notifyGet: () => invoke("notify_settings_get"),
+      notifySet: ({ hideNames, quietFrom, quietTo }) => invoke("notify_settings_set", { hideNames, quietFrom, quietTo }),
+      notifyStatus: () => invoke("notify_status"),
     };
   }
 
   function createToday(doc, api, ui) {
-    // ui: { root, now }
+    // ui: { root, now, focus } (focus: the item a clicked notification names)
     const now = ui.now || (() => new Date());
+    let focus = ui.focus || null;
+    let focusPending = focus !== null; // the view moves to the item once, then the officer is on their own
+    let notifyRead = false;
+    let notify = null; // { hide_names, quiet_from, quiet_to }, read when Settings shows
+    let permission = "";
     let rows = null; // null until the list has been read
     let muted = []; // the series the officer has muted (#164), read with the list
     let view = "today";
@@ -82,6 +103,7 @@
       try { read = (await api.list()) || []; } catch (e) { read = null; }
       let mutedRead = null;
       try { mutedRead = (await api.muted()) || []; } catch (e) { mutedRead = null; }
+      if (view === "settings") await loadNotify();
       if (mine !== reads) return; // a later read is on its way
       rows = read;
       if (mutedRead !== null) muted = mutedRead;
@@ -93,6 +115,35 @@
 
     async function loadMuted() {
       try { muted = (await api.muted()) || []; } catch (e) { /* the line stays as it was */ }
+    }
+
+    async function loadNotify() {
+      try { notify = await api.notifyGet(); } catch (e) { /* the controls stay as they were */ }
+      notifyRead = true;
+      try { permission = String((await api.notifyStatus()) || ""); } catch (e) { permission = ""; }
+    }
+
+    async function saveNotify(change) {
+      const next = { hide_names: notify ? notify.hide_names : false, quiet_from: notify ? notify.quiet_from : null, quiet_to: notify ? notify.quiet_to : null, ...change };
+      try {
+        notify = await api.notifySet({ hideNames: next.hide_names, quietFrom: next.quiet_from, quietTo: next.quiet_to });
+        problem = "";
+      } catch (e) {
+        problem = "Could not save that. The settings show where things stand.";
+        await loadNotify();
+      }
+      draw();
+    }
+
+    /** A clicked notification: show its item, in Today if it is there and in Tasks if not. Once. */
+    function showFocus() {
+      if (!focusPending || focus === null || rows === null || view === "settings") return false;
+      focusPending = false;
+      const row = rows.find((r) => r.id === focus);
+      if (!row) return false;
+      const inToday = groups(rows, now()).some((g) => g.rows.some((r) => r.id === focus));
+      if (view === "today" && !inToday) view = "tasks";
+      return true;
     }
 
     async function repeat(r, every) {
@@ -166,6 +217,36 @@
       return line;
     }
 
+    function notifications() {
+      const body = [el("h2", "Notifications")];
+      if (permission === "off") body.push(el("p", "Notifications are off for Companion in System Settings", { class: "empty", role: "status" }));
+      else if (permission === "no bundle") body.push(el("p", "Reminders arrive only when Companion runs from its app bundle", { class: "empty", role: "status" }));
+      if (notify === null) return notifyRead ? [...body, el("p", "Could not read the notification settings", { class: "empty" })] : body;
+      const hide = el("input", "", { type: "checkbox", role: "switch", id: "hide-names" });
+      hide.checked = notify.hide_names;
+      hide.addEventListener("change", () => saveNotify({ hide_names: hide.checked }));
+      const hideRow = el("div", "", { class: "setting" });
+      hideRow.replaceChildren(hide, el("label", "Hide names in notifications", { for: "hide-names" }));
+      const time = (id, label, value) => {
+        const input = el("input", "", { type: "time", id, "aria-label": label });
+        input.value = toTime(value);
+        return input;
+      };
+      const from = time("quiet-from", "Quiet hours start", notify.quiet_from);
+      const to = time("quiet-to", "Quiet hours end", notify.quiet_to);
+      const quiet = () => {
+        const [a, b] = [fromTime(from.value), fromTime(to.value)];
+        // Both times, or both empty for no quiet hours. One alone changes nothing.
+        if (a !== null && b !== null) saveNotify({ quiet_from: a, quiet_to: b });
+        else if (!from.value && !to.value) saveNotify({ quiet_from: null, quiet_to: null });
+      };
+      from.addEventListener("change", quiet);
+      to.addEventListener("change", quiet);
+      const quietRow = el("div", "", { class: "setting" });
+      quietRow.replaceChildren(el("span", "Quiet hours from"), from, el("span", "to"), to);
+      return [...body, hideRow, quietRow, el("p", "Times you set yourself always arrive. Quiet hours only move what the assistant chose.", { class: "facts" })];
+    }
+
     function settings() {
       const list = el("ul");
       list.replaceChildren(...muted.map((m) => {
@@ -177,7 +258,7 @@
         li.replaceChildren(words, steps);
         return li;
       }));
-      return [el("h2", "Muted reminders"), ...(muted.length ? [list] : [el("p", "Nothing is muted", { class: "empty" })])];
+      return [...notifications(), el("h2", "Muted reminders"), ...(muted.length ? [list] : [el("p", "Nothing is muted", { class: "empty" })])];
     }
 
     function item(r) {
@@ -206,6 +287,7 @@
       const controls = el("div", "", { class: "steps" });
       controls.replaceChildren(...steps);
       const li = el("li", "", { "data-state": state });
+      if (r.id === focus) li.setAttribute("data-focus", "true");
       li.replaceChildren(words, controls);
       return li;
     }
@@ -217,6 +299,7 @@
     }
 
     function draw() {
+      const arrived = showFocus();
       const tab = (name, label) => button(label, () => { view = name; draw(); refresh(); }, { "aria-pressed": String(view === name) });
       const tabs = el("div", "", { class: "tabs" });
       tabs.replaceChildren(tab("today", "Today"), tab("tasks", "Tasks"), tab("settings", "Settings"));
@@ -230,15 +313,25 @@
         body.push(...shown.flatMap(group));
       }
       ui.root.replaceChildren(tabs, ...body);
+      if (arrived && ui.scrollTo) ui.scrollTo(focus);
     }
 
     api.expand();
     draw();
     refresh();
-    return { refresh: () => refresh() };
+    return {
+      refresh: () => refresh(),
+      /** A notification was clicked while the canvas was open. */
+      focusItem: async (id) => {
+        focus = id;
+        focusPending = true;
+        if (view === "settings") view = "today";
+        await refresh();
+      },
+    };
   }
 
-  const out = { createToday, todayApi, groups, sections };
+  const out = { createToday, todayApi, groups, sections, focusFromHash, toTime, fromTime };
   if (typeof module !== "undefined" && module.exports) module.exports = out;
   else root.CompanionToday = out;
 })(typeof window !== "undefined" ? window : globalThis);
