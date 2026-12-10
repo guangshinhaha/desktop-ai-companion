@@ -1,6 +1,6 @@
 # 0017: Connector data and two-way Google Tasks
 
-Status: proposed, 10 Dec 2026, for Shin to accept on #172. Prototype build only. Refs #172, #173 to #180, #195, PRD X-1 to X-5, X-8, B-2, B-3 and Section 13, TD Sections 2E, 2I, 3.4, 9 and 14, decisions 0003, 0005, 0009 and 0016.
+Status: accepted by Shin, 10 Dec 2026 (#172), with the choice of keeping Google tokens in the keychain only (no file-held tokens in a `no-keychain` build). Prototype build only. Refs #172, #173 to #180, #195, PRD X-1 to X-5, X-8, B-2, B-3 and Section 13, TD Sections 2E, 2I, 3.4, 9 and 14, decisions 0003, 0005, 0009 and 0016.
 
 ## Context
 
