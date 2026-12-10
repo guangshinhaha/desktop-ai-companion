@@ -263,7 +263,7 @@ pub fn check_messages(messages: &Value) -> Result<&Vec<Value>, SendError> {
 /// turn writes nothing, so history holds only what the officer saw answered.
 pub fn chat_turn(
     service: &dyn Service,
-    store: &Store,
+    store: &mut Store,
     classification: &str,
     messages: &Value,
     now: i64,
@@ -280,7 +280,6 @@ pub fn chat_turn(
         on_text(t);
     })?;
     let user = list.last().and_then(|m| m["content"].as_str()).unwrap_or("");
-    store.add_chat(now, "user", user).map_err(|_| SendError::NotSaved)?;
-    store.add_chat(now, "assistant", &reply).map_err(|_| SendError::NotSaved)?;
+    store.add_chat_turn(now, user, &reply, None).map_err(|_| SendError::NotSaved)?;
     Ok(())
 }

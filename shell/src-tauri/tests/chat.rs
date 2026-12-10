@@ -69,10 +69,10 @@ fn convo(text: &str) -> Value {
 #[test]
 fn a_turn_streams_chunks_in_order_and_saves_both_sides_locally() {
     let d = tmp("turn");
-    let store = open(&d);
+    let mut store = open(&d);
     let svc = Fake::replying(&["Dear ", "colleague, ", "thanks."]);
     let mut got = vec![];
-    chat_turn(&svc, &store, "official-open", &convo(&format!("Draft a reply about {SECRET}")), 5, &mut |t| got.push(t.to_string())).unwrap();
+    chat_turn(&svc, &mut store, "official-open", &convo(&format!("Draft a reply about {SECRET}")), 5, &mut |t| got.push(t.to_string())).unwrap();
     assert_eq!(got, ["Dear ", "colleague, ", "thanks."]);
     let sent = &svc.seen.borrow()[0];
     assert_eq!(sent["classification"], "official-open");
@@ -89,8 +89,8 @@ fn a_turn_streams_chunks_in_order_and_saves_both_sides_locally() {
 #[test]
 fn chat_content_is_in_the_chat_table_and_no_other_table() {
     let d = tmp("only");
-    let store = open(&d);
-    chat_turn(&Fake::replying(&["ok"]), &store, "official-open", &convo(SECRET), 5, &mut |_| {}).unwrap();
+    let mut store = open(&d);
+    chat_turn(&Fake::replying(&["ok"]), &mut store, "official-open", &convo(SECRET), 5, &mut |_| {}).unwrap();
     let c = side(&d);
     let tables: Vec<String> = c
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
@@ -111,8 +111,8 @@ fn chat_content_is_in_the_chat_table_and_no_other_table() {
 #[test]
 fn a_refused_turn_saves_nothing_and_says_so_plainly() {
     let d = tmp("refused");
-    let store = open(&d);
-    let e = chat_turn(&Fake::failing(|| SendError::AboveCeiling), &store, "secret", &convo(SECRET), 5, &mut |_| {}).unwrap_err();
+    let mut store = open(&d);
+    let e = chat_turn(&Fake::failing(|| SendError::AboveCeiling), &mut store, "secret", &convo(SECRET), 5, &mut |_| {}).unwrap_err();
     assert_eq!(e, SendError::AboveCeiling);
     assert!(e.plain().contains("not sent"));
     assert!(!e.plain().contains(SECRET), "the refusal never echoes what was typed");
@@ -134,10 +134,10 @@ fn a_failed_reply_save_leaves_no_half_turn() {
 #[test]
 fn no_classification_is_not_sent() {
     let d = tmp("nocls");
-    let store = open(&d);
+    let mut store = open(&d);
     let svc = Fake::replying(&["x"]);
     for c in ["", "  "] {
-        assert_eq!(chat_turn(&svc, &store, c, &convo("hi"), 5, &mut |_| {}), Err(SendError::NoClassification));
+        assert_eq!(chat_turn(&svc, &mut store, c, &convo("hi"), 5, &mut |_| {}), Err(SendError::NoClassification));
     }
     assert!(svc.seen.borrow().is_empty());
     assert!(chat_rows(&d).is_empty());
@@ -146,7 +146,7 @@ fn no_classification_is_not_sent() {
 #[test]
 fn bad_conversations_are_not_sent() {
     let d = tmp("bad");
-    let store = open(&d);
+    let mut store = open(&d);
     let svc = Fake::replying(&["x"]);
     for m in [
         json!([]),
@@ -155,7 +155,7 @@ fn bad_conversations_are_not_sent() {
         json!([{ "role": "user", "content": 3 }]),
         json!([{ "role": "user", "content": "a" }, { "role": "assistant", "content": "b" }]),
     ] {
-        assert_eq!(chat_turn(&svc, &store, "official-open", &m, 5, &mut |_| {}), Err(SendError::BadMessages));
+        assert_eq!(chat_turn(&svc, &mut store, "official-open", &m, 5, &mut |_| {}), Err(SendError::BadMessages));
     }
     assert!(svc.seen.borrow().is_empty());
 }
@@ -163,8 +163,8 @@ fn bad_conversations_are_not_sent() {
 #[test]
 fn a_reply_that_stops_early_saves_nothing() {
     let d = tmp("cut");
-    let store = open(&d);
-    let r = chat_turn(&Fake::failing(|| SendError::ReplyFailed), &store, "official-open", &convo("hi"), 5, &mut |_| {});
+    let mut store = open(&d);
+    let r = chat_turn(&Fake::failing(|| SendError::ReplyFailed), &mut store, "official-open", &convo("hi"), 5, &mut |_| {});
     assert_eq!(r, Err(SendError::ReplyFailed));
     assert!(chat_rows(&d).is_empty());
 }

@@ -900,12 +900,28 @@ impl Store {
             .optional()?)
     }
 
-    pub fn add_chat(&self, at: i64, role: &str, content: &str) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO chat (at, role, content) VALUES (?1, ?2, ?3)",
-            params![at, role, content],
-        )?;
-        Ok(())
+    /// Saves one chat turn: the user's message and the reply, and a suggested to-do if the reply made one,
+    /// in a single transaction, so a failure leaves no half-written turn (#90). Returns the new item's id
+    /// only when this call created it: a key that already exists, in any state (a dismissed suggestion
+    /// stays dismissed), changes nothing and returns `None`.
+    pub fn add_chat_turn(&mut self, at: i64, user: &str, reply: &str, propose: Option<&ItemDraft<'_>>) -> Result<Option<i64>> {
+        let tx = self.write_tx()?;
+        for (role, content) in [("user", user), ("assistant", reply)] {
+            tx.execute("INSERT INTO chat (at, role, content) VALUES (?1, ?2, ?3)", params![at, role, content])?;
+        }
+        let created = match propose {
+            Some(draft) => {
+                let known: bool = tx.query_row("SELECT count(*) > 0 FROM items WHERE dedupe_key = ?1", [draft.dedupe_key], |r| r.get(0))?;
+                if known {
+                    None
+                } else {
+                    Some(items::upsert_in(&tx, draft, Via::Assistant, at)?)
+                }
+            }
+            None => None,
+        };
+        tx.commit()?;
+        Ok(created)
     }
 
     /// Appends a hash-chained audit record. Returns its seq.

@@ -58,10 +58,17 @@ fn a_turn_starts_the_process_on_demand_streams_the_mock_and_saves_both_sides() {
     let svc = StdioService::prototype();
     assert_eq!(svc.pid(), None, "nothing is running before the first turn");
     let dir = tmp("turn");
-    let store = Store::open(&dir.join("store.db"), &Fixed([3u8; 32])).unwrap();
+    let mut store = Store::open(&dir.join("store.db"), &Fixed([3u8; 32])).unwrap();
     let mut got = String::new();
-    chat_turn(&svc, &store, "synthetic", &convo("hello there"), 100, &mut |t| got.push_str(t)).unwrap();
+    chat_turn(&svc, &mut store, "synthetic", &convo("hello there"), 100, &mut |t| got.push_str(t)).unwrap();
     assert_eq!(got, MOCK);
+    let c = rusqlite::Connection::open(dir.join("store.db")).unwrap();
+    c.pragma_update(None, "key", format!("x'{}'", "03".repeat(32))).unwrap();
+    let rows: Vec<(String, String)> = c
+        .prepare("SELECT role, content FROM chat ORDER BY id").unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+        .collect::<Result<_, _>>().unwrap();
+    assert_eq!(rows, vec![("user".to_string(), "hello there".to_string()), ("assistant".to_string(), MOCK.to_string())]);
     assert!(svc.pid().is_some() && svc.running());
     let (r, got) = ask(&svc, "personal");
     assert_eq!((r, got.as_str()), (Ok(()), MOCK));

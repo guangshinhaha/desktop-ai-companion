@@ -91,11 +91,11 @@ async fn chat_send(
         };
         #[cfg(not(feature = "prototype"))]
         let service = &chat::HttpService::from_env().map_err(|e| e.to_json())?;
-        let store = open_store().map_err(|_| chat::SendError::NotSaved.to_json())?;
+        let mut store = open_store().map_err(|_| chat::SendError::NotSaved.to_json())?;
         let mut on_text = |t: &str| {
             let _ = on_event.send(serde_json::json!({ "text": t }));
         };
-        chat::chat_turn(service, &store, &classification, &messages, now, &mut on_text).map_err(|e| e.to_json())?;
+        chat::chat_turn(service, &mut store, &classification, &messages, now, &mut on_text).map_err(|e| e.to_json())?;
         usage::Tally::device().note(usage::Event::ChatRequest);
         Ok(())
     })
