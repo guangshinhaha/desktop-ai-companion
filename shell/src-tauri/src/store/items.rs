@@ -257,8 +257,8 @@ pub(super) fn upsert_in(tx: &Transaction<'_>, draft: &ItemDraft<'_>, via: Via, n
         return Err(refused("unknown classification"));
     }
     // TD 2A: the assistant proposes. An item it makes never starts `open`.
-    if via == Via::Assistant && draft.origin == Origin::Typed {
-        return Err(refused("the assistant cannot make a typed item, only propose one"));
+    if via == Via::Assistant && start_state(draft.kind, draft.origin) != State::Proposed {
+        return Err(refused("the assistant cannot make an item that starts open, only propose one"));
     }
     let existing: Option<(i64, String, Option<i64>)> = tx
         .query_row(

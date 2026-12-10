@@ -688,6 +688,11 @@ fn the_assistant_cannot_create_an_open_item() {
     assert!(s.upsert_item(&typed("k"), Via::Assistant, 1).is_err());
     assert_eq!(count(&d, "SELECT count(*) FROM items"), 0);
     assert_eq!(count(&d, "SELECT count(*) FROM item_events"), 0);
+    // A reminder about the officer's own work also starts open, so it is refused too.
+    let scheduled = ItemDraft { origin: Origin::UserScheduled, ..typed("rk") };
+    assert!(s.upsert_item(&scheduled, Via::Assistant, 1).is_err());
+    assert_eq!(count(&d, "SELECT count(*) FROM items"), 0);
+    assert_eq!(count(&d, "SELECT count(*) FROM item_events"), 0);
     // It can still propose.
     let id = s.upsert_item(&proposal("p"), Via::Assistant, 1).unwrap();
     assert_eq!(view(&s, id).state, State::Proposed);
