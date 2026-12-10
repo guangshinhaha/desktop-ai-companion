@@ -556,7 +556,7 @@ fn now_secs() -> i64 {
 
 fn open_store() -> Result<store::Store, String> {
     let path = store::default_path().ok_or("no home folder")?;
-    store::Store::open(&path, &store::Keychain::app_default()).map_err(|e| e.to_string())
+    store::Store::open(&path, &store::app_key()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

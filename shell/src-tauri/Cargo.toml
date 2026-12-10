@@ -20,6 +20,10 @@ prototype = []
 # The user's own model key (decision 0009, built in #168). It implies `prototype`, so the key code can
 # never compile into an officer build.
 own-key = ["prototype"]
+# Prototype only, decision 0016 (#247): the store key is a file beside the store, not a keychain item, for a Mac
+# whose login keychain will not unlock. It implies `prototype`, so no officer build can contain it, and it
+# cannot be combined with `own-key`.
+no-keychain = ["prototype"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

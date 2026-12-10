@@ -299,7 +299,7 @@ pub fn task_due(snapshot: &Snapshot, zone: &dyn Zone, now: i64) -> Desired {
 /// any failure without logging item text; the next event tries again.
 pub fn run_now() {
     let Some(path) = crate::store::default_path() else { return };
-    let Ok(mut store) = Store::open(&path, &crate::store::Keychain::app_default()) else { return };
+    let Ok(mut store) = Store::open(&path, &crate::store::app_key()) else { return };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
