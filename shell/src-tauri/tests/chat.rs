@@ -498,12 +498,12 @@ fn a_bad_title_gives_no_item_and_the_turn_still_succeeds() {
     let mut store = open(&d);
     let long = "x".repeat(201);
     for (i, bad) in ["", "   ", long.as_str(), "two\nlines", "bell\u{7}", "tab\there",
-        "\u{200b}", "\u{202e}llib yaP", "Pay\u{200b} bill", "a\u{200e}b", "a\u{2060}b", "\u{feff}x", "a\u{2028}b", "\u{E0020}\u{E0041}", "Pay the\u{E0020} water bill", "\u{fff9}", "\u{34f}", "a\u{FE0F}b"].iter().enumerate() {
+        "\u{200b}", "\u{202e}llib yaP", "Pay\u{200b} bill", "a\u{200e}b", "a\u{2060}b", "\u{feff}x", "a\u{2028}b", "\u{E0020}\u{E0041}", "Pay the\u{E0020} water bill", "\u{fff9}", "\u{34f}", "a\u{FE0F}b", "Pay\u{13430} bill", "a\u{890}b", "a\u{891}b"].iter().enumerate() {
         let got = chat_turn(&Fake::proposing(&["ok"], bad), &mut store, "synthetic", &convo("hi"), i as i64, &mut |_| {}).unwrap();
         assert_eq!(got, None, "{bad:?}");
     }
     assert!(item_rows(&d).is_empty());
-    assert_eq!(chat_rows(&d).len(), 36);
+    assert_eq!(chat_rows(&d).len(), 42);
     assert_eq!(proposal_title("  Book it  "), Some("Book it".to_string()));
     assert_eq!(proposal_title(&"x".repeat(200)).map(|t| t.len()), Some(200));
 }
