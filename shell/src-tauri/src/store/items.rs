@@ -235,6 +235,15 @@ fn read_item(row: &Row<'_>) -> Result<ItemView> {
     })
 }
 
+/// Whether the officer made this item: typed here, on the phone channel, or in Google Tasks. Read from
+/// who wrote its `created` event, since the store keeps no origin.
+fn typed_by_officer(tx: &Transaction<'_>, id: i64) -> Result<bool> {
+    let via: Option<String> = tx
+        .query_row("SELECT via FROM item_events WHERE item = ?1 AND event = 'created'", [id], |r| r.get(0))
+        .optional()?;
+    Ok(matches!(via.as_deref(), Some("shell" | "channel" | "sync")))
+}
+
 /// The body of [`Store::upsert_item`], inside a transaction the caller holds, so a rule can write several
 /// items and close others in one commit.
 pub(super) fn upsert_in(tx: &Transaction<'_>, draft: &ItemDraft<'_>, via: Via, now: i64) -> Result<i64> {
@@ -247,6 +256,10 @@ pub(super) fn upsert_in(tx: &Transaction<'_>, draft: &ItemDraft<'_>, via: Via, n
     if !known_classification(draft.classification) {
         return Err(refused("unknown classification"));
     }
+    // TD 2A: the assistant proposes. An item it makes never starts `open`.
+    if via == Via::Assistant && start_state(draft.kind, draft.origin) != State::Proposed {
+        return Err(refused("the assistant cannot make an item that starts open, only propose one"));
+    }
     let existing: Option<(i64, String, Option<i64>)> = tx
         .query_row(
             "SELECT id, state, purged_at FROM items WHERE dedupe_key = ?1",
@@ -256,7 +269,11 @@ pub(super) fn upsert_in(tx: &Transaction<'_>, draft: &ItemDraft<'_>, via: Via, n
         .optional()?;
     let id = match existing {
         Some((id, state, purged_at)) => {
-            if purged_at.is_none() && !is_closed(State::parse(&state)?) {
+            // An assistant upsert never rewrites an item the officer typed (TD 2A): it is a no-op.
+            if purged_at.is_none()
+                && !is_closed(State::parse(&state)?)
+                && !(via == Via::Assistant && typed_by_officer(tx, id)?)
+            {
                 tx.execute(
                     "UPDATE items SET title = ?2, why = ?3, due_at = ?4, action = ?5, action_ref = ?6,
                        classification = ?7, updated_at = ?8 WHERE id = ?1",
@@ -307,8 +324,32 @@ pub(super) fn apply_in(
     if event == ItemEvent::Accept && !matches!(via, Via::Shell | Via::Channel) {
         return Err(refused("only the officer can accept a proposal"));
     }
+    let officer = matches!(via, Via::Shell | Via::Channel);
+    // The assistant only proposes: it cannot move an item the officer typed, except to mark it done.
+    if via == Via::Assistant
+        && matches!(event, ItemEvent::Snooze { .. } | ItemEvent::Dismiss | ItemEvent::Expire)
+        && typed_by_officer(tx, id)?
+    {
+        return Err(refused("the assistant cannot snooze, dismiss or expire an item the officer typed"));
+    }
+    match event {
+        ItemEvent::Snooze { until } if until <= now => {
+            return Err(refused("a snooze needs a time ahead"));
+        }
+        // Only the officer, undoing their own snooze, can wake an item early.
+        ItemEvent::Wake if !officer && from == State::Snoozed => {
+            let until: Option<i64> =
+                tx.query_row("SELECT snooze_until FROM items WHERE id = ?1", [id], |r| r.get(0))?;
+            if until.is_some_and(|t| now < t) {
+                return Err(refused("the snooze time has not passed"));
+            }
+        }
+        _ => {}
+    }
     let to = if event == ItemEvent::Undo {
-        if automatic {
+        // Sync may only reopen a done item, when Google Tasks un-completes it. A dismissal stays.
+        let sync_reopens = via == Via::Sync && from == State::Done;
+        if automatic || (via == Via::Sync && !sync_reopens) {
             return Err(refused("only the officer can undo"));
         }
         if !matches!(from, State::Done | State::Dismissed) {
