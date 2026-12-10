@@ -8,7 +8,9 @@ import { knownLevel } from "../../model-adapter/src/classification.ts";
 import { loadConfig } from "../../model-adapter/src/config.ts";
 import type { LogEvent } from "../../model-adapter/src/log.ts";
 import { mockRoute } from "../../model-adapter/src/route.ts";
+import { directChat } from "./chat-adapter.ts";
 import { decodeLine, FramingError, LineSplitter } from "./framing.ts";
+import { splitProposals } from "./propose.ts";
 
 const DEFAULT_IDLE_MS = 300_000;
 
@@ -27,6 +29,7 @@ function idleMs(argv: string[]): number {
 
 const config = loadConfig({ route: { kind: "mock" }, accept: ["personal", "synthetic"], models: ["mock"] });
 const adapter = createModelAdapter(config, mockRoute());
+const chatAdapter = directChat(adapter); // chat reaches the route only through this
 
 const logEvent = (e: LogEvent) => process.stderr.write(JSON.stringify(e) + "\n");
 
@@ -66,13 +69,19 @@ async function handle(line: Buffer): Promise<void> {
     if (knownLevel(config.gate, p.classification)) ev.classification = p.classification;
     if (Array.isArray(p.messages)) ev.messages = p.messages.length;
     const req: ChatRequest = { classification: p.classification, model: p.model, messages: p.messages };
-    adapter.validate(req); // the ceiling is checked here, before the route is touched
+    const valid = adapter.validate(req); // the ceiling is checked here, before the route is touched
     if (typeof p.model === "string" && config.models.includes(p.model)) ev.model = p.model;
     else if (p.model === undefined) ev.model = config.models[0]!;
+    // Called outside the route's try: a ceiling or request error is thrown by the call itself.
+    const reply = chatAdapter.chat(valid.messages, p.classification as string, new AbortController().signal);
     try {
-      for await (const text of adapter.chat(req, new AbortController().signal)) {
-        ev.replyBytes += Buffer.byteLength(text);
-        await send({ id, text });
+      for await (const part of splitProposals(reply)) {
+        if ("text" in part) {
+          ev.replyBytes += Buffer.byteLength(part.text);
+          await send({ id, text: part.text });
+        } else {
+          await send({ id, propose: part.propose });
+        }
       }
     } catch {
       ev.outcome = "route_error"; ev.status = 502;

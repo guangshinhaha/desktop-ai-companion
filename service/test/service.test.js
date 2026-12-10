@@ -201,3 +201,39 @@ test("nothing main.ts loads can open a socket, spawn a process or start a thread
   for (const want of ["main.ts", "framing.ts", "config.ts", "adapter.ts", "route.ts", "classification.ts", "chat.ts"]) assert.ok(names.includes(want), `walk reached ${want}: ${names}`);
   assert.ok(!names.includes("index.ts") && !names.includes("recover.ts"), "the HTTP entry points are not loaded");
 });
+
+// The chat files hold no tools (#170). Start from the two chat files, not from main.ts, so a later route
+// (#168) added elsewhere in service/ is not blocked. Every import, type-only or not, must be a relative one
+// inside model-adapter/src or service/src; no fetch, eval, require or stream call.
+const CHAT_ROOTS = ["chat-adapter.ts", "propose.ts"].map((f) => path.join(here, "../src", f));
+const UNDER = [path.resolve(here, "../../model-adapter/src"), path.resolve(here, "../src")];
+
+export function allSpecifiers(text) {
+  const specs = [];
+  for (const m of text.matchAll(/(?:^|\n)\s*(?:import|export)\s+(?:type\s+)?(?:[^"';]*?\sfrom\s+)?["']([^"']+)["']/g)) specs.push(m[1]);
+  for (const m of text.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)) specs.push(m[1]);
+  for (const m of text.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)) specs.push(m[1]);
+  return specs;
+}
+
+test("the chat files import only relative files under model-adapter/src and service/src, and call no fetch, eval, require or stream", () => {
+  const seen = new Set();
+  const queue = [...CHAT_ROOTS];
+  while (queue.length) {
+    const file = queue.pop();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    assert.ok(UNDER.some((d) => file.startsWith(d + path.sep)), `${file} is outside model-adapter/src and service/src`);
+    const text = fs.readFileSync(file, "utf8");
+    const rel = path.relative(here, file);
+    assert.ok(!/\b(fetch|eval|getBuiltinModule|createRequire|require)\b/.test(text), `${rel} uses a banned call`);
+    // The adapter is the one place that calls a route; the chat files must go through it.
+    if (file.startsWith(UNDER[1] + path.sep)) assert.ok(!/\.stream\(/.test(text), `${rel} calls a route directly`);
+    for (const spec of allSpecifiers(text)) {
+      assert.ok(spec.startsWith("."), `${rel} imports ${spec}`);
+      queue.push(path.resolve(path.dirname(file), spec));
+    }
+  }
+  const names = [...seen].map((f) => path.basename(f));
+  assert.ok(names.includes("chat-adapter.ts") && names.includes("propose.ts") && names.includes("adapter.ts"), names.join());
+});
