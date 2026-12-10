@@ -180,7 +180,17 @@ Limits:
 - Clicking it opens the canvas on that item. A notification has no button that runs anything.
 - Every change recomputes the schedule. The plan is capped per day when it is built, because no code runs when a notification fires.
 
-The usage log gains content-free events: `reminder_delivered`, `item_acted`, `item_snoozed`, `item_dismissed`, `rule_muted`. A reminder counts as delivered when its time passed and it was not cancelled. This overcounts when the system suppressed it, and any report of the figures says so.
+**Built in #166.**
+
+- `notify::plan` is a pure function from the list, the settings and the time to the notifications that should exist. `notify::reconcile` makes the OS hold exactly that, under one process-wide lock, and runs after the `task_due` pass on every event that runs the rules.
+- A time is the officer's when the officer typed the to-do, scheduled the series or chose the snooze. In M1 every real item is the officer's, so the cap and the quiet-hour moves are proven with fixtures. Quiet hours (default 22:00 to 08:00) move only what the assistant chose.
+- Summaries have no ledger row: they live only in the OS as `summary:DATE`, are planned fresh each run, and do not count as delivered. Item requests are `item:ID`. Requests with any other identifier are left alone.
+- `notifications.delivered_at` marks a request whose time passed, set once, so the count runs once per row. A row is written only after the OS holds the request.
+- The `settings` table (`key`, `value`) holds `hide_names` and `quiet_hours`. A value this build cannot read falls back to the default.
+- `scripts/bundle-app.sh [--prototype]` assembles the signed app bundle. Without a bundle the app never touches the centre and `--notify-check` says `no app bundle: notifications off`.
+- The click delegate is set before Tauri's event loop starts and kept for the life of the process. A click opens the canvas at `#item=ID`, or sends `focus-item` to an open canvas.
+
+The usage log gains content-free events: `reminder_delivered`, `item_acted`, `item_snoozed`, `item_dismissed`, `rule_muted`. A reminder counts as delivered when its time passed and it was not cancelled. This overcounts when the system suppressed it, and any report of the figures says so. Usage days are Singapore days (UTC+8, #110); rows written before #166 keep their UTC day.
 
 ## 2D. Today, feed, ideas and dashboards
 
@@ -636,7 +646,7 @@ The companion service checks each request against the route's classification cei
 
 | State | Allowed | Target |
 |---|---|---|
-| Idle | Shell process asleep; executor and background processes not running. Pending reminders are held by the operating system (2C) | 0.0% CPU on average over 60 s. Shell memory held at or under 20 MB physical footprint (`footprint <pid>`, canvas closed, no web view process). Set from #24: first Tauri build measured 11 MB on a dev Mac (RSS 61 MB, which counts shared system libraries). Canvas open adds a web content process of about 30 MB RSS and takes the shell to 17 MB footprint. #25 re-measures on a SEED Mac |
+| Idle | Shell process asleep; executor and background processes not running. Pending reminders are held by the operating system (2C) | 0.0% CPU on average over 60 s. Shell memory held at or under 20 MB physical footprint (`footprint <pid>`, canvas closed, no web view process). Set from #24: first Tauri build measured 11 MB on a dev Mac (RSS 61 MB, which counts shared system libraries). Canvas open adds a web content process of about 30 MB RSS and takes the shell to 17 MB footprint. #25 re-measures on a SEED Mac. 10 Dec 2026 (#166): not measured with a reminder pending. The first launch of the newly signed prototype bundle raised a keychain prompt for the store key, so the shell sat blocked reading it, and notification permission came back `off` with no one to answer, so no request could be held. Redo it by hand: allow the keychain prompt and the notification prompt once, then run `--notify-check --probe`, `top -l 61 -s 1 -stats pid,cpu -pid PID` and `footprint PID` |
 | Recording | One listen-only event tap; accessibility queries on each event | No input lag the officer can notice on the target laptop |
 | Replay | Accessibility observers on the target app only | Step overhead (resolve plus check, excluding the app's own response time) under 300 ms on SEED. Measured on a slower machine before the pilot |
 

@@ -26,6 +26,10 @@ case "${1:-}" in
   *) echo "usage: scripts/bundle-app.sh [--prototype]" >&2; exit 2 ;;
 esac
 
+# The prototype runs service/ from the Node it was built with (CLAUDE.md, Commands).
+if [ "${1:-}" = "--prototype" ] && command -v node >/dev/null; then
+  export COMPANION_NODE="${COMPANION_NODE:-$(node -p process.execPath)}"
+fi
 (cd "$root/shell/src-tauri" && cargo build --release ${features[@]+"${features[@]}"})
 (cd "$root/executor-macos" && swift build -c release)
 
