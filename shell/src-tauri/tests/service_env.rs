@@ -7,11 +7,12 @@ use companion_shell::service::StdioService;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 
+mod common;
+use common::tmp;
+
 #[test]
 fn a_fake_node_or_node_options_in_this_process_is_never_run_and_recovery_has_no_service() {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!("companion-env-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = tmp("env");
     let marker = dir.join("fake-node-ran");
     let hook_marker = dir.join("hook-ran");
     let fake = dir.join("node");

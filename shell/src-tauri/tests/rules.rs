@@ -6,6 +6,9 @@ use companion_shell::today::{act, add_todo};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 
+mod common;
+use common::tmp;
+
 const ZONE: FixedZone = FixedZone(8 * 3600);
 
 fn d(y: i32, m: u32, day: u32) -> Date {
@@ -87,15 +90,8 @@ fn calendar_the_local_zone_round_trips_every_day_of_2027() {
 
 // MARK: the pass and mute, on a temp store with a fixed key and a fake clock
 
-fn tmp(name: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!("companion-rules-{name}-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 fn open(name: &str) -> (PathBuf, Store) {
-    let dir = tmp(name);
+    let dir = tmp(&format!("rules-{name}"));
     let store = Store::open(&dir.join("s.db"), &Fixed([1u8; 32])).unwrap();
     (dir, store)
 }
