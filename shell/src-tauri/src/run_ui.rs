@@ -35,9 +35,9 @@ fn view_of(app: &AppHandle) -> Option<Value> {
     with_slot(app, |s| s.as_ref().map(|r| r.progress.view()))
 }
 
-/// Whether a replay is on now.
+/// Whether a replay holds the slot now: on, or over but still letting go of its shortcut.
 pub fn is_live(app: &AppHandle) -> bool {
-    with_slot(app, |s| s.as_ref().is_some_and(|r| r.is_live()))
+    with_slot(app, |s| s.as_ref().is_some_and(|r| r.holds_slot()))
 }
 
 /// Whether the officer has asked to stop the run on screen.
@@ -87,6 +87,15 @@ impl RunGuard {
         }
         end(app, result);
     }
+
+    /// The end of a list row: as `finish`, and sets `stop_next` if a Stop came before the end was recorded.
+    pub fn finish_row(mut self, app: &AppHandle, result: &Result<Value, String>, stop_next: &std::sync::atomic::AtomicBool) {
+        if let Some(g) = self.0.as_mut() {
+            g.disarm();
+        }
+        progress::end_row(&app.state::<Session>().run, result, app, stop_next);
+        publish(app);
+    }
 }
 
 /// The executor is running: hand its controls to the run.
@@ -109,7 +118,7 @@ pub fn on_progress(app: &AppHandle, params: &Value) {
 
 /// The run is over: let go of the stop shortcut and the executor's controls, and show its report.
 pub fn end(app: &AppHandle, result: &Result<Value, String>) {
-    progress::end_run(&app.state::<Session>().run, result, app);
+    let _ = progress::end_run(&app.state::<Session>().run, result, app);
     publish(app);
 }
 
@@ -124,7 +133,9 @@ fn with_run(app: &AppHandle, f: impl FnOnce(&mut ActiveRun)) {
 
 /// Stops the run on screen, if any. Also the global shortcut's action.
 pub fn stop_active(app: &AppHandle) {
-    with_run(app, |r| r.stop());
+    with_run(app, |r| {
+        r.stop();
+    });
     // A question open on the officer's screen is answered no, so the run is not left waiting on it.
     crate::answer_approval(app, None, false);
     for (label, w) in app.webview_windows() {

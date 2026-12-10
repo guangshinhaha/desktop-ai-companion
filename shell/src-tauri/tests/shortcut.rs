@@ -2,7 +2,7 @@
 //! system-wide shortcut, so this runs headless: what is tested is the order the shell takes the run slot
 //! and the shortcut in. No window, no network.
 
-use companion_shell::progress::{begin_run, end_run, with_slot, ActiveRun, Progress, Slot, StopKey};
+use companion_shell::progress::{begin_run, end_row, end_run, with_slot, ActiveRun, Progress, Slot, StopKey};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,9 +38,11 @@ impl StopKey for Fake<'_> {
     }
 }
 
-fn live(slot: &Mutex<Option<ActiveRun>>) -> bool {
+fn live(slot: &Mutex<Option<ActiveRun>>) -> (bool, bool) {
     // `try_lock`: the real unregister waits for the main thread, which takes this lock, so it must be free.
-    slot.try_lock().expect("the slot lock is held while the shortcut is let go of").as_ref().is_some_and(|r| r.is_live())
+    let g = slot.try_lock().expect("the slot lock is held while the shortcut is let go of");
+    let r = g.as_ref();
+    (r.is_some_and(|r| r.holds_slot()), r.is_some_and(|r| r.is_live()))
 }
 
 #[test]
@@ -50,15 +52,15 @@ fn the_ending_run_keeps_the_slot_until_it_has_let_go_of_the_shortcut() {
     let key = Fake {
         during_unregister: Some(Box::new(|k| {
             // A run that starts now is refused, so it cannot register into the gap and lose its handler.
-            seen.set(Some((live(&slot), begin_run(&slot, progress("next"), k, || ()).is_err())));
+            seen.set(Some((live(&slot).0, live(&slot).1, begin_run(&slot, progress("next"), k, || ()).is_err())));
         })),
         ..Fake::default()
     };
     begin_run(&slot, progress("first"), &key, || ()).unwrap();
     end_run(&slot, &finished(), &key);
-    assert_eq!(seen.get(), Some((true, true)), "(slot still live, next run refused) while unregistering");
+    assert_eq!(seen.get(), Some((true, false, true)), "(slot held, run over, next run refused) while unregistering");
     assert_eq!(*key.calls.borrow(), ["register", "unregister"]);
-    assert!(!live(&slot));
+    assert!(!live(&slot).0);
 }
 
 #[test]
@@ -81,15 +83,6 @@ fn a_shortcut_that_cannot_be_registered_shows_the_warning() {
     key.registered.set(true); // another app holds it
     begin_run(&slot, progress("run"), &key, || ()).unwrap();
     assert_eq!(slot.lock().unwrap().as_ref().unwrap().progress.view()["shortcut"], false);
-}
-
-/// The end of a list row as the shell does it today: read whether a Stop was asked, set the list's flag, then end
-/// the run. (Stand-in until the shell's own `end_row` is wired in.)
-fn end_row(slot: &Slot, result: &Result<Value, String>, key: &impl StopKey, stop_next: &AtomicBool) {
-    if with_slot(slot, |s| s.as_ref().is_some_and(|r| r.stop_requested())) {
-        stop_next.store(true, Ordering::SeqCst);
-    }
-    end_run(slot, result, key);
 }
 
 fn press_stop(slot: &Slot) -> bool {

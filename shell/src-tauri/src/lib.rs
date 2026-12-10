@@ -795,11 +795,8 @@ fn replay_row(
     let mut on_progress = |p: &serde_json::Value| run_ui::on_progress(app, p);
     let mut hooks = approval::Hooks { on_start: &mut on_start, on_progress: &mut on_progress, stop_grace: progress::STOP_GRACE };
     let result = usage::counted_replay(&usage::Tally::device(), &executor::executor_path(), store, ctx, task, inputs, pid, &mut |card| ask_officer(app, card), &mut hooks, obs);
-    // The officer pressed Stop for this row: no more rows after it.
-    if run_ui::stop_asked(app) {
-        stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-    guard.finish(app, &result);
+    // A Stop pressed before the row's end was recorded: no more rows after it.
+    guard.finish_row(app, &result, stop);
     result
 }
 
