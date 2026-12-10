@@ -388,7 +388,7 @@ fn count_dismissals(tx: &Transaction<'_>, id: i64, event: &ItemEvent, from: Stat
 impl Store {
     /// The item tables. Additive and idempotent (`IF NOT EXISTS`), kept apart from `migrate` and
     /// `user_version`. The triggers hold three rules for any writer: the event history is append-only
-    /// until its item is purged, and only an open or snoozed item has a scheduled notification.
+    /// until its item is purged, and only an open or snoozed item has a future scheduled notification.
     /// Foreign keys are off, so the notification triggers also refuse an item that does not exist.
     pub(super) fn migrate_items(&self) -> Result<()> {
         self.conn.execute_batch(
