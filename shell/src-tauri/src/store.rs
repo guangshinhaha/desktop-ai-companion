@@ -13,10 +13,12 @@ compile_error!("`no-keychain` keeps the store key in a file; `own-key` needs the
 mod items;
 #[cfg(any(test, feature = "no-keychain"))]
 mod keyfile;
+mod notify;
 mod rules;
 #[cfg(feature = "no-keychain")]
 pub use keyfile::KeyFile;
 pub use items::*;
+pub use notify::NotifyRun;
 pub use rules::MutedRule;
 
 /// Default audit retention: 7 years (2555 days), a config value the pilot agency can change.
@@ -366,6 +368,7 @@ impl Store {
         store.ensure_notes()?;
         store.migrate_verification()?;
         store.migrate_items()?;
+        store.migrate_notify()?;
         drop(lock);
         Ok(store)
     }

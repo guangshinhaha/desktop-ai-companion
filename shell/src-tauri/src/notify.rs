@@ -253,3 +253,152 @@ pub fn item_from_payload(payload: &serde_json::Value) -> Option<i64> {
 pub fn canvas_url_for_item(id: i64) -> String {
     format!("index.html#item={id}")
 }
+
+// MARK: reconcile
+
+use crate::store::Store;
+use crate::usage::{Event, Tally};
+use std::sync::{Mutex, OnceLock};
+
+/// A request the OS holds that has not fired yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    pub id: String,
+    pub fire_at: i64,
+    pub body: String,
+}
+
+/// The operating system's notification centre, as far as the app uses it. Errors are short reasons and
+/// never carry item text.
+pub trait Notifier: Send + Sync {
+    /// `false` when there is no centre to talk to (tests, `cargo run`): reconcile then does nothing at all.
+    fn active(&self) -> bool {
+        true
+    }
+    fn pending(&self) -> Result<Vec<Pending>, String>;
+    /// Identifiers of banners that fired and are still in Notification Centre.
+    fn delivered(&self) -> Result<Vec<String>, String>;
+    /// Adds the request, replacing one with the same id.
+    fn add(&self, p: &Planned) -> Result<(), String>;
+    fn remove_pending(&self, ids: &[String]);
+    fn remove_delivered(&self, ids: &[String]);
+}
+
+/// Used when the process has no app bundle: touching the centre there crashes (decision 0010 point 1).
+pub struct NoNotifier;
+
+impl Notifier for NoNotifier {
+    fn active(&self) -> bool {
+        false
+    }
+    fn pending(&self) -> Result<Vec<Pending>, String> {
+        Ok(Vec::new())
+    }
+    fn delivered(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    fn add(&self, _: &Planned) -> Result<(), String> {
+        Err("notifications are off".into())
+    }
+    fn remove_pending(&self, _: &[String]) {}
+    fn remove_delivered(&self, _: &[String]) {}
+}
+
+static NOTIFIER: OnceLock<Box<dyn Notifier>> = OnceLock::new();
+static NO_NOTIFIER: NoNotifier = NoNotifier;
+
+/// Sets the app's notifier, once, at launch. A second call is ignored.
+pub fn set_notifier(n: Box<dyn Notifier>) {
+    let _ = NOTIFIER.set(n);
+}
+
+/// The notifier the app set at launch, or [`NoNotifier`].
+pub fn notifier() -> &'static dyn Notifier {
+    match NOTIFIER.get() {
+        Some(n) => n.as_ref(),
+        None => &NO_NOTIFIER,
+    }
+}
+
+/// Requests this module manages. Anything else the centre holds (such as the `--probe` request) is left
+/// alone.
+fn managed(id: &str) -> bool {
+    id.starts_with("item:") || id.starts_with("summary:")
+}
+
+/// One reconcile at a time in this process, so two events on two threads never interleave: without it a
+/// run that planned an item before it was marked done could add its request after the run that removed it.
+static RECONCILE: Mutex<()> = Mutex::new(());
+
+/// Makes the OS hold exactly what [`plan`] says, and the ledger match. Safe to run again: a second run
+/// with nothing changed does nothing. A crash between `add` and the ledger write is repaired by the next
+/// run, which finds the request pending and writes its row.
+pub fn reconcile(
+    store: &mut Store,
+    notifier: &dyn Notifier,
+    zone: &dyn Zone,
+    now: i64,
+    tally: &Tally,
+) -> Result<(), String> {
+    if !notifier.active() {
+        return Ok(());
+    }
+    let _one_at_a_time = RECONCILE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let run = store.notify_plan(zone, now).map_err(|e| e.to_string())?;
+    // The count is final once the ledger says so, whatever the OS calls below do.
+    let result = apply(store, notifier, &run);
+    tally.note_n(Event::ReminderDelivered, run.delivered);
+    result
+}
+
+fn apply(store: &mut Store, notifier: &dyn Notifier, run: &crate::store::NotifyRun) -> Result<(), String> {
+    let wanted = |p: &Pending| run.planned.iter().any(|w| w.id == p.id && w.fire_at == p.fire_at && w.body == p.body);
+    let pending: Vec<Pending> = notifier.pending()?.into_iter().filter(|p| managed(&p.id)).collect();
+    let stale: Vec<String> = pending.iter().filter(|p| !wanted(p)).map(|p| p.id.clone()).collect();
+    if !stale.is_empty() {
+        notifier.remove_pending(&stale);
+    }
+    let mut failed = None;
+    for want in &run.planned {
+        let held = pending.iter().any(|p| p.id == want.id && p.fire_at == want.fire_at && p.body == want.body);
+        if !held {
+            if let Err(e) = notifier.add(want) {
+                failed = Some(e);
+                break;
+            }
+        }
+    }
+    // The banners of closed items go; an open item's banner stays.
+    if let Ok(delivered) = notifier.delivered() {
+        let gone: Vec<String> = delivered
+            .into_iter()
+            .filter(|id| item_of_request_id(id).is_some_and(|item| run.closed.contains(&item)))
+            .collect();
+        if !gone.is_empty() {
+            notifier.remove_delivered(&gone);
+        }
+    }
+    // Record what the OS holds now, including what an earlier crashed run added.
+    if let Ok(now_pending) = notifier.pending() {
+        let held: Vec<Planned> = run
+            .planned
+            .iter()
+            .filter(|w| now_pending.iter().any(|p| p.id == w.id && p.fire_at == w.fire_at && p.body == w.body))
+            .cloned()
+            .collect();
+        store.notify_record(&held).map_err(|e| e.to_string())?;
+    }
+    match failed {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// What the rules pass calls after `task_due_pass`: the app's notifier, the local zone, the device's usage
+/// log. Failures are dropped without text; the next event tries again.
+pub fn reconcile_now(store: &mut Store, now: i64) {
+    let n = notifier();
+    if n.active() {
+        let _ = reconcile(store, n, &crate::rules::LocalZone, now, &Tally::device());
+    }
+}
