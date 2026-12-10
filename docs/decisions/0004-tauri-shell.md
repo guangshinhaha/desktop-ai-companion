@@ -24,3 +24,4 @@ Use Tauri v2: a Rust core with a web UI. The shell runs the executor as a sideca
 - If the measured idle memory misses the budget, this note is revisited before more UI is built.
 - The UI stays plain web, so a later move to another host costs the Rust core only.
 - Windows web view differences are tested when Windows work starts, not before.
+- The prototype build keeps a main window open as a written exception to the idle budget: see decision 0018.

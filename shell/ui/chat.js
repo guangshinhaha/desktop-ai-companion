@@ -62,7 +62,8 @@
   const CARDS = ["todo_when", "todo_confirm", "todo_duplicate"];
 
   function createChat(doc, api, ui, opts = {}) {
-    // ui: { input, select, log, status }. opts: { now, onTodoAdded }
+    // ui: { input, select, log, status }. opts: { now, onTodoAdded, card, savedCard }. `card` is { set } and
+    // `savedCard` the card a rebuilt main window restores (#253, decision 0018); without `card` nothing is saved.
     const now = opts.now || (() => new Date());
     let messages = []; // what the service has seen and answered
     let turns = []; // what the officer sees: { role, text }
@@ -73,6 +74,28 @@
     let officer = null; // who approves steps in a run; asked once, kept in memory only
     let lastRequest = null; // which path the latest request took, for "what did you do?"
     let proposedTitle = null; // the to-do the latest chat reply suggested, if any (#170)
+    let lastSent; // the card JSON last handed to opts.card.set, so streamed redraws do not repeat it
+
+    /** The to-do card on screen as plain data, or null. Reads the live title field: `flow.title` goes stale once it is edited. */
+    function cardOf(f) {
+      if (!f || typeof f.kind !== "string" || !f.kind.startsWith("todo_")) return null;
+      const title = f.titleField ? f.titleField.value : f.title;
+      return { kind: f.kind, title, due: f.due, dated: f.dated, typed: (lastRequest && lastRequest.typed) || null };
+    }
+
+    /** Keeps the pending card where a rebuilt window can find it, only when it changed. */
+    function saveCard() {
+      if (!opts.card) return;
+      const c = cardOf(flow);
+      const json = JSON.stringify(c);
+      if (json === lastSent) return;
+      lastSent = json;
+      try {
+        Promise.resolve(opts.card.set(c)).catch(() => {});
+      } catch (e) {
+        // A card that cannot be kept is only lost on a rebuild; the screen is not affected.
+      }
+    }
 
     function el(tag, text, attrs) {
       const e = doc.createElement(tag);
@@ -93,6 +116,7 @@
       if (flow && CARDS.includes(flow.kind)) nodes.push(card(flow));
       ui.log.replaceChildren(...nodes);
       ui.log.scrollTop = ui.log.scrollHeight;
+      saveCard();
       if (turns.length) open();
     }
 
@@ -420,6 +444,7 @@
       } else if (f.kind === "todo_confirm") {
         const title = el("input", "", { type: "text", "aria-label": "To-do title", autocomplete: "off" });
         title.value = f.title;
+        title.addEventListener("input", saveCard);
         title.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing && flow === f) addTodo(f, false); });
         f.titleField = title;
         const change = button(f, "Change", () => { say(""); askTodo({ title: title.value.trim(), due: null, dated: false }); });
@@ -527,6 +552,21 @@
       return ok;
     }
 
+    /** Asks again the question a closed main window left open (#253). Chat history is not touched. */
+    function restore(c) {
+      const kinds = ["todo_title", "todo_when", "todo_confirm", "todo_duplicate"];
+      if (!c || typeof c !== "object" || !kinds.includes(c.kind) || typeof c.title !== "string") return;
+      const due = Number.isInteger(c.due) ? c.due : null;
+      lastRequest = { path: "todo", state: "waiting", typed: typeof c.typed === "string" && c.typed ? c.typed : null };
+      if (c.kind === "todo_duplicate") {
+        flow = { kind: "todo_duplicate", title: c.title, due, dated: true };
+        reply("You already have this.");
+        return;
+      }
+      askTodo({ title: c.title, due, dated: c.dated === true });
+    }
+    restore(opts.savedCard);
+
     return {
       ask: () => ask(),
       sendDoc,
@@ -604,9 +644,26 @@
     };
   }
 
-  if (typeof module !== "undefined" && module.exports) module.exports = { createChat, tauriApi, applyProfile, loadProfile, SUMMARY_PROMPT };
+  /**
+   * What the main window (the prototype build, decision 0018) adds to `createChat`: a way to keep the pending
+   * card in Rust and the card it left. Only a page with `data-window="main"` asks; the officer canvas page has
+   * none, so it returns {} and calls nothing.
+   */
+  async function bootOpts(doc, invoke) {
+    if (!doc.body || !doc.body.dataset || doc.body.dataset.window !== "main") return {};
+    const card = { set: (c) => invoke("card_set", { card: c }) };
+    let savedCard = null;
+    try {
+      savedCard = await invoke("card_get");
+    } catch (e) {
+      savedCard = null;
+    }
+    return { card, savedCard };
+  }
+
+  if (typeof module !== "undefined" && module.exports) module.exports = { createChat, tauriApi, applyProfile, loadProfile, bootOpts, SUMMARY_PROMPT };
   else {
-    root.addEventListener("DOMContentLoaded", () => {
+    root.addEventListener("DOMContentLoaded", async () => {
       const tauri = root.__TAURI__;
       const invoke = tauri.core.invoke;
       const d = root.document;
@@ -618,7 +675,8 @@
         if (li && li.scrollIntoView) li.scrollIntoView({ block: "nearest" });
       };
       const today = root.CompanionToday.createToday(d, root.CompanionToday.todayApi(invoke), { root: d.getElementById("today"), focus: root.CompanionToday.focusFromHash(root.location.hash), scrollTo });
-      const chat = createChat(d, tauriApi(invoke, tauri.core.Channel), ui, { onTodoAdded: () => today.refresh() });
+      const boot = await bootOpts(d, invoke);
+      const chat = createChat(d, tauriApi(invoke, tauri.core.Channel), ui, { onTodoAdded: () => today.refresh(), ...boot });
       ui.input.addEventListener("keydown", (e) => {
         if (e.key === "Enter" && !e.isComposing) chat.ask();
       });

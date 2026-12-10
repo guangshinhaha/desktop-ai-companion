@@ -1,8 +1,10 @@
 //! Menu-bar shell. One tray icon, one canvas window created on demand and destroyed on close,
-//! so an idle shell holds no web view. The only network call is chat to the companion service
-//! (`chat.rs`), over https or to this machine.
+//! so an idle officer shell holds no web view. The prototype build instead keeps one main window with a
+//! Dock icon (decision 0018). The only network call is chat to the companion service (`chat.rs`), over
+//! https or to this machine.
 
 pub mod approval;
+pub mod card;
 pub mod chat;
 pub mod csv;
 pub mod executor;
@@ -26,6 +28,7 @@ pub mod notify;
 #[cfg(target_os = "macos")]
 pub mod notify_macos;
 pub mod wake;
+pub mod window;
 
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use std::sync::Mutex;
@@ -34,12 +37,14 @@ use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut, ShortcutState};
 
 const CANVAS: &str = "canvas";
 
+#[cfg_attr(feature = "prototype", allow(dead_code))]
 fn open_canvas(app: &AppHandle) {
     open_canvas_at(app, None);
 }
 
 /// Opens the canvas, on one item when a notification was clicked (#166). An open canvas is told with a
 /// `focus-item` event instead of being rebuilt.
+#[cfg_attr(feature = "prototype", allow(dead_code))]
 fn open_canvas_at(app: &AppHandle, item: Option<i64>) {
     if let Some(w) = app.get_webview_window(CANVAS) {
         let _ = w.set_focus();
@@ -72,6 +77,7 @@ fn open_canvas_at(app: &AppHandle, item: Option<i64>) {
     }
 }
 
+#[cfg_attr(feature = "prototype", allow(dead_code))]
 fn toggle_canvas(app: &AppHandle) {
     match app.get_webview_window(CANVAS) {
         Some(w) => {
@@ -79,6 +85,77 @@ fn toggle_canvas(app: &AppHandle) {
         }
         None => open_canvas(app),
     }
+}
+
+/// The shortcut and the tray click: the officer popup toggles; the prototype shows its main window.
+fn open_from_shortcut_or_tray(app: &AppHandle) {
+    #[cfg(not(feature = "prototype"))]
+    toggle_canvas(app);
+    #[cfg(feature = "prototype")]
+    show_main(app, None);
+}
+
+/// A clicked notification: the officer popup opens on the item; the prototype shows its main window on it.
+fn open_on_item(app: &AppHandle, item: i64) {
+    #[cfg(not(feature = "prototype"))]
+    open_canvas_at(app, Some(item));
+    #[cfg(feature = "prototype")]
+    show_main(app, Some(item));
+}
+
+/// The prototype's main window (decision 0018): shown, or built on first use. It stays open when focus
+/// moves away. The red button and Cmd+W hide it, and the Dock icon brings it back.
+#[cfg(feature = "prototype")]
+fn show_main(app: &AppHandle, item: Option<i64>) {
+    if let Some(w) = app.get_webview_window(window::MAIN) {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        if let Some(id) = item {
+            let _ = w.emit("focus-item", id);
+        }
+        return;
+    }
+    let spec = &window::MAIN_SPEC;
+    let built = WebviewWindowBuilder::new(app, window::MAIN, WebviewUrl::App(window::main_page(item).into()))
+        .title("Companion")
+        .inner_size(spec.width, spec.height)
+        .decorations(spec.decorations)
+        .resizable(spec.resizable)
+        .always_on_top(spec.always_on_top)
+        .skip_taskbar(spec.skip_taskbar)
+        .center()
+        .build();
+    if let Ok(w) = built {
+        let handle = w.clone();
+        w.on_window_event(move |e| {
+            if let WindowEvent::CloseRequested { api, .. } = e {
+                if window::close_action(window::MAIN) == window::CloseAction::Hide {
+                    api.prevent_close();
+                    let _ = handle.hide();
+                }
+            }
+        });
+    }
+}
+
+/// The pending card, for a rebuilt main window (decision 0018). Prototype build only.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+fn card_get(session: tauri::State<Session>) -> Option<serde_json::Value> {
+    session.card.get().map(|c| c.to_json())
+}
+
+/// Keeps the pending card, or clears it with null. A refused card leaves the slot as it was.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+fn card_set(session: tauri::State<Session>, card: Option<serde_json::Value>) -> Result<(), String> {
+    let parsed = match card {
+        Some(v) if !v.is_null() => Some(card::PendingCard::from_json(&v)?),
+        _ => None,
+    };
+    session.card.set(parsed);
+    Ok(())
 }
 
 #[tauri::command]
@@ -308,6 +385,9 @@ struct Session {
     listrun: Mutex<Option<ActiveListRun>>,
     /// What went wrong with a list run, for the screen: (run, why).
     listrun_error: Mutex<Option<(String, String)>>,
+    /// The pending to-do card of the prototype's main window. Memory only (decision 0018).
+    #[cfg(feature = "prototype")]
+    card: card::CardSlot,
 }
 
 /// A list run going on a background thread. The stop flag is read between rows.
@@ -1028,7 +1108,7 @@ pub fn run() {
                         if *s == run_ui::stop_shortcut() {
                             run_ui::stop_active(app);
                         } else {
-                            toggle_canvas(app);
+                            open_from_shortcut_or_tray(app);
                         }
                     }
                 })
@@ -1076,11 +1156,18 @@ pub fn run() {
             rule_unmute,
             notify_settings_get,
             notify_settings_set,
-            notify_status
+            notify_status,
+            #[cfg(feature = "prototype")]
+            card_get,
+            #[cfg(feature = "prototype")]
+            card_set
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            app.set_activation_policy(match window::activation(window::current()) {
+                window::Activation::Accessory => tauri::ActivationPolicy::Accessory,
+                window::Activation::Regular => tauri::ActivationPolicy::Regular,
+            });
 
             recording::sweep_at_launch(recording::drafts_dir());
 
@@ -1089,7 +1176,13 @@ pub fn run() {
             wake::on_wake(rules_soon);
             // A clicked notification opens the canvas on its item. A click that launched the app waits here.
             let handle = app.handle().clone();
-            notify::set_click_handler(move |item| open_canvas_at(&handle, Some(item)));
+            notify::set_click_handler(move |item| open_on_item(&handle, item));
+            // The prototype's window opens at launch, after the click handler above: a click that launched the
+            // app has already built it on that item, so only a plain launch builds it here.
+            #[cfg(feature = "prototype")]
+            if app.get_webview_window(window::MAIN).is_none() {
+                show_main(app.handle(), None);
+            }
 
             let quit = tauri::menu::MenuItem::with_id(app, "quit", "Quit Companion", true, None::<&str>)?;
             let list = tauri::menu::MenuItem::with_id(app, "listrun", "Run a task over a spreadsheet...", true, None::<&str>)?;
@@ -1121,7 +1214,7 @@ pub fn run() {
                         ..
                     } = e
                     {
-                        toggle_canvas(tray.app_handle());
+                        open_from_shortcut_or_tray(tray.app_handle());
                     }
                 })
                 .build(app)?;
@@ -1133,6 +1226,9 @@ pub fn run() {
     app.run(|app, event| match event {
         // The canvas closing must not end the app: it lives in the menu bar.
         RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+        // The Dock icon clicked with no window showing (decision 0018).
+        #[cfg(all(target_os = "macos", feature = "prototype"))]
+        RunEvent::Reopen { .. } => show_main(app, None),
         _ => on_run_event(&event, &app.state::<Session>().recording),
     });
 }

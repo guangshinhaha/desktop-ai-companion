@@ -4,7 +4,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { createChat, tauriApi, applyProfile, loadProfile, SUMMARY_PROMPT } = require("../chat.js");
+const { createChat, tauriApi, applyProfile, loadProfile, bootOpts, SUMMARY_PROMPT } = require("../chat.js");
 
 class Node {
   constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.value = ""; this._text = ""; this.on = {}; }
@@ -192,7 +192,7 @@ const at = (...a) => new Date(...a).getTime() / 1000;
 const all = (n) => [n, ...n.children.flatMap(all)];
 const tick = () => new Promise((r) => setImmediate(r));
 
-function todos({ reply } = {}) {
+function todos({ reply, card, savedCard } = {}) {
   const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
   const calls = { send: [], add: [], added: 0 };
   const sent = [];
@@ -202,7 +202,7 @@ function todos({ reply } = {}) {
     send: async (c, m, on) => { calls.send.push(c); sent.push(m.at(-1).content); on("Sure."); return { ok: true }; },
     todoAdd: async (todo) => { calls.add.push({ ...todo }); return reply ? reply(todo, calls.add.length) : { added: calls.add.length }; },
   };
-  const chat = createChat(fakeDoc, api, ui, { now: () => NOW, onTodoAdded: () => { calls.added++; } });
+  const chat = createChat(fakeDoc, api, ui, { now: () => NOW, onTodoAdded: () => { calls.added++; }, ...(card ? { card, savedCard } : {}) });
   const say = async (t) => { ui.input.value = t; return chat.ask(); };
   const nodes = () => all(ui.log);
   const button = (label) => nodes().find((n) => n.tag === "button" && n.textContent === label);
@@ -585,4 +585,152 @@ test("send maps chat_send's result: a suggestion, none, or nothing at all", asyn
   assert.deepEqual(await run({ proposed: null }), { ok: true, proposed: null });
   assert.deepEqual(await run(undefined), { ok: true, proposed: null });
   assert.deepEqual(await run({ proposed: "x" }), { ok: true, proposed: null });
+});
+
+// ---- the pending card survives a rebuilt main window (#253, decision 0018) ----
+
+/** A fake card store, like the Rust slot: `sets` records every call, `now()` is what a rebuilt window would read. */
+function slot() {
+  const sets = [];
+  let held = null;
+  return { sets, set: (c) => { sets.push(c); held = c; }, now: () => JSON.parse(JSON.stringify(held)) };
+}
+
+test("the live check: 'tomorrow 3pm' saves a title card with its date, and a new window asks again", async () => {
+  const store = slot();
+  const a = todos({ card: store });
+  await a.say("tomorrow 3pm");
+  const saved = store.now();
+  assert.equal(saved.kind, "todo_title");
+  assert.equal(saved.due, at(2026, 11, 4, 15, 0));
+  assert.equal(saved.dated, true);
+  // The window is rebuilt: a fresh chat, given what the slot holds.
+  const b = todos({ card: slot(), savedCard: saved });
+  assert.match(b.log(), /What should I remind you about\?/);
+  assert.equal(b.chat.state().flow, "todo_title");
+  await b.say("file the made-up claim");
+  assert.equal(b.field("To-do title").value, "file the made-up claim");
+  assert.ok(b.log().includes("Fri 4 Dec, 3:00 pm"), b.log());
+  await b.press("Add");
+  assert.equal(b.calls.add.length, 1);
+  assert.equal(b.calls.add[0].title, "file the made-up claim");
+  assert.equal(b.calls.add[0].dueAt, at(2026, 11, 4, 15, 0));
+  assert.equal(b.calls.added, 1);
+});
+
+test("adding clears the saved card", async () => {
+  const store = slot();
+  const t = todos({ card: store });
+  await t.say("remind me to file the made-up claim");
+  await t.press("No date");
+  assert.equal(store.now().kind, "todo_confirm");
+  await t.press("Add");
+  assert.equal(store.now(), null);
+});
+
+test("a confirm card saves the edited title as it is typed, and a new window shows it with 'Ask chat instead'", async () => {
+  const store = slot();
+  const t = todos({ card: store });
+  await t.say("file the made-up claim tomorrow 3pm");
+  assert.equal(store.now().kind, "todo_confirm");
+  assert.equal(store.now().typed, "file the made-up claim tomorrow 3pm");
+  t.field("To-do title").value = "file the made-up claim today";
+  t.field("To-do title").on.input();
+  assert.equal(store.now().title, "file the made-up claim today");
+  const b = todos({ card: slot(), savedCard: store.now() });
+  assert.equal(b.field("To-do title").value, "file the made-up claim today");
+  assert.ok(b.button("Ask chat instead"), "the typed line came back too");
+  assert.ok(b.log().includes("Fri 4 Dec, 3:00 pm"), b.log());
+});
+
+test("the 'remind me' path saves a confirm card with no typed line", async () => {
+  const store = slot();
+  const t = todos({ card: store });
+  await t.say("remind me to file the made-up claim");
+  await t.press("No date");
+  assert.deepEqual(store.now(), { kind: "todo_confirm", title: "file the made-up claim", due: null, dated: true, typed: null });
+  const b = todos({ card: slot(), savedCard: store.now() });
+  assert.equal(b.field("To-do title").value, "file the made-up claim");
+  assert.equal(b.button("Ask chat instead"), undefined);
+});
+
+test("a date question comes back as a date question", async () => {
+  const store = slot();
+  const t = todos({ card: store });
+  await t.say("remind me");
+  await t.say("water the made-up plants");
+  assert.equal(store.now().kind, "todo_when");
+  const b = todos({ card: slot(), savedCard: store.now() });
+  assert.match(b.log(), /When\?/);
+  assert.ok(b.field("Day"));
+});
+
+test("a duplicate question comes back", async () => {
+  const store = slot();
+  const t = todos({ card: store, reply: () => ({ duplicate: true }) });
+  await t.say("remind me to water the plants");
+  await t.press("No date");
+  await t.press("Add");
+  assert.equal(store.now().kind, "todo_duplicate");
+  const b = todos({ card: slot(), savedCard: store.now() });
+  assert.ok(b.button("Add anyway"));
+  assert.match(b.log(), /You already have this/);
+});
+
+test("cancel saves null", async () => {
+  const store = slot();
+  const t = todos({ card: store });
+  await t.say("remind me to water the plants");
+  await t.press("Cancel");
+  assert.equal(store.now(), null);
+});
+
+test("a restored card sends nothing and leaves the chat history alone", async () => {
+  const b = todos({ card: slot(), savedCard: { kind: "todo_title", title: "", due: null, dated: false, typed: null } });
+  assert.deepEqual(b.chat.state().messages, []);
+  assert.equal(b.calls.send.length, 0);
+});
+
+test("a bad saved card is ignored", () => {
+  for (const savedCard of [null, undefined, "todo_title", { kind: "offer_task", title: "x" }, { kind: "todo_title", title: 5 }]) {
+    const b = todos({ card: slot(), savedCard });
+    assert.equal(b.chat.state().flow, null, JSON.stringify(savedCard));
+  }
+});
+
+test("streamed chunks save the card at most once", async () => {
+  const store = slot();
+  const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
+  ui.select.value = "synthetic";
+  const api = { expand() {}, tasks: async () => [], send: async (c, m, on) => { on("a"); on("b"); on("c"); return { ok: true }; } };
+  const chat = createChat(fakeDoc, api, ui, { card: store });
+  ui.input.value = "What should I do next?";
+  await chat.ask();
+  assert.ok(store.sets.length <= 1, `${store.sets.length} saves`);
+});
+
+test("with no card store nothing is saved or called", async () => {
+  const t = todos();
+  await t.say("remind me to water the plants");
+  await t.press("Cancel");
+  assert.equal(t.chat.state().flow, null);
+});
+
+test("bootOpts: the officer page asks for nothing; the main page reads the saved card once", async () => {
+  const calls = [];
+  const invoke = async (name, args) => { calls.push([name, args]); return name === "card_get" ? { kind: "todo_title", title: "", due: null, dated: false, typed: null } : undefined; };
+  assert.deepEqual(await bootOpts({ body: { dataset: {} } }, invoke), {});
+  assert.deepEqual(await bootOpts({ body: {} }, invoke), {});
+  assert.deepEqual(calls, []);
+  const main = await bootOpts({ body: { dataset: { window: "main" } } }, invoke);
+  assert.deepEqual(calls, [["card_get", undefined]]);
+  assert.equal(main.savedCard.kind, "todo_title");
+  await main.card.set(null);
+  assert.deepEqual(calls[1], ["card_set", { card: null }]);
+});
+
+test("bootOpts: a card that cannot be read is no card", async () => {
+  const main = await bootOpts({ body: { dataset: { window: "main" } } }, async () => { throw new Error("no"); });
+  assert.equal(main.savedCard, null);
+  assert.equal(typeof main.card.set, "function");
 });
