@@ -103,6 +103,9 @@ The 14 days are starting values. An undo is an event (`undone`) like any other.
 Rules the store enforces:
 
 - An item the user typed, here or in Google Tasks, starts `open`. So do reminders about work the user started or scheduled. A learned schedule, a follow-up, an idea, an update and a task the assistant proposes start `proposed`. So does anything made from outside content.
+- The assistant only proposes. The store refuses an item the assistant makes as typed, so what it creates always starts `proposed`. An assistant upsert on the `dedupe_key` of an item the officer typed (here, on the phone channel or in Google Tasks) is a no-op: it never changes the title, `due_at` or anything else. The assistant cannot snooze, dismiss or expire an officer's typed to-do. It can close its own proposals, with a reason.
+- Sync never undoes a dismissal. It may reopen a `done` item, and only when Google Tasks un-completes it.
+- A snooze needs a time ahead of now, and a wake before `snooze_until` is refused. The one exception is the officer undoing their own snooze from the list, which wakes the item early.
 - The assistant works on its own task only after the user starts it, with a button. Accepting a proposal does not start it. What it prepares stays in the app. Anything that would send or change something outside the app shows an approval card first.
 - A `proposed` item has no notification.
 - Writing items is an upsert on `dedupe_key`. A rule can run any number of times, or crash halfway and run again, and the list ends up the same. A dismissed key stays dismissed unless the officer undoes it. A typed to-do with the same title as an open one prompts "you already have this" before it is added.

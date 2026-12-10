@@ -281,7 +281,8 @@ fn a_rule_close_records_why_and_the_list_shows_it() {
     let d = tmp("why");
     let mut s = open(&d);
     let by_rule = item_in(&mut s, "a", State::Open);
-    let by_assistant = item_in(&mut s, "b", State::Snoozed);
+    // The assistant can only close what it proposed itself (#201).
+    let by_assistant = s.upsert_item(&proposal("b"), Via::Assistant, 1).unwrap();
     let by_officer = item_in(&mut s, "c", State::Open);
     s.apply(by_rule, ItemEvent::Done, Via::Rule, Some("the run finished"), 3).unwrap();
     s.apply(by_assistant, ItemEvent::Expire, Via::Assistant, Some("a newer one replaced it"), 3).unwrap();
@@ -671,4 +672,122 @@ fn the_purge_refuses_a_retention_of_zero_days() {
     let id = closed_with_text(&mut s, "k", ItemEvent::Done);
     assert!(s.purge_items(91 * DAY, 0).is_err());
     assert_eq!(view(&s, id).title, "Water the made-up plants");
+}
+
+// Who may move an item (#201, TD 2A). A refused call changes nothing: same row, no new event.
+
+/// The whole row and its history, to compare before and after a refused or ignored call.
+fn snapshot(s: &Store, d: &Path, id: i64) -> (ItemView, usize) {
+    (view(s, id), events(d, id).len())
+}
+
+#[test]
+fn the_assistant_cannot_create_an_open_item() {
+    let d = tmp("assistant-typed");
+    let mut s = open(&d);
+    assert!(s.upsert_item(&typed("k"), Via::Assistant, 1).is_err());
+    assert_eq!(count(&d, "SELECT count(*) FROM items"), 0);
+    assert_eq!(count(&d, "SELECT count(*) FROM item_events"), 0);
+    // It can still propose.
+    let id = s.upsert_item(&proposal("p"), Via::Assistant, 1).unwrap();
+    assert_eq!(view(&s, id).state, State::Proposed);
+    // And it cannot slip a typed draft onto an existing key either.
+    let before = snapshot(&s, &d, id);
+    assert!(s.upsert_item(&typed("p"), Via::Assistant, 2).is_err());
+    assert_eq!(snapshot(&s, &d, id), before);
+}
+
+#[test]
+fn sync_cannot_undo_a_dismissal() {
+    let d = tmp("sync-undo");
+    let mut s = open(&d);
+    let id = item_in(&mut s, "k", State::Dismissed);
+    let before = snapshot(&s, &d, id);
+    assert!(s.apply(id, ItemEvent::Undo, Via::Sync, None, 3).is_err());
+    assert_eq!(snapshot(&s, &d, id), before);
+    assert_eq!(view(&s, id).state, State::Dismissed);
+    // A sync of the same key does not bring it back either.
+    s.upsert_item(&typed("k"), Via::Sync, 4).unwrap();
+    assert_eq!(snapshot(&s, &d, id), before);
+}
+
+#[test]
+fn sync_can_reopen_a_done_item() {
+    let d = tmp("sync-reopen");
+    let mut s = open(&d);
+    let id = item_in(&mut s, "k", State::Done);
+    assert_eq!(s.apply(id, ItemEvent::Undo, Via::Sync, None, 3).unwrap(), State::Open);
+    assert_eq!(events(&d, id).last().unwrap().1, "sync");
+}
+
+#[test]
+fn the_assistant_cannot_rewrite_a_typed_todo() {
+    let d = tmp("assistant-rewrite");
+    let mut s = open(&d);
+    for (key, via) in [("shell", Via::Shell), ("channel", Via::Channel), ("sync", Via::Sync)] {
+        let id = s.upsert_item(&ItemDraft { due_at: Some(10), ..typed(key) }, via, 1).unwrap();
+        let before = snapshot(&s, &d, id);
+        let rewrite = ItemDraft {
+            title: "A different made-up title",
+            why: "A different made-up reason",
+            due_at: Some(99),
+            classification: "unknown",
+            origin: Origin::Proposed,
+            ..typed(key)
+        };
+        assert_eq!(s.upsert_item(&rewrite, Via::Assistant, 2).unwrap(), id);
+        assert_eq!(snapshot(&s, &d, id), before, "{key}");
+    }
+    // An item the assistant made is still its own to update.
+    let id = s.upsert_item(&proposal("own"), Via::Assistant, 1).unwrap();
+    s.upsert_item(&ItemDraft { title: "Reworded", ..proposal("own") }, Via::Assistant, 2).unwrap();
+    assert_eq!(view(&s, id).title, "Reworded");
+}
+
+#[test]
+fn wake_before_the_snooze_time_is_refused() {
+    let d = tmp("early-wake");
+    let mut s = open(&d);
+    let id = item_in(&mut s, "k", State::Snoozed); // until 500
+    let before = snapshot(&s, &d, id);
+    for via in [Via::Rule, Via::Assistant, Via::Sync] {
+        assert!(s.apply(id, ItemEvent::Wake, via, None, 499).is_err(), "{via:?}");
+    }
+    assert_eq!(snapshot(&s, &d, id), before);
+    assert_eq!(s.apply(id, ItemEvent::Wake, Via::Rule, None, 500).unwrap(), State::Open);
+    // The officer undoing their own snooze (the list's "Undo snooze") may wake it early.
+    let id = item_in(&mut s, "u", State::Snoozed);
+    assert_eq!(s.apply(id, ItemEvent::Wake, Via::Shell, None, 10).unwrap(), State::Open);
+}
+
+#[test]
+fn snooze_into_the_past_is_refused() {
+    let d = tmp("past-snooze");
+    let mut s = open(&d);
+    let id = item_in(&mut s, "k", State::Open);
+    let before = snapshot(&s, &d, id);
+    for until in [3, 2] {
+        assert!(s.apply(id, ItemEvent::Snooze { until }, Via::Shell, None, 3).is_err(), "{until}");
+    }
+    assert_eq!(snapshot(&s, &d, id), before);
+    assert_eq!(s.apply(id, ItemEvent::Snooze { until: 4 }, Via::Shell, None, 3).unwrap(), State::Snoozed);
+}
+
+#[test]
+fn the_assistant_cannot_move_the_officers_todo() {
+    let d = tmp("assistant-move");
+    let mut s = open(&d);
+    for (n, from) in [State::Open, State::Snoozed].into_iter().enumerate() {
+        let id = item_in(&mut s, &format!("k{n}"), from);
+        let before = snapshot(&s, &d, id);
+        let events_tried = [ItemEvent::Snooze { until: 900 }, ItemEvent::Dismiss, ItemEvent::Expire];
+        for event in events_tried {
+            let got = s.apply(id, event, Via::Assistant, Some("made-up reason"), 3);
+            assert!(got.is_err(), "{from:?} {event:?}: {got:?}");
+        }
+        assert_eq!(snapshot(&s, &d, id), before);
+    }
+    // A proposal the assistant made is its own: it can still close it, with a reason.
+    let mine = s.upsert_item(&proposal("mine"), Via::Assistant, 1).unwrap();
+    assert_eq!(s.apply(mine, ItemEvent::Expire, Via::Assistant, Some("made-up reason"), 3).unwrap(), State::Expired);
 }
