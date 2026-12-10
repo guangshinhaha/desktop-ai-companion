@@ -170,7 +170,7 @@ async fn todo_add(title: String, due_at: Option<i64>, classification: String, al
 #[tauri::command]
 async fn item_act(id: i64, action: String, until: Option<i64>) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let acted = today::act(&mut open_store()?, id, &action, until, now_secs());
+        let acted = usage::counted_act(&usage::Tally::device(), &mut open_store()?, id, &action, until, now_secs());
         rules::run_now();
         acted
     })
