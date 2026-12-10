@@ -22,6 +22,7 @@ pub mod store;
 pub mod today;
 pub mod usage;
 pub mod verification;
+pub mod notify;
 pub mod wake;
 
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
