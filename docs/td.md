@@ -717,8 +717,9 @@ docs/               PRD, this TD, decisions/
 11. `0012-select-from-input-asks.md`: a menu or pop-up option taken from row input asks first. Written.
 12. `0013-serve-trusts-its-caller.md`: the device does not defend against another local process; revisited before any officer build.
 13. `0014-approved-after-stop-is-kept.md`: an `approved` after a yes and a stop is kept; the rest of #130 is refused. Written.
+14. `0017-connector-data-and-google-tasks.md`: what connectors store, the filters before a model call, sync timing, Google tokens, delete rules and two-way Google Tasks, with Google's rules checked. Proposed.
 
-Still to write, each before the code that depends on it: connector data handling, including two-way Google Tasks and the sync timing; the M4 host and the phone channel. Any performance exception gets its own record.
+Still to write, each before the code that depends on it: the M4 host and the phone channel. Any performance exception gets its own record.
 
 ## 15. Open technical questions
 
