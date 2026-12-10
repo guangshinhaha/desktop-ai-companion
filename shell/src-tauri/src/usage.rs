@@ -168,22 +168,19 @@ pub fn counted_act(
     until: Option<i64>,
     now: i64,
 ) -> std::result::Result<Value, String> {
-    let muted_before: BTreeSet<String> =
-        store.muted_rules().unwrap_or_default().into_iter().map(|m| m.subject).collect();
-    let result = crate::today::act(store, id, action, until, now);
-    if result.is_ok() {
+    let result = crate::today::act_muting(store, id, action, until, now);
+    if let Ok((_, muted)) = &result {
         match action {
             "done" | "accept" => tally.note(Event::ItemActed),
             "snooze" => tally.note(Event::ItemSnoozed),
             "dismiss" => tally.note(Event::ItemDismissed),
             _ => {}
         }
-        let gained = store.muted_rules().unwrap_or_default().iter().any(|m| !muted_before.contains(&m.subject));
-        if gained {
+        if *muted {
             tally.note(Event::RuleMuted);
         }
     }
-    result
+    result.map(|(value, _)| value)
 }
 
 pub struct UsageLog {

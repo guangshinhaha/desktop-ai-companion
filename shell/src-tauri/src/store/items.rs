@@ -342,12 +342,24 @@ pub(super) fn apply_in(
         params![id, now, event.recorded(), via.as_str(), from.as_str(), to.as_str(), reason],
     )?;
     if is_closed(to) {
-        tx.execute("UPDATE notifications SET state = 'cancelled' WHERE item = ?1", [id])?;
+        // Only the requests still ahead. One whose time has passed has fired, and reconcile counts it
+        // (`reminder_delivered`) the next time it runs, so closing the item must not hide it from that count.
+        tx.execute("UPDATE notifications SET state = 'cancelled' WHERE item = ?1 AND fire_at > ?2", params![id, now])?;
     }
     if !automatic {
         count_dismissals(tx, id, &event, from, to)?;
     }
     Ok(to)
+}
+
+/// Whether the item's `task_due` series is muted right now. False for any other item.
+fn series_muted(tx: &Transaction<'_>, id: i64) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT COALESCE(MAX(muted), 0) FROM rule_state
+         WHERE rule = 'task_due' AND subject = (SELECT subject FROM items WHERE id = ?1 AND rule = 'task_due')",
+        [id],
+        |r| r.get::<_, i64>(0),
+    )? != 0)
 }
 
 /// TD 2B mute, kept in the same transaction as the move. Only a `task_due` item counts, so no other rule
@@ -463,10 +475,25 @@ impl Store {
         reason: Option<&str>,
         now: i64,
     ) -> Result<State> {
+        self.apply_muting(id, event, via, reason, now).map(|(to, _)| to)
+    }
+
+    /// [`Store::apply`], also saying whether this move is the one that muted the item's series. Read in
+    /// the same write transaction, so a mute another writer commits is never counted as this one's.
+    pub fn apply_muting(
+        &mut self,
+        id: i64,
+        event: ItemEvent,
+        via: Via,
+        reason: Option<&str>,
+        now: i64,
+    ) -> Result<(State, bool)> {
         let tx = self.write_tx()?;
+        let before = series_muted(&tx, id)?;
         let to = apply_in(&tx, id, event, via, reason, now)?;
+        let muted_now = !before && series_muted(&tx, id)?;
         tx.commit()?;
-        Ok(to)
+        Ok((to, muted_now))
     }
 
     /// Records a notification to fire at `fire_at` and returns its id. Refused for any item that is

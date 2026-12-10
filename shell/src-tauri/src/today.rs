@@ -98,6 +98,17 @@ pub fn add_todo(
 /// One step on one row: `done`, `dismiss`, `accept`, `snooze` (with `until`) or `undo`.
 /// Returns the new state.
 pub fn act(store: &mut Store, id: i64, action: &str, until: Option<i64>, now: i64) -> Result<Value, String> {
+    act_muting(store, id, action, until, now).map(|(value, _)| value)
+}
+
+/// [`act`], also saying whether this action muted the item's series (for the usage count).
+pub fn act_muting(
+    store: &mut Store,
+    id: i64,
+    action: &str,
+    until: Option<i64>,
+    now: i64,
+) -> Result<(Value, bool), String> {
     let item = store
         .list_items()
         .map_err(|e| e.to_string())?
@@ -121,6 +132,6 @@ pub fn act(store: &mut Store, id: i64, action: &str, until: Option<i64>, now: i6
         "undo" => ItemEvent::Undo,
         _ => return Err("not an action".into()),
     };
-    let state = store.apply(id, event, Via::Shell, None, now).map_err(|e| e.to_string())?;
-    Ok(json!({ "state": state.as_str() }))
+    let (state, muted) = store.apply_muting(id, event, Via::Shell, None, now).map_err(|e| e.to_string())?;
+    Ok((json!({ "state": state.as_str() }), muted))
 }

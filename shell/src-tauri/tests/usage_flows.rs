@@ -320,3 +320,45 @@ fn item_actions_are_counted() {
         want(&[("item_acted", 1), ("item_snoozed", 1), ("item_dismissed", 3), ("rule_muted", 1)])
     );
 }
+
+/// A mute that another `item_act` commits at the same moment is not this step's. One thread dismisses a
+/// plain to-do while the other dismisses the second period of a series: the series is muted once.
+#[test]
+fn a_mute_committed_by_another_step_is_not_counted_twice() {
+    let zone = FixedZone(8 * 3600);
+    let at = |d: u32, hour: u32| zone.at(companion_shell::rules::Date { y: 2026, m: 12, d }, hour * 60);
+    for round in 0..20 {
+        let f = Flow::new(&format!("mute-race-{round}"));
+        let tally = f.tally();
+        let mut s = f.store();
+        let todo = |s: &mut Store, title: &str, due: Option<i64>| {
+            add_todo(s, title, due, "restricted", false, &format!("k:{title}"), at(1, 9)).unwrap()["added"].as_i64().unwrap()
+        };
+        let plain = todo(&mut s, "Plain", None);
+        let src = todo(&mut s, "Water the made-up plants", Some(at(7, 9)));
+        s.set_schedule(src, Every::Weekly, &zone, at(1, 9)).unwrap();
+        let period = |s: &Store, due: i64| {
+            s.list_items().unwrap().into_iter().find(|i| i.kind == Kind::TaskDue && i.due_at == Some(due)).unwrap().id
+        };
+        let p1 = period(&s, at(7, 9));
+        counted_act(&tally, &mut s, p1, "dismiss", None, at(7, 10)).unwrap();
+        s.task_due_pass(&zone, at(14, 9)).unwrap();
+        let p2 = period(&s, at(14, 9));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let when = at(14, 10);
+        let handles: Vec<_> = [plain, p2]
+            .into_iter()
+            .map(|id| {
+                let (tally, mut store, barrier) = (f.tally(), f.store(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    counted_act(&tally, &mut store, id, "dismiss", None, when).unwrap();
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(f.counts().get("rule_muted").copied(), Some(1), "round {round}");
+    }
+}

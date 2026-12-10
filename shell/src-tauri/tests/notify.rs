@@ -269,6 +269,23 @@ fn delivered_counted_once() {
     assert_eq!(count(&dir, "SELECT COUNT(*) FROM notifications WHERE delivered_at IS NOT NULL"), 1);
 }
 
+/// The live-check order: the banner fires, the officer marks it done before anything has read the list
+/// again, then reconcile runs. The request fired, so it counts, once.
+#[test]
+fn a_reminder_that_fired_and_is_then_done_is_counted() {
+    let dir = tmp("fired-then-done");
+    let log = dir.join("log").join("usage.db");
+    let tally = Tally::at(log.clone());
+    let (mut s, n) = (open(&dir), Fake::default());
+    let id = add(&mut s, "k1", Some(at(8, 10)));
+    reconcile(&mut s, &n, &ZONE, at(7, 8), &tally).unwrap();
+    n.fire(at(8, 10));
+    s.apply(id, ItemEvent::Done, Via::Shell, None, at(8, 10) + 300).unwrap();
+    reconcile(&mut s, &n, &ZONE, at(8, 11), &tally).unwrap();
+    reconcile(&mut s, &n, &ZONE, at(8, 12), &tally).unwrap();
+    assert_eq!(usage_count(&log), 1);
+}
+
 #[test]
 fn a_cancelled_request_is_never_counted() {
     let dir = tmp("cancelled-count");
