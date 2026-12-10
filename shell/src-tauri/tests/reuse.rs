@@ -1,15 +1,15 @@
 //! Reuse counts on a task (#43). Synthetic data only. Keys are injected, so no test touches the keychain.
 //! The count unit is this device now, a team later (#41). Never an officer.
 
+mod common;
+
 use companion_shell::reuse::{LocalReuse, Reuse, ReuseBackend};
 use companion_shell::router::{catalog, catalog_with};
 use companion_shell::store::{Fixed, Store};
 use serde_json::json;
 
 fn open(tag: &str) -> Store {
-    let d = std::env::temp_dir().join(format!("companion-reuse-{tag}-{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    let _ = std::fs::remove_file(d.join("s.db"));
+    let d = common::tmp(&format!("reuse-{tag}"));
     let mut s = Store::open(&d.join("s.db"), &Fixed([8u8; 32])).unwrap();
     let body = json!({ "name": "Add test account", "author": "officer-1" }).to_string();
     s.save_task("tsk_a", "Add test account", &body, 1).unwrap();

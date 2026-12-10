@@ -1,6 +1,9 @@
 //! Chat tests (#31). Synthetic data only. The service is a fake or a local test server on
 //! 127.0.0.1; no real network, no model, no keychain (the store key is injected).
 
+mod common;
+
+use common::tmp;
 use companion_shell::chat::{chat_turn, read_stream, service_url_ok, HttpService, SendError, Service};
 use companion_shell::extract::{extract_text, xml_text, ExtractError, MAX_TEXT_CHARS};
 use companion_shell::store::{Fixed, Store};
@@ -11,13 +14,6 @@ use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 
 const SECRET: &str = "Zebra-Quokka-7731"; // synthetic stand-in for something the officer typed
-
-fn tmp(name: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let d = std::env::temp_dir().join(format!("companion-chat-{name}-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 fn open(dir: &Path) -> Store {
     Store::open(&dir.join("store.db"), &Fixed([3u8; 32])).unwrap()

@@ -4,6 +4,9 @@
 //!
 //! Needs `node` (the stand-in and the fake executor are Node). Synthetic data only; no network beyond 127.0.0.1.
 
+mod common;
+
+use common::tmp;
 use companion_shell::approval::{run_replay_observed, Hooks};
 use std::io::{BufRead, BufReader};
 use std::sync::mpsc;
@@ -24,13 +27,6 @@ fn root() -> PathBuf {
 
 fn fake_executor() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-executor.mjs")
-}
-
-fn tmp(name: &str) -> PathBuf {
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let d = std::env::temp_dir().join(format!("companion-listrun-{name}-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
 }
 
 fn has_node() -> bool {

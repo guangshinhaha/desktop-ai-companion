@@ -1,14 +1,15 @@
 //! The task catalog the canvas routes from (#32): newest version of each saved task, ask-inputs only.
 //! Synthetic data only. Keys are injected, so no test touches the login keychain.
 
+mod common;
+
 use companion_shell::router::catalog;
 use companion_shell::store::{Fixed, Store};
 use serde_json::json;
 
 #[test]
 fn catalog_lists_the_newest_version_of_each_task_with_its_ask_inputs() {
-    let d = std::env::temp_dir().join(format!("companion-router-{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
+    let d = common::tmp("router");
     let mut s = Store::open(&d.join("s.db"), &Fixed([5u8; 32])).unwrap();
     let body = |name: &str| json!({ "name": name, "inputs": [{ "name": "full_name", "type": "text", "source": "ask" }, { "name": "row", "type": "text", "source": "column" }] }).to_string();
     s.save_task("tsk_a", "Add test account", &body("Add test account"), 10).unwrap();

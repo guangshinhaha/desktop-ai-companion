@@ -1,5 +1,8 @@
 //! Today view and typed to-dos (#163). Made-up items only, a fixed key and a fake clock.
 
+mod common;
+
+use common::tmp;
 use companion_shell::store::*;
 use companion_shell::today::{act, add_todo, list};
 use rusqlite::Connection;
@@ -7,16 +10,6 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 const NOW: i64 = 1_000_000;
-
-fn tmp(name: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let d = std::env::temp_dir().join(format!("companion-today-{name}-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 fn open(name: &str) -> (PathBuf, Store) {
     let d = tmp(name);

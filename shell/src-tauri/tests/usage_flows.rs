@@ -1,6 +1,8 @@
 //! The usage log wired into the real flows (#35): the shell's own replay and list-run code, with a shell
 //! script as the executor. Synthetic data only. No window, no network, no keychain.
 
+mod common;
+
 use companion_shell::approval::{Hooks, NoObserver, RunContext};
 use companion_shell::listrun::{self, Answer, Loaded, Outcome, RunParams};
 use companion_shell::progress::RunHandle;
@@ -54,9 +56,7 @@ struct Flow {
 
 impl Flow {
     fn new(name: &str) -> Flow {
-        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("companion-usageflow-{name}-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = common::tmp(&format!("usageflow-{name}"));
         let bin = dir.join("fake-executor.sh");
         std::fs::write(&bin, FAKE).unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();

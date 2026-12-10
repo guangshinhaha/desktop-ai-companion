@@ -2,17 +2,13 @@
 //! Synthetic data only. Keys are injected, so no test touches the login keychain.
 //! The verifier tests need the built executor; scripts/test.sh sets EXECUTOR_BIN.
 
+mod common;
+
+use common::tmp;
 use companion_shell::executor::verify_audit;
 use companion_shell::store::{AuditEntry, Fixed, Store, StoreError};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
-
-fn tmp(name: &str) -> PathBuf {
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let d = std::env::temp_dir().join(format!("companion-audit-{name}-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 fn open(dir: &Path) -> Store {
     Store::open(&dir.join("s.db"), &Fixed([3u8; 32])).unwrap()

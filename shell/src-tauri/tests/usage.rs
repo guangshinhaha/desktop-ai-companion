@@ -1,19 +1,14 @@
 //! Usage log tests (#35). Synthetic data only, no network, no keychain (the log is not keyed).
 
+mod common;
+
+use common::tmp;
 use companion_shell::usage::{Event, UsageLog};
-use std::path::PathBuf;
 use std::process::Command;
 
 const DAY: i64 = 86_400;
 // 2026-11-23 is a Monday (epoch day 20780).
 const MON: i64 = 20_780 * DAY;
-
-fn tmp(name: &str) -> PathBuf {
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let d = std::env::temp_dir().join(format!("companion-usage-{name}-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 #[test]
 fn counts_each_event_per_day() {

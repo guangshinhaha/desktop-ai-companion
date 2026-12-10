@@ -6,18 +6,14 @@ use companion_shell::chat::{chat_turn, SendError, Service, LEVELS};
 use companion_shell::service::{StdioService, NODE_PATH, SCRIPT_PATH};
 use companion_shell::store::{Fixed, Store};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-const MOCK: &str = "This is a mock reply. No model is connected.";
+mod common;
+use common::tmp;
 
-fn tmp(name: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let d = std::env::temp_dir().join(format!("companion-service-{name}-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
+const MOCK: &str = "This is a mock reply. No model is connected.";
 
 fn convo(text: &str) -> Value {
     json!([{ "role": "user", "content": text }])
@@ -57,7 +53,7 @@ fn the_prototype_offers_made_up_and_personal_only() {
 fn a_turn_starts_the_process_on_demand_streams_the_mock_and_saves_both_sides() {
     let svc = StdioService::prototype();
     assert_eq!(svc.pid(), None, "nothing is running before the first turn");
-    let dir = tmp("turn");
+    let dir = tmp("service-turn");
     let store = Store::open(&dir.join("store.db"), &Fixed([3u8; 32])).unwrap();
     let mut got = String::new();
     chat_turn(&svc, &store, "synthetic", &convo("hello there"), 100, &mut |t| got.push_str(t)).unwrap();
@@ -98,7 +94,7 @@ fn it_stops_when_idle_and_the_next_turn_starts_it_again() {
 
 #[test]
 fn a_service_that_goes_quiet_is_ended_in_time() {
-    let dir = tmp("quiet");
+    let dir = tmp("service-quiet");
     let script = dir.join("quiet.sh");
     // Reads the request, answers one chunk and then says nothing.
     std::fs::write(&script, "#!/bin/sh\nread line\nprintf '{\"id\":1,\"text\":\"a\"}\\n'\nsleep 30\n").unwrap();
@@ -113,7 +109,7 @@ fn a_service_that_goes_quiet_is_ended_in_time() {
 
 #[test]
 fn a_service_that_stops_reading_does_not_hold_the_next_turn() {
-    let dir = tmp("deaf");
+    let dir = tmp("service-deaf");
     let script = dir.join("deaf.sh");
     // Answers the first request, then never reads again, so a large request fills the pipe.
     std::fs::write(&script, "#!/bin/sh\nread line\nprintf '{\"id\":1,\"done\":true}\\n'\nsleep 30\n").unwrap();
@@ -137,7 +133,7 @@ fn count_lines(p: &Path) -> usize {
 
 #[test]
 fn a_process_that_stopped_before_reading_is_started_once_more_and_no_more() {
-    let dir = tmp("race");
+    let dir = tmp("service-race");
     let count = dir.join("count");
     let flag = dir.join("first-done");
     // The environment is cleared, so every path is absolute. The first run stops before it reads anything
@@ -169,7 +165,7 @@ fn a_process_that_stopped_before_reading_is_started_once_more_and_no_more() {
 
 #[test]
 fn a_process_that_fails_is_unreachable_and_is_not_retried() {
-    let dir = tmp("fails");
+    let dir = tmp("service-fails");
     let count = dir.join("count");
     let script = dir.join("fails.sh");
     std::fs::write(&script, format!("#!/bin/sh\necho run >> '{}'\nexit 1\n", count.display())).unwrap();

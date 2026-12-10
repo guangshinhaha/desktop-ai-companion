@@ -1,18 +1,11 @@
 //! The one list (#162, TD 2A). Made-up items only, a fixed key and a fake clock.
 
+mod common;
+
+use common::tmp;
 use companion_shell::store::*;
 use rusqlite::Connection;
-use std::path::{Path, PathBuf};
-
-fn tmp(name: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let d = std::env::temp_dir().join(format!("companion-items-{name}-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
+use std::path::Path;
 
 fn open(dir: &Path) -> Store {
     Store::open(&dir.join("s.db"), &Fixed([1u8; 32])).unwrap()

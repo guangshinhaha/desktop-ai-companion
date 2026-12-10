@@ -19,6 +19,9 @@ pub mod service;
 pub mod rules;
 mod run_ui;
 pub mod store;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod testdir;
 pub mod today;
 pub mod usage;
 pub mod verification;

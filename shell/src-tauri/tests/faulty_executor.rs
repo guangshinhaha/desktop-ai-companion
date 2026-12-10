@@ -8,16 +8,14 @@ use serde_json::{json, Value};
 use std::io::Cursor;
 use std::path::Path;
 
+mod common;
+
 static NO_LOG: Tally = Tally::off();
 
 const GATED: &str = r#"{"steps":[{"id":"s1","action":"press","target":{"role":"AXButton"},"consequential":"yes"}]}"#;
 
 fn store() -> Store {
-    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let k = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!("companion-faulty-{}-{n}-{k}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = common::tmp("faulty");
     Store::open(&dir.join("s.db"), &Fixed([5u8; 32])).unwrap()
 }
 

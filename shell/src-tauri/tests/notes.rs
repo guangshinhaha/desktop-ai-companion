@@ -1,16 +1,11 @@
 //! Notes on tasks (#44). Synthetic data only. Keys are injected, so no test touches the keychain.
 
+mod common;
+
+use common::tmp as dir;
 use companion_shell::notes::{detail, LocalNotes, NoteBackend, MAX_NOTE_CHARS};
 use companion_shell::store::{Fixed, Store};
 use serde_json::json;
-use std::path::PathBuf;
-
-fn dir(name: &str) -> PathBuf {
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let d = std::env::temp_dir().join(format!("companion-notes-{name}-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 fn task_body() -> String {
     json!({ "name": "Add test account", "steps": [
