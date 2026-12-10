@@ -332,6 +332,8 @@ public enum RecoveryAnswer: Equatable {
         for s in task.steps where s.needsApproval {
             if couldBe(node, s.target, in: root) { return refuse("it targets a consequential element (it could be the target of a step that needs approval)") }
         }
+        // Overlaps the loop above and the identity check below, so no single test can show this line is needed: it is
+        // kept as the plain statement of the rule, in case either of those is ever changed.
         guard !step.needsApproval, ReplayTask.textRoles.contains(node.role) else { return refuse("it types into something other than this step's own field") }
         guard case .found(let m) = Resolver.resolve(step.target, in: root), m.node === node else {
             return refuse("it types into something other than this step's own field")
