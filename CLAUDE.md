@@ -13,7 +13,7 @@ design: `docs/td.md`.
 shinstack-mode: auto
 shinstack-mode.deploy: ask
 shinstack-mode.shared: ask
-factory-concurrency: 3
+factory-concurrency: 5
 factory-auto-ready: true
 factory-sensitive: true
 factory-merge-target: dev
@@ -30,7 +30,7 @@ Sessions here follow shinstack (the plugin must be installed) like a factory lin
 
 Companion rules:
 
-1. Work only issues labelled `ready`, oldest first. Up to 3 builds run at once (Shin, 24 Nov), each in its own worktree, only on issues whose dependencies have merged and that touch different areas of the code. Verifiers and CI don't count toward the 3.
+1. Work only issues labelled `ready`, oldest first. Up to 5 builds run at once (Shin, 10 Dec; 3 from 24 Nov), each in its own worktree, only on issues whose dependencies have merged and that touch different areas of the code. Verifiers and CI don't count toward the 5.
 2. Intake gate: if the issue has no testable "Done when" list, comment what's missing and stop.
 3. Tier comes from the issue's `risk:none|low|medium|high` label. If it has no `risk:` label, pick a tier, say which and why, and add the label.
 4. Anything touching recording capture, redaction, stored recordings, the approval gate, the audit trail, OS permissions (screen recording, accessibility), connectors, account tokens or API keys, the work-mail filter, writes to a connected system, the chat engine's tool settings, the phone channel, the model adapter or classification ceiling, the background or hosted service, or the line between the prototype and officer builds is at least `risk:high`.
