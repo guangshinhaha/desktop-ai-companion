@@ -82,6 +82,10 @@ public final class Replayer {
     private var approvedNotActed: String?
     /// Whether an action was tried on the step now running, by the step itself or by recovery.
     private var tried = false
+    /// The tree the current step's target was found in. `UINode.parent` is weak and the real host builds a new
+    /// tree on every snapshot, so without this the found node's `recordedPath` would read nil once `findTarget`
+    /// returns, and the post-approval comparison would fail on every real run.
+    private var foundRoot: UINode?
     private var cancelled: (() -> Bool)? { control.map { c in { c.isStopped } } }
     private var stopAsked: Bool { control?.isStopped ?? false }
 
@@ -214,9 +218,15 @@ public final class Replayer {
                     return report(.diverged(step: step.id, reason: "\(d) appeared after approval; the approved action was not taken"), at: i)
                 }
                 switch Resolver.resolve(step.target, in: snap) {
+                // Same role and label is not enough: a look-alike with another DOM id, or the same control at
+                // another position, is a different element. Two nil paths are equal only when neither node
+                // has a window or web area above it (see `recordedPath`).
                 case .found(let m) where m.node.role == match.node.role && m.node.label == match.node.label
+                                         && m.node.domId == match.node.domId
+                                         && m.node.recordedPath == match.node.recordedPath
                                          && Self.mustAsk(step, live: m.node):
                     match = m
+                    foundRoot = snap
                 default:
                     return report(.diverged(step: step.id, reason: "the element changed or went away after approval; the approved action was not taken"), at: i)
                 }
@@ -374,7 +384,7 @@ public final class Replayer {
             sawWindow = true
             if let d = unexpectedDialog(in: root, step: step) { return .stop("\(d) is open before the step; it was not clicked") }
             switch Resolver.resolve(step.target, in: root) {
-            case .found(let m): return .done(m)
+            case .found(let m): foundRoot = root; return .done(m)
             case .ambiguous(let a): return .stop("\(Self.ambiguousPrefix)\(a.candidates.count) elements match the target equally (\(a.locator.summary))")
             case .notFound: return .keepWaiting
             }

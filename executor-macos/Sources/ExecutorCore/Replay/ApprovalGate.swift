@@ -99,7 +99,7 @@ public struct ApprovalCard {
         let said = summary.map { showValues ? $0 : "(hidden: output is not a terminal)" } ?? "(the task gives no summary for this step)"
         l.append("  Task says: " + said)
         l.append("  Will do: \(willDo)")
-        l.append("  Task says it can be undone: \(undoableClaim ? "yes" : "no")")
+        l.append("  Task claims it can be undone (not checked): \(undoableClaim ? "yes" : "no")")
         l.append("  Values this run enters:")
         for p in inputs { l.append("    \(p.name) = \"\(showValues ? p.value : "<hidden>")\"") }
         if !constants.isEmpty {

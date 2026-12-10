@@ -21,7 +21,12 @@ final class FakeHost: ReplayHost {
     /// Tree changes that happen at a given clock time (a slow response).
     var scheduled: [(at: TimeInterval, apply: (FakeHost) -> Void)] = []
 
-    func snapshot() -> UINode? { tree }
+    /// When set, every snapshot is a new copy of the tree, as the real host builds one (nothing else keeps it alive).
+    var freshSnapshots = false
+    func snapshot() -> UINode? { freshSnapshots ? tree.map(FakeHost.copy) : tree }
+    static func copy(_ n: UINode) -> UINode {
+        UINode(role: n.role, label: n.label, domId: n.domId, children: n.children.map(copy), handle: n.handle, subrole: n.subrole)
+    }
     func now() -> TimeInterval { clock }
     func wait(_ timeout: TimeInterval) {
         waits.append(timeout)
@@ -122,6 +127,76 @@ func steps(_ t: inout [String: Any], _ f: (inout [[String: Any]]) -> Void) {
 }
 
 // MARK: tests
+
+/// Replay refuses keys task/v1 does not allow (issue #76 item 5, decision 0015).
+final class ReplayTaskKeyTests: XCTestCase {
+    private func refusal(_ mutate: (inout [String: Any]) -> Void) -> String? {
+        do { _ = try makeTask(mutate); return nil } catch { return "\(error)" }
+    }
+
+    func testOneExtraKeyAtEachLevelIsRefusedAndNamesTheKeyNotTheValue() {
+        let literal = "Alex Example Tan"
+        let cases: [(String, (inout [String: Any]) -> Void)] = [
+            ("top", { $0["note"] = literal }),
+            ("app", { $0["apps"] = [["key": "chrome", "bundle": "com.google.Chrome", "note": literal]] }),
+            ("input", { var i = $0["inputs"] as! [[String: Any]]; i[0]["note"] = literal; $0["inputs"] = i }),
+            ("precondition", { $0["preconditions"] = [["app": "chrome", "note": literal,
+                "check": ["kind": "exists", "target": ["role": "AXButton", "label": "Create account"]]]] }),
+            ("step", { steps(&$0) { $0[0]["text"] = literal } }),
+            ("approval", { steps(&$0) { var a = $0[2]["approval"] as! [String: Any]; a["note"] = literal; $0[2]["approval"] = a } }),
+            ("check", { steps(&$0) { var e = $0[0]["expect"] as! [[String: Any]]; e[0]["note"] = literal; $0[0]["expect"] = e } }),
+        ]
+        for (level, mutate) in cases {
+            let m = refusal(mutate)
+            XCTAssertNotNil(m, "\(level): an extra key must be refused")
+            XCTAssertTrue(m?.contains("does not allow") ?? false, "\(level): \(m ?? "")")
+            XCTAssertFalse(m?.contains(literal) ?? true, "\(level): the message must not carry the value: \(m ?? "")")
+        }
+        XCTAssertTrue(refusal({ steps(&$0) { $0[0]["text"] = literal } })?.contains("key text") ?? false)
+    }
+
+    func testTheSchemaStepExtraLiteralFieldMutationIsRefused() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("schema/fixtures/invalid/step-extra-literal-field.json")
+        // The fixture is a two-app task, so it is refused for that reason too; this test uses its mutation
+        // (a literal "text" on a step) on a task that is otherwise good.
+        let raw = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
+        let extra = (raw["steps"] as! [[String: Any]]).first { $0["text"] != nil }
+        let m = refusal { steps(&$0) { s in s[0]["text"] = extra?["text"] ?? "Alex Example Tan" } }
+        XCTAssertTrue(m?.contains("key text") ?? false, m ?? "loaded")
+    }
+
+    /// The shell's save (`review.rs` `Draft::save`) adds exactly `version`, `author` and `created` to a task
+    /// that passed `check_task`, which refuses every key outside the schema. So a saved task carries no key
+    /// the allow-list refuses; the shell sends the saved body unchanged (`approval.rs`).
+    func testATaskAsTheShellSavesItLoads() throws {
+        XCTAssertNoThrow(try makeTask { t in
+            t["version"] = 3; t["author"] = "officer-id"; t["created"] = "2026-12-09T05:00:00Z"
+        })
+    }
+
+    func testUnmodifiedTasksStillLoad() throws {
+        XCTAssertNoThrow(try makeTask())
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("fixtures/replay/provision-task.json")
+        XCTAssertNoThrow(try ReplayTask.load(from: Data(contentsOf: url)))
+    }
+
+    /// A schema change that adds a key fails here until the executor allows it.
+    func testAllowedKeysEqualTheSchemaProperties() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("schema/task.v1.json")
+        let schema = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
+        let defs = schema["$defs"] as! [String: Any]
+        func props(_ o: [String: Any]) -> Set<String> { Set((o["properties"] as! [String: Any]).keys) }
+        XCTAssertEqual(ReplayTask.allowedKeys["top"], props(schema))
+        for level in ["app", "input", "precondition", "step", "approval", "check"] {
+            XCTAssertEqual(ReplayTask.allowedKeys[level], props(defs[level] as! [String: Any]), level)
+        }
+        XCTAssertEqual(Set(ReplayTask.allowedKeys.keys), ["top", "app", "input", "precondition", "step", "approval", "check"])
+    }
+}
 
 final class ReplayTaskTests: XCTestCase {
     func testLoadsTheProvisioningTask() throws {
@@ -353,7 +428,9 @@ final class ApprovalGateTests: XCTestCase {
         let (g, _, out) = gate(["n"])
         _ = g.request(step: t.steps[2], task: t, inputs: i, target: createButton)
         XCTAssertTrue(out().contains("Create an account for Mei Ling (mei@x.example.test)"))
-        XCTAssertTrue(out().contains("Task says it can be undone: no"))
+        XCTAssertTrue(out().contains("Task claims it can be undone (not checked): no"))
+        XCTAssertTrue(out().split(separator: "\n").contains { $0.trimmingCharacters(in: .whitespaces).hasPrefix("Task claims") },
+                      "the undo flag is the task's claim, and the card says so")
     }
 
     func testControlAndBidiCharactersCannotRewriteTheCard() throws {
@@ -768,6 +845,112 @@ final class ReplayerTests: XCTestCase {
         guard case .diverged = rep.outcome else { return XCTFail() }
         XCTAssertFalse(rep.interfaceChanged, "a button that changed during the approval wait is not flagged")
         XCTAssertFalse(h.actions.contains { $0.hasPrefix("press") })
+    }
+
+    /// Post-approval re-check compares DOM id and position too (issue #76 item 6).
+    private final class SwapOnAnswer: ApprovalSource {
+        let h: FakeHost, tree: UINode?
+        init(_ h: FakeHost, _ tree: UINode?) { self.h = h; self.tree = tree }
+        func nextAnswer() -> String? { if let tree { h.tree = tree }; return "y" }
+    }
+    private func runWithSwap(_ swapped: UINode?) throws -> (ReplayReport, FakeHost) {
+        let t = try makeTask(), h = host()
+        let gate = ApprovalGate(source: SwapOnAnswer(h, swapped), out: { _ in })
+        let rep = Replayer(task: t, inputs: try makeInputs(t), host: h, gate: gate, log: { _ in }).run()
+        return (rep, h)
+    }
+
+    /// The real host returns a new tree per snapshot and `UINode.parent` is weak; the run must still finish.
+    func testUnchangedTreeFinishesWhenEverySnapshotIsANewTree() throws {
+        let t = try makeTask(), h = host()
+        h.freshSnapshots = true
+        let gate = ApprovalGate(source: SwapOnAnswer(h, nil), out: { _ in })
+        let rep = Replayer(task: t, inputs: try makeInputs(t), host: h, gate: gate, log: { _ in }).run()
+        XCTAssertEqual(rep.outcome, .finished)
+        XCTAssertTrue(h.actions.contains { $0.hasPrefix("press") })
+    }
+
+    func testControlInsertedAboveTheTargetStillStopsWhenEverySnapshotIsANewTree() throws {
+        let form = provisioningForm()
+        let web = form.children[0]
+        let inserted = UINode(role: "AXButton", label: "Cancel", domId: "cancel")
+        let swapped = UINode(role: "AXWindow", label: form.label,
+                             children: [UINode(role: "AXWebArea", label: web.label, children: [inserted] + web.children)])
+        let t = try makeTask(), h = host()
+        h.freshSnapshots = true
+        let gate = ApprovalGate(source: SwapOnAnswer(h, swapped), out: { _ in })
+        let rep = Replayer(task: t, inputs: try makeInputs(t), host: h, gate: gate, log: { _ in }).run()
+        guard case .diverged(_, let why) = rep.outcome else { return XCTFail("\(rep.outcome)") }
+        XCTAssertTrue(why.contains("after approval"), why)
+        XCTAssertFalse(h.actions.contains { $0.hasPrefix("press") })
+    }
+
+    func testAnotherDomIdStillStopsWhenEverySnapshotIsANewTree() throws {
+        let form = provisioningForm()
+        let web = form.children[0]
+        let other = UINode(role: "AXButton", label: "Create account", domId: "create-other")
+        let swapped = UINode(role: "AXWindow", label: form.label,
+                             children: [UINode(role: "AXWebArea", label: web.label, children: web.children.dropLast() + [other])])
+        let t = try makeTask(), h = host()
+        h.freshSnapshots = true
+        let gate = ApprovalGate(source: SwapOnAnswer(h, swapped), out: { _ in })
+        let rep = Replayer(task: t, inputs: try makeInputs(t), host: h, gate: gate, log: { _ in }).run()
+        guard case .diverged = rep.outcome else { return XCTFail("\(rep.outcome)") }
+        XCTAssertFalse(h.actions.contains { $0.hasPrefix("press") })
+    }
+
+    func testSameRoleAndLabelWithAnotherDomIdAfterApprovalIsNotPressed() throws {
+        let form = provisioningForm()
+        let web = form.children[0]
+        let other = UINode(role: "AXButton", label: "Create account", domId: "create-other")
+        let swapped = UINode(role: "AXWindow", label: form.label,
+                             children: [UINode(role: "AXWebArea", label: web.label,
+                                               children: web.children.dropLast() + [other])])
+        let (rep, h) = try runWithSwap(swapped)
+        guard case .diverged(_, let why) = rep.outcome else { return XCTFail("\(rep.outcome)") }
+        XCTAssertTrue(why.contains("after approval"), why)
+        XCTAssertFalse(h.actions.contains { $0.hasPrefix("press") })
+    }
+
+    func testANewSameRoleControlInsertedAboveTheTargetAfterApprovalIsNotPressed() throws {
+        let form = provisioningForm()
+        let web = form.children[0]
+        let inserted = UINode(role: "AXButton", label: "Cancel", domId: "cancel")
+        let swapped = UINode(role: "AXWindow", label: form.label,
+                             children: [UINode(role: "AXWebArea", label: web.label, children: [inserted] + web.children)])
+        let (rep, h) = try runWithSwap(swapped)
+        guard case .diverged(_, let why) = rep.outcome else { return XCTFail("\(rep.outcome)") }
+        XCTAssertTrue(why.contains("after approval"), why)
+        XCTAssertFalse(h.actions.contains { $0.hasPrefix("press") })
+    }
+
+    func testUnchangedTreeAfterApprovalIsPressedAndTheRunFinishes() throws {
+        let (rep, h) = try runWithSwap(nil)
+        XCTAssertEqual(rep.outcome, .finished)
+        XCTAssertTrue(h.actions.contains { $0.hasPrefix("press") })
+    }
+
+    func testRecordedPathCountsSameRoleNodesBelowTheNearestWebAreaOrWindow() {
+        let a = UINode(role: "AXButton", label: "A"), b = UINode(role: "AXButton", label: "B"), c = UINode(role: "AXButton", label: "C")
+        let group = UINode(role: "AXGroup", children: [b])
+        let root = UINode(role: "AXWindow", children: [UINode(role: "AXWebArea", children: [a, group, c])])
+        defer { withExtendedLifetime(root) {} }
+        XCTAssertEqual(a.recordedPath, ["AXWebArea", "AXButton:1"])
+        XCTAssertEqual(b.recordedPath, ["AXWebArea", "AXButton:2"])
+        XCTAssertEqual(c.recordedPath, ["AXWebArea", "AXButton:3"])
+        let lone = UINode(role: "AXButton", label: "Lone")
+        let win = UINode(role: "AXWindow", children: [lone])
+        defer { withExtendedLifetime(win) {} }
+        XCTAssertEqual(lone.recordedPath, ["AXButton:1"])
+        XCTAssertNil(UINode(role: "AXButton").recordedPath, "no window or web area above it")
+    }
+
+    func testRecordedPathIsNotNilOnAPageOverTheRecordersNodeCap() {
+        let filler = (0..<2500).map { _ in UINode(role: "AXStaticText") }
+        let target = UINode(role: "AXButton", label: "Late")
+        let root = UINode(role: "AXWindow", children: [UINode(role: "AXWebArea", children: filler + [target])])
+        defer { withExtendedLifetime(root) {} }
+        XCTAssertEqual(target.recordedPath, ["AXWebArea", "AXButton:1"])
     }
 
     func testFailedActionStopsEvenWhenTheCheckAlreadyPasses() throws {

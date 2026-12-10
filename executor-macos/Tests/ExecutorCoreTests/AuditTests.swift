@@ -281,7 +281,7 @@ final class ReplayAuditTests: XCTestCase {
         let approved = a.events[1]
         XCTAssertEqual(approved.step, "s3")
         XCTAssertTrue(approved.shown?.contains("Create an account for Aiden Tan (a@x.example.test)") ?? false, "decision 0005: the values are kept")
-        XCTAssertTrue(approved.shown?.contains("Task says it can be undone: no") ?? false)
+        XCTAssertTrue(approved.shown?.contains("Task claims it can be undone (not checked): no") ?? false)
         XCTAssertEqual(a.events[2].shown, "finished")
     }
 

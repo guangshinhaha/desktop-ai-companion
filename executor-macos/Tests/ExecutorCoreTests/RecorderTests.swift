@@ -333,6 +333,89 @@ final class RecorderTests: XCTestCase {
         }
     }
 
+    // MARK: issue #76 item 4: spaced numbers, dates, and names in link and row labels
+
+    func testSpacedNumbersAndDatesAreDropped() {
+        for v in ["Call 9123 4567", "+65 9123 4567", "+65 (9123) 4567", "9123 - 4567", "Tel 6123-4567", "DOB 12/03/2014",
+                  "Born 2014-03-12", "12 Mar 2014", "12-Mar-2014", "12Mar2014", "March 12, 2014", "3rd march 2014",
+                  "Born 12th of March 2014", "Birthday 12 March"] {
+            XCTAssertNil(Classifier.scrub(v), v)
+        }
+    }
+
+    func testPlainControlLabelsAreKept() {
+        for v in ["Page 1 of 20", "Step 2", "Save draft", "Version 1.2.10", "Mark as read", "Top 10"] {
+            XCTAssertEqual(Classifier.scrub(v), v, v)
+        }
+    }
+
+    /// The recorded target of the only step, as JSON text and as an object.
+    private func onlyStep(_ s: CaptureSession) throws -> (text: String, target: [String: Any]) {
+        let j = try json(s)
+        let step = (j.obj["steps"] as! [[String: Any]])[0]
+        return (j.text, step["target"] as! [String: Any])
+    }
+
+    func testLinkNamedAfterAPersonIsRecordedWithoutTheNameButKeepsRoleAndDomId() throws {
+        let f = Form(); let (s, src) = session(f)
+        let link = FakeEl("AXLink", label: "Aiden Tan", domId: "student-17", log: f.log)
+        let web = FakeEl("AXWebArea", log: f.log, kids: [link]); defer { withExtendedLifetime(web) {} }
+        press(s, src, link, at: CGPoint(x: 1, y: 1))
+        let r = try onlyStep(s)
+        XCTAssertFalse(r.text.contains("Aiden Tan"))
+        XCTAssertEqual(r.target["role"] as? String, "AXLink")
+        XCTAssertEqual(r.target["dom_id"] as? String, "student-17")
+    }
+
+    func testLinkWithOnlyControlWordsKeepsItsLabel() throws {
+        let f = Form(); let (s, src) = session(f)
+        let link = FakeEl("AXLink", label: "Read more", domId: "notice-link", log: f.log)
+        let web = FakeEl("AXWebArea", log: f.log, kids: [link]); defer { withExtendedLifetime(web) {} }
+        press(s, src, link, at: CGPoint(x: 1, y: 1))
+        XCTAssertEqual(try onlyStep(s).target["label"] as? String, "Read more")
+    }
+
+    private func inRow(_ button: FakeEl, _ f: Form) -> FakeEl {
+        let row = FakeEl("AXRow", log: f.log, kids: [FakeEl("AXCell", log: f.log, kids: [button])])
+        return FakeEl("AXWebArea", log: f.log, kids: [FakeEl("AXTable", log: f.log, kids: [row])])
+    }
+
+    func testButtonNamedAfterAPersonInARowIsRecordedWithoutTheName() throws {
+        let f = Form(); let (s, src) = session(f)
+        let b = FakeEl("AXButton", label: "Tan Wei Ming", domId: "row-5", log: f.log)
+        let root = inRow(b, f); defer { withExtendedLifetime(root) {} }
+        press(s, src, b, at: CGPoint(x: 1, y: 1))
+        let r = try onlyStep(s)
+        XCTAssertFalse(r.text.contains("Tan Wei Ming"))
+        XCTAssertEqual(r.target["dom_id"] as? String, "row-5")
+    }
+
+    func testDeleteButtonInARowKeepsItsLabel() throws {
+        let f = Form(); let (s, src) = session(f)
+        let b = FakeEl("AXButton", label: "Delete", domId: "row-5-del", log: f.log)
+        let root = inRow(b, f); defer { withExtendedLifetime(root) {} }
+        press(s, src, b, at: CGPoint(x: 1, y: 1))
+        XCTAssertEqual(try onlyStep(s).target["label"] as? String, "Delete")
+    }
+
+    func testButtonOutsideAnyRowKeepsItsLabel() throws {
+        let f = Form(); let (s, src) = session(f)
+        let b = FakeEl("AXButton", label: "Create account", domId: "create", log: f.log)
+        let web = FakeEl("AXWebArea", log: f.log, kids: [FakeEl("AXGroup", log: f.log, kids: [b])]); defer { withExtendedLifetime(web) {} }
+        press(s, src, b, at: CGPoint(x: 1, y: 1))
+        XCTAssertEqual(try onlyStep(s).target["label"] as? String, "Create account")
+    }
+
+    func testPasswordFieldInATableCellIsStillAPrecondition() throws {
+        let f = Form(); let (s, src) = session(f)
+        let pw = FakeEl("AXTextField", label: "Password", domId: "pw", log: f.log)
+        let root = inRow(pw, f); defer { withExtendedLifetime(root) {} }
+        type(s, src, into: pw, "hunter2")
+        XCTAssertEqual(s.builder.stepCount, 0)
+        XCTAssertEqual(s.builder.preconditionCount, 1)
+        XCTAssertFalse(try json(s).text.contains("hunter2"))
+    }
+
     func testBraceInLabelCannotBecomeAnInputReference() throws {
         let f = Form(); let (s, src) = session(f)
         press(s, src, FakeEl("AXButton", label: "Export {csv}", log: f.log), at: CGPoint(x: 1, y: 1))
