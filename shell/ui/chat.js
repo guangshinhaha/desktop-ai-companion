@@ -597,12 +597,18 @@
       const d = root.document;
       const ui = { input: d.getElementById("ask"), select: d.getElementById("classification"), log: d.getElementById("log"), status: d.getElementById("status"), notice: d.getElementById("notice") };
       loadProfile(d, ui, invoke);
-      const today = root.CompanionToday.createToday(d, root.CompanionToday.todayApi(invoke), { root: d.getElementById("today") });
+      // A clicked notification opens the canvas at #item=ID (#166); an open canvas hears focus-item instead.
+      const scrollTo = (id) => {
+        const li = d.querySelector(`#today li[data-focus="true"]`);
+        if (li && li.scrollIntoView) li.scrollIntoView({ block: "nearest" });
+      };
+      const today = root.CompanionToday.createToday(d, root.CompanionToday.todayApi(invoke), { root: d.getElementById("today"), focus: root.CompanionToday.focusFromHash(root.location.hash), scrollTo });
       const chat = createChat(d, tauriApi(invoke, tauri.core.Channel), ui, { onTodoAdded: () => today.refresh() });
       ui.input.addEventListener("keydown", (e) => {
         if (e.key === "Enter" && !e.isComposing) chat.ask();
       });
       ui.select.addEventListener("change", () => chat.classificationChanged());
+      tauri.event.listen("focus-item", (e) => { if (Number.isInteger(e.payload) && e.payload > 0) today.focusItem(e.payload); });
       tauri.event.listen("tauri://drag-drop", (e) => chat.drop(e.payload && e.payload.paths));
     });
   }

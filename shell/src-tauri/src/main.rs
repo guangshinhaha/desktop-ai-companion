@@ -11,6 +11,11 @@ fn main() {
         }
         return;
     }
+    // `--notify-check [--probe | --probe-remove]`: the notification centre through the real calls (#166).
+    if std::env::args().any(|a| a == "--notify-check") {
+        let args: Vec<String> = std::env::args().collect();
+        std::process::exit(companion_shell::notify::notify_check(&args));
+    }
     // `companion stats`: weekly replay returns and chat returns, from the local usage log.
     // `companion stats --export <file>` writes the per-day counts to a file the officer names.
     let args: Vec<String> = std::env::args().skip(1).collect();

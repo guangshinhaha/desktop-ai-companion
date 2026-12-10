@@ -402,3 +402,114 @@ pub fn reconcile_now(store: &mut Store, now: i64) {
         let _ = reconcile(store, n, &crate::rules::LocalZone, now, &Tally::device());
     }
 }
+
+// MARK: a click
+
+type Click = std::sync::Arc<dyn Fn(i64) + Send + Sync>;
+
+static CLICK: Mutex<Option<Click>> = Mutex::new(None);
+/// A click that arrived before the app could act on it (the app was launched by the click).
+static WAITING: Mutex<Option<i64>> = Mutex::new(None);
+
+fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// A notification was clicked. It opens the item once the app has said how (`set_click_handler`); until then
+/// the click waits.
+pub fn clicked(item: i64) {
+    let handler = locked(&CLICK).clone();
+    match handler {
+        Some(h) => h(item),
+        None => *locked(&WAITING) = Some(item),
+    }
+}
+
+/// Says what a click does, and does any click that came first.
+pub fn set_click_handler(f: impl Fn(i64) + Send + Sync + 'static) {
+    let handler: Click = std::sync::Arc::new(f);
+    *locked(&CLICK) = Some(handler.clone());
+    let waiting = locked(&WAITING).take();
+    if let Some(item) = waiting {
+        handler(item);
+    }
+}
+
+// MARK: --notify-check
+
+/// `companion-shell --notify-check [--probe | --probe-remove]`: what the OS says, through the real calls.
+/// Prints the bundle id, the permission and the pending count. `--probe` adds a made-up request an hour
+/// ahead and reads it back, checking its time and text, and leaves it pending. Returns the exit code.
+#[cfg(target_os = "macos")]
+pub fn notify_check(args: &[String]) -> i32 {
+    use crate::notify_macos::{bundle_id, in_bundle, permission, SystemNotifier};
+    if !in_bundle() {
+        println!("no app bundle: notifications off");
+        return 0;
+    }
+    println!("bundle {}", bundle_id().unwrap_or_else(|| "none".into()));
+    match permission() {
+        Ok(word) => println!("permission {word}"),
+        Err(e) => {
+            eprintln!("permission unknown: {e}");
+            return 1;
+        }
+    }
+    let centre = SystemNotifier;
+    let mut code = 0;
+    if args.iter().any(|a| a == "--probe-remove") {
+        centre.remove_pending(&["probe:1".to_string()]);
+    }
+    if args.iter().any(|a| a == "--probe") {
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+            + 3600;
+        let want = Planned { id: "probe:1".into(), item: None, fire_at: at, body: "Made-up reminder".into() };
+        let result = centre.add(&want).and_then(|()| centre.pending()).and_then(|held| {
+            match held.iter().find(|p| p.id == "probe:1") {
+                None => Err("the request was not held".to_string()),
+                Some(p) if p.fire_at != at => Err(format!("the time differs by {} s", p.fire_at - at)),
+                Some(p) if p.body != want.body => Err("the text differs".to_string()),
+                Some(_) => Ok(()),
+            }
+        });
+        match result {
+            Ok(()) => println!("probe ok"),
+            Err(e) => {
+                println!("probe failed: {e}");
+                code = 1;
+            }
+        }
+    }
+    match centre.pending() {
+        Ok(held) => println!("pending {}", held.len()),
+        Err(e) => {
+            eprintln!("pending unknown: {e}");
+            code = 1;
+        }
+    }
+    code
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn notify_check(_args: &[String]) -> i32 {
+    println!("no app bundle: notifications off");
+    0
+}
+
+/// `on`, `off`, `not asked`, or `no bundle` when the process is not an app bundle.
+pub fn status() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        if !crate::notify_macos::in_bundle() {
+            return "no bundle".into();
+        }
+        crate::notify_macos::permission().unwrap_or("not asked").to_string()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "no bundle".into()
+    }
+}

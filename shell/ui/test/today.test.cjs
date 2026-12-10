@@ -32,18 +32,22 @@ class Node {
 const all = (n) => [n, ...n.children.flatMap(all)];
 const tick = () => new Promise((r) => setImmediate(r));
 
-async function setup(rows, { act, list, muted, repeat } = {}) {
+async function setup(rows, { act, list, muted, repeat, focus, notify, status, notifySet } = {}) {
   const box = new Node("section");
-  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], unmute: [] };
+  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], unmute: [], notifySet: [], scrolled: [] };
+  const settings = notify || { hide_names: false, quiet_from: 1320, quiet_to: 480 };
   const api = {
     expand: () => { calls.expand++; },
     list: async () => { calls.list++; return list ? list(calls.list) : rows; },
     repeat: async (id, every) => { calls.repeat.push([id, every]); if (repeat) repeat(id, every); },
     muted: async () => { calls.muted++; return muted ? muted(calls.muted) : []; },
     unmute: async (rule, subject) => { calls.unmute.push([rule, subject]); },
+    notifyGet: async () => settings,
+    notifyStatus: async () => status || "on",
+    notifySet: async (change) => { calls.notifySet.push(change); if (notifySet) return notifySet(change); return { hide_names: change.hideNames, quiet_from: change.quietFrom, quiet_to: change.quietTo }; },
     act: async (id, action, until) => { calls.act.push([id, action, until]); return act ? act(id, action) : { state: { done: "done", snooze: "snoozed", dismiss: "dismissed", accept: "open", undo: "open" }[action] }; },
   };
-  const today = T.createToday({ createElement: (t) => new Node(t) }, api, { root: box, now: () => NOW });
+  const today = T.createToday({ createElement: (t) => new Node(t) }, api, { root: box, now: () => NOW, focus, scrollTo: (id) => calls.scrolled.push(id) });
   await tick();
   const nodes = () => all(box);
   const headings = () => nodes().filter((n) => n.tag === "h2").map((n) => n.textContent);
@@ -54,7 +58,9 @@ async function setup(rows, { act, list, muted, repeat } = {}) {
   const selects = (title) => all(item(title)).filter((n) => n.tag === "select");
   const choose = async (title, value) => { const sel = selects(title)[0]; sel.value = value; sel.on.change(); await tick(); };
   const lines = () => nodes().filter((n) => n.attrs.class === "muted-line");
-  return { today, box, calls, headings, item, buttons, press, view, selects, choose, lines };
+  const field = (id) => nodes().find((n) => n.attrs.id === id);
+  const focused = () => nodes().filter((n) => n.tag === "li" && n.attrs["data-focus"] === "true").map((n) => n.textContent);
+  return { today, box, calls, headings, item, buttons, press, view, selects, choose, lines, field, focused };
 }
 
 test("today is in the fixed order: unknown outcomes, overdue, due today, proposals", () => {
@@ -172,9 +178,13 @@ test("the page's calls use the names the Rust commands take", async () => {
   await api.repeat(7, "weekly");
   await api.muted();
   await api.unmute("task_due", "todo:7");
+  await api.notifyGet();
+  await api.notifySet({ hideNames: true, quietFrom: 1320, quietTo: 480 });
+  await api.notifyStatus();
   assert.deepEqual(seen, [
     ["expand_canvas"], ["items_list"], ["item_act", { id: 7, action: "snooze", until: 100 }],
     ["todo_repeat", { id: 7, every: "weekly" }], ["rules_muted"], ["rule_unmute", { rule: "task_due", subject: "todo:7" }],
+    ["notify_settings_get"], ["notify_settings_set", { hideNames: true, quietFrom: 1320, quietTo: 480 }], ["notify_status"],
   ]);
 });
 
@@ -262,7 +272,7 @@ test("the Muted line shows in Today and in Tasks, and its Undo calls rule_unmute
 test("Settings lists the muted rules, each with an Unmute", async () => {
   const t = await setup([], { muted: () => [MUTED, { ...MUTED, subject: "todo:2", title: "Send the made-up note", every: "monthly" }] });
   await t.view("Settings");
-  assert.deepEqual(t.headings(), ["Muted reminders"]);
+  assert.deepEqual(t.headings(), ["Notifications", "Muted reminders"]);
   assert.ok(t.item("Water the made-up plants").textContent.includes("Repeats every week"));
   assert.ok(t.item("Send the made-up note").textContent.includes("Repeats every month"));
   await t.press("Send the made-up note", "Unmute");
@@ -282,4 +292,114 @@ test("a muted list that cannot be read keeps the last one and never says nothing
   assert.equal(t.lines().length, 1);
   await t.view("Tasks");
   assert.equal(t.lines().length, 1, "the earlier read stays");
+});
+
+// MARK: notifications (#166)
+
+test("settings shows notification options", async () => {
+  const t = await setup([]);
+  await t.view("Settings");
+  const hide = t.field("hide-names");
+  assert.equal(hide.checked, false);
+  assert.ok(t.box.textContent.includes("Hide names in notifications"));
+  assert.equal(t.field("quiet-from").value, "22:00");
+  assert.equal(t.field("quiet-to").value, "08:00");
+  assert.ok(!t.box.textContent.includes("Notifications are off"));
+});
+
+test("settings says so when System Settings has notifications off, or the app has no bundle", async () => {
+  const off = await setup([], { status: "off" });
+  await off.view("Settings");
+  assert.ok(off.box.textContent.includes("Notifications are off for Companion in System Settings"));
+  const bare = await setup([], { status: "no bundle" });
+  await bare.view("Settings");
+  assert.ok(bare.box.textContent.includes("app bundle"));
+});
+
+test("the switch and the quiet hours save through notify_settings_set and show what came back", async () => {
+  const t = await setup([]);
+  await t.view("Settings");
+  const hide = t.field("hide-names");
+  hide.checked = true;
+  hide.on.change();
+  await tick();
+  assert.deepEqual(t.calls.notifySet.at(-1), { hideNames: true, quietFrom: 1320, quietTo: 480 });
+  const from = t.field("quiet-from");
+  from.value = "21:30";
+  from.on.change();
+  await tick();
+  assert.deepEqual(t.calls.notifySet.at(-1), { hideNames: true, quietFrom: 1290, quietTo: 480 });
+  // Clearing both turns quiet hours off; clearing one changes nothing.
+  const [f, to] = [t.field("quiet-from"), t.field("quiet-to")];
+  const before = t.calls.notifySet.length;
+  f.value = "";
+  f.on.change();
+  await tick();
+  assert.equal(t.calls.notifySet.length, before, "one empty time is not a change");
+  const [f2, to2] = [t.field("quiet-from"), t.field("quiet-to")];
+  f2.value = "";
+  to2.value = "";
+  f2.on.change();
+  await tick();
+  assert.deepEqual(t.calls.notifySet.at(-1), { hideNames: true, quietFrom: null, quietTo: null });
+  assert.ok(to);
+});
+
+test("a settings save the app refuses says so and reads the settings again", async () => {
+  const t = await setup([], { notifySet: () => { throw new Error("boom with Secret Title"); } });
+  await t.view("Settings");
+  const hide = t.field("hide-names");
+  hide.checked = true;
+  hide.on.change();
+  await tick();
+  assert.match(t.box.textContent, /Could not save that/);
+  assert.ok(!t.box.textContent.includes("Secret Title"));
+});
+
+test("opens on the item in the hash", async () => {
+  assert.equal(T.focusFromHash("#item=42"), 42);
+  for (const bad of ["", "#item=", "#item=0", "#item=-3", "#item=4x", "#other=4", "item=4", "#item=4&x=1", "#item=99999999999999999999"]) {
+    assert.equal(T.focusFromHash(bad), null, bad);
+  }
+  const rows = [row("due later today", { due_at: at(2026, 11, 3, 17, 0) }), row("second", { due_at: at(2026, 11, 3, 18, 0) })];
+  const t = await setup(rows, { focus: rows[1].id });
+  assert.deepEqual(t.focused().map((x) => x.includes("second")), [true]);
+  assert.deepEqual(t.calls.scrolled, [rows[1].id], "scrolled to it once");
+  // Pressing a button redraws, and the row stays marked without scrolling again.
+  await t.press("due later today", "Snooze");
+  assert.deepEqual(t.calls.scrolled, [rows[1].id]);
+});
+
+test("an item that is not due today is found in Tasks", async () => {
+  const later = row("due next week", { due_at: at(2026, 11, 10, 9, 0) });
+  const t = await setup([row("due later today", { due_at: at(2026, 11, 3, 17, 0) }), later], { focus: later.id });
+  assert.deepEqual(t.focused().map((x) => x.includes("due next week")), [true]);
+  assert.ok(t.headings().includes("Yours"), t.headings().join());
+});
+
+test("focus-item event marks the row", async () => {
+  const rows = [row("first", { due_at: at(2026, 11, 3, 17, 0) }), row("second", { due_at: at(2026, 11, 3, 18, 0) })];
+  const t = await setup(rows);
+  assert.deepEqual(t.focused(), []);
+  await t.today.focusItem(rows[0].id);
+  assert.deepEqual(t.focused().map((x) => x.includes("first")), [true]);
+  await t.today.focusItem(rows[1].id);
+  assert.deepEqual(t.focused().map((x) => x.includes("second")), [true]);
+});
+
+test("a row that is not there is simply not marked, and a long title still wraps", async () => {
+  const long = "x".repeat(400);
+  const rows = [row(long, { due_at: at(2026, 11, 3, 17, 0) })];
+  const t = await setup(rows, { focus: 9999 });
+  assert.deepEqual(t.focused(), []);
+  const css = fs.readFileSync(path.join(__dirname, "..", "style.css"), "utf8");
+  assert.match(css, /#today p \{[^}]*overflow-wrap: anywhere/);
+  assert.match(css, /#today li\[data-focus="true"\]/);
+});
+
+test("the time helpers round-trip and refuse anything that is not HH:MM", () => {
+  assert.equal(T.toTime(1320), "22:00");
+  assert.equal(T.toTime(null), "");
+  assert.equal(T.fromTime("08:05"), 485);
+  for (const bad of ["", "8:05", "24:00", "12:60", "ab:cd", null]) assert.equal(T.fromTime(bad), null, String(bad));
 });
