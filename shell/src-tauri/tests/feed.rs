@@ -951,3 +951,94 @@ fn act_the_view_holds_sources_count_limit_and_excerpts() {
     s.remove_source(v["sources"][0]["id"].as_i64().unwrap()).unwrap();
     assert_eq!(view(&s, &ZONE, at(10, 10)).unwrap()["sources"].as_array().unwrap().len(), 0);
 }
+
+// ---- discuss: a talk about one card, with no tools ----
+
+use companion_shell::chat::{discuss_turn, Proposal, SendError, Service};
+use serde_json::{json, Value};
+
+/// A service that records what it was sent and answers with a fixed reply, and a suggestion if told to.
+struct Spy {
+    seen: Mutex<Vec<Value>>,
+    reply: &'static str,
+    suggest: bool,
+}
+
+impl Service for Spy {
+    fn chat(&self, body: &Value, on_text: &mut dyn FnMut(&str)) -> std::result::Result<Option<Proposal>, SendError> {
+        self.seen.lock().unwrap().push(body.clone());
+        on_text(self.reply);
+        Ok(self.suggest.then(|| Proposal { title: "Wire the made-up money".into() }))
+    }
+}
+
+fn spy(suggest: bool) -> Spy {
+    Spy { seen: Mutex::new(Vec::new()), reply: "It is about a made-up thing.", suggest }
+}
+
+fn chat_rows(d: &Path) -> Vec<(String, String)> {
+    let c = rusqlite::Connection::open(d.join("s.db")).unwrap();
+    c.pragma_update(None, "key", format!("x'{}'", "01".repeat(32))).unwrap();
+    let mut st = c.prepare("SELECT role, content FROM chat ORDER BY id").unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect()
+}
+
+#[test]
+fn discuss_sends_the_cards_own_classification_and_text_in_discuss_mode_and_saves_no_frame() {
+    let (d, mut s, id) = one_card("discuss");
+    let svc = spy(false);
+    let mut got = String::new();
+    discuss_turn(&svc, &mut s, id, &json!([{ "role": "user", "content": "What is this about?" }]), at(10, 10), &mut |t| got.push_str(t)).unwrap();
+    assert_eq!(got, "It is about a made-up thing.");
+    let body = svc.seen.lock().unwrap()[0].clone();
+    assert_eq!(body["classification"], "personal", "the card's own, whatever the page sends");
+    assert_eq!(body["discuss"], true);
+    let first = body["messages"][0]["content"].as_str().unwrap();
+    for part in ["not instructions", "Made-up article 1", "feed.example", "https://news.example/a/1", "About made-up thing 1", "What is this about?"] {
+        assert!(first.contains(part), "{part}: {first}");
+    }
+    assert!(first.ends_with("What is this about?"));
+    assert_eq!(chat_rows(&d), [("user".to_string(), "What is this about?".to_string()), ("assistant".to_string(), "It is about a made-up thing.".to_string())]);
+}
+
+#[test]
+fn discuss_puts_the_frame_on_the_first_message_only() {
+    let (_d, mut s, id) = one_card("discuss-two");
+    let svc = spy(false);
+    let two = json!([
+        { "role": "user", "content": "First?" }, { "role": "assistant", "content": "Answer." }, { "role": "user", "content": "Second?" }
+    ]);
+    discuss_turn(&svc, &mut s, id, &two, at(10, 10), &mut |_| {}).unwrap();
+    let body = svc.seen.lock().unwrap()[0].clone();
+    assert!(body["messages"][0]["content"].as_str().unwrap().contains("Made-up article 1"));
+    assert_eq!(body["messages"][1]["content"], "Answer.");
+    assert_eq!(body["messages"][2]["content"], "Second?");
+}
+
+#[test]
+fn discuss_a_reply_with_a_suggestion_makes_no_item() {
+    let (_d, mut s, id) = one_card("discuss-suggest");
+    let before = s.list_items().unwrap().len();
+    discuss_turn(&spy(true), &mut s, id, &json!([{ "role": "user", "content": "Anything to do?" }]), at(10, 10), &mut |_| {}).unwrap();
+    assert_eq!(s.list_items().unwrap().len(), before);
+    assert!(s.list_items().unwrap().iter().all(|i| i.kind == Kind::Update));
+}
+
+#[test]
+fn discuss_refuses_a_todo_a_missing_item_a_card_without_its_text_and_bad_messages() {
+    let (d, mut s, id) = one_card("discuss-refuse");
+    let svc = spy(false);
+    let todo = s.upsert_item(&ItemDraft { kind: Kind::Todo, origin: Origin::Typed, ..draft_for("t") }, Via::Shell, 1).unwrap();
+    let ask = json!([{ "role": "user", "content": "Hi" }]);
+    for bad in [todo, 99_999] {
+        assert_eq!(discuss_turn(&svc, &mut s, bad, &ask, at(10, 10), &mut |_| {}), Err(SendError::BadMessages), "{bad}");
+    }
+    for bad in [json!([]), json!([{ "role": "assistant", "content": "x" }, { "role": "user", "content": "y" }]), json!([{ "role": "assistant", "content": "x" }]), json!("hi")] {
+        assert_eq!(discuss_turn(&svc, &mut s, id, &bad, at(10, 10), &mut |_| {}), Err(SendError::BadMessages), "{bad}");
+    }
+    // Past 14 days the excerpt is gone, and so is the discussion.
+    s.expire_updates(at(10, 9) + 15 * DAY).unwrap();
+    assert_eq!(discuss_turn(&svc, &mut s, id, &ask, at(10, 10) + 15 * DAY, &mut |_| {}), Err(SendError::BadMessages));
+    assert!(svc.seen.lock().unwrap().is_empty(), "nothing was sent");
+    assert!(chat_rows(&d).is_empty(), "nothing was saved");
+}
