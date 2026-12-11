@@ -117,18 +117,62 @@ fn store_the_same_url_from_two_sources_is_one_card() {
 }
 
 #[test]
-fn store_a_utm_variant_and_a_fragment_are_the_same_article() {
+fn store_a_utm_variant_is_the_same_article_and_open_goes_to_the_feeds_own_link() {
     let (_d, mut s) = open("utm");
     let src = source(&mut s, "https://feed.example/rss");
     let now = at(10, 9);
     let mut a = entry(1, Some(now));
     a.url = "https://news.example/a/1?id=7".into();
     let mut b = entry(1, Some(now));
-    b.url = "https://news.example/a/1?utm_source=rss&id=7&utm_medium=x#top".into();
+    b.url = "https://news.example/a/1?utm_source=rss&id=7&utm_medium=x".into();
     s.add_updates(&[(src.clone(), vec![a])], &ZONE, now).unwrap();
     assert_eq!(s.add_updates(&[(src, vec![b])], &ZONE, now).unwrap(), 0);
     assert_eq!(updates(&s).len(), 1);
-    assert_eq!(normalise_url("https://news.example/a?utm_x=1&k=v#f").as_deref(), Some("https://news.example/a?k=v"));
+    assert_eq!(normalise_url("https://news.example/a?utm_x=1&k=v").as_deref(), Some("https://news.example/a?k=v"));
+}
+
+#[test]
+fn store_a_link_is_stored_as_the_feed_wrote_it() {
+    let (_d, mut s) = open("rawlink");
+    let src = source(&mut s, "https://feed.example/rss");
+    let now = at(10, 9);
+    for (n, link) in ["https://n.example/s?q=%E9", "https://n.example/s?flag", "https://n.example/i.php?/topic/12-hi/", "https://n.example/#/post/1"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut e = entry(n as u32 + 1, Some(now));
+        e.url = link.into();
+        s.add_updates(&[(src.clone(), vec![e])], &ZONE, now + n as i64).unwrap();
+    }
+    let mut links: Vec<String> = updates(&s)
+        .iter()
+        .filter_map(|i| match &i.action {
+            companion_shell::store::Action::OpenLink(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect();
+    links.sort();
+    assert_eq!(
+        links,
+        ["https://n.example/#/post/1", "https://n.example/i.php?/topic/12-hi/", "https://n.example/s?flag", "https://n.example/s?q=%E9"]
+    );
+}
+
+#[test]
+fn store_links_that_differ_only_by_fragment_are_two_cards() {
+    let (_d, mut s) = open("frag");
+    let src = source(&mut s, "https://feed.example/rss");
+    let now = at(10, 9);
+    let list: Vec<Entry> = ["#December_8_2026", "#December_7", "#December_9"]
+        .iter()
+        .enumerate()
+        .map(|(n, f)| {
+            let mut e = entry(1, Some(now - n as i64));
+            e.url = format!("https://n.example/release-notes{f}");
+            e
+        })
+        .collect();
+    assert_eq!(s.add_updates(&[(src, list)], &ZONE, now).unwrap(), 3);
 }
 
 #[test]
@@ -1041,4 +1085,101 @@ fn discuss_refuses_a_todo_a_missing_item_a_card_without_its_text_and_bad_message
     assert_eq!(discuss_turn(&svc, &mut s, id, &ask, at(10, 10) + 15 * DAY, &mut |_| {}), Err(SendError::BadMessages));
     assert!(svc.seen.lock().unwrap().is_empty(), "nothing was sent");
     assert!(chat_rows(&d).is_empty(), "nothing was saved");
+}
+
+/// A site whose certificate this Mac trusts only through its own store (a re-signing gateway) is read.
+#[test]
+#[ignore = "needs the network"]
+fn live_a_site_the_mac_trusts_through_its_own_store_is_fetched() {
+    let get = http_get(GetterConfig::default());
+    let body = fetch("https://wordpress.org/news/feed/", &get).expect("fetch");
+    assert!(parse(&body).expect("parse").entries.len() > 0);
+}
+
+/// A certificate this Mac does not trust is told apart from a site that is slow. Runs `openssl s_server`
+/// with a throwaway self-signed certificate on this machine.
+#[test]
+#[ignore = "needs the openssl command"]
+fn an_untrusted_certificate_is_not_called_a_timeout() {
+    use std::process::{Command, Stdio};
+    let dir = std::env::temp_dir().join(format!("feed-cert-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (key, cert) = (dir.join("k.pem"), dir.join("c.pem"));
+    let made = Command::new("openssl")
+        .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-keyout"])
+        .arg(&key)
+        .arg("-out")
+        .arg(&cert)
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let port = 18_443 + (std::process::id() % 1000) as u16;
+    let mut server = Command::new("openssl")
+        .args(["s_server", "-accept", &port.to_string(), "-www", "-cert"])
+        .arg(&cert)
+        .arg("-key")
+        .arg(&key)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    let get = http_get(GetterConfig { public_only: false, ..GetterConfig::default() });
+    let got = get(&Url::parse(&format!("https://localhost:{port}/")).unwrap());
+    let _ = server.kill();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(got, Err(FetchError::Certificate));
+}
+
+// ---- entities in cleaned text ----
+
+#[test]
+fn clean_decodes_entities_once_after_the_tags_are_gone() {
+    use companion_shell::feed::clean;
+    assert_eq!(clean("We&#8217;re open&nbsp;today &amp; tomorrow [&#8230;]", 500), "We’re open today & tomorrow […]");
+    assert_eq!(clean("Q&#038;A &#x2014; &copy; 2026", 500), "Q&A — © 2026");
+    // Decoded once: a double-escaped ampersand ends as one level, and a decoded tag stays text.
+    assert_eq!(clean("Tom &amp;amp; Jerry", 500), "Tom &amp; Jerry");
+    assert_eq!(clean("a &lt;b&gt; c", 500), "a <b> c");
+    // Not references: left as written.
+    assert_eq!(clean("AT&T and R&D &bogus; &#xZZ; & more", 500), "AT&T and R&D &bogus; &#xZZ; & more");
+    // An invisible character that arrives as a reference is still removed.
+    assert_eq!(clean("a&#8203;b&#x202e;c&#0;d", 500), "abcd");
+}
+
+#[test]
+fn parse_a_wordpress_feed_reads_clean() {
+    let xml = r#"<?xml version="1.0"?><rss version="2.0"><channel><title>Blog</title><item><title>Q&#038;A</title><link>https://n.example/a</link><description><![CDATA[<p>We&#8217;re open&nbsp;today &amp; tomorrow [&#8230;]</p>]]></description></item></channel></rss>"#;
+    let e = &companion_shell::feed::parse(xml.as_bytes()).unwrap().entries[0];
+    assert_eq!(e.title, "Q&A");
+    assert_eq!(e.excerpt, "We’re open today & tomorrow […]");
+}
+
+#[test]
+fn act_a_source_removed_while_its_fetch_runs_adds_no_cards() {
+    let (d, mut s) = open("removed-mid-fetch");
+    let id = s.add_source("https://a.example/rss", 1).unwrap();
+    drop(s);
+    let dir = d.clone();
+    let get = move |_: &Url| {
+        let mut other = open_again(&dir);
+        other.remove_source(id).unwrap();
+        Ok(Response { status: 200, location: None, body: feed_xml("A", &[(1, "One")]).into_bytes() })
+    };
+    let got = refresh(&opener(&d), &get, &ZONE, at(10, 9), &AtomicBool::new(false)).unwrap();
+    assert_eq!(got["added"].as_i64(), Some(0));
+    assert!(updates(&open_again(&d)).is_empty());
+}
+
+#[test]
+fn act_a_refused_address_is_one_plain_sentence() {
+    let (_d, mut s) = open("plain-refusal");
+    for (typed, said) in [
+        ("example.com/feed", "That is not a web address."),
+        ("http://example.com/feed", "A feed address must start with https://."),
+        ("https://u:p@example.com/feed", "A feed address cannot carry a user name or password."),
+    ] {
+        assert_eq!(companion_shell::feed::source_add(&mut s, typed, 1), Err(said.to_string()), "{typed}");
+    }
 }

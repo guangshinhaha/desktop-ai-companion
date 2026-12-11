@@ -39,27 +39,45 @@ pub struct Entry {
     pub published: Option<i64>,
 }
 
+/// Why an address was not taken, in the plain words the page shows. These are the only store errors
+/// [`plain_refusal`] lets through.
+const REFUSALS: [&str; 5] = [
+    "That is not a web address.",
+    "A feed address must start with https://.",
+    "A feed address cannot carry a user name or password.",
+    "That address is too long.",
+    "You can follow at most 10 sources.",
+];
+
 fn refused(why: &str) -> StoreError {
     StoreError::Db(why.into())
 }
 
-/// The article's address in one form: the `url` crate's, with the fragment and any `utm_` parameter removed.
-/// `None` for anything that is not an http or https address.
+/// The sentence to show for a failed `add_source`: a refusal as written, anything else (a database fault)
+/// as one generic line, so no internal word reaches the page.
+pub fn plain_refusal(e: &StoreError) -> String {
+    match e {
+        StoreError::Db(m) if REFUSALS.contains(&m.as_str()) => m.clone(),
+        _ => "The address could not be saved.".to_string(),
+    }
+}
+
+/// The article's address in one form, for the repeat check only: the `url` crate's, with any `utm_`
+/// parameter removed. The rest of the query is left as the feed wrote it (nothing is decoded or re-encoded),
+/// and the fragment stays, so two entries that differ only by `#December_8` and `#December_7` are two
+/// articles. `None` for anything that is not an http or https address.
 pub fn normalise_url(raw: &str) -> Option<String> {
     let mut url = Url::parse(raw.trim()).ok()?;
     if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
         return None;
     }
-    url.set_fragment(None);
-    let kept: Vec<(String, String)> = url
-        .query_pairs()
-        .filter(|(k, _)| !k.to_ascii_lowercase().starts_with("utm_"))
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect();
-    if kept.is_empty() {
-        url.set_query(None);
-    } else {
-        url.query_pairs_mut().clear().extend_pairs(kept);
+    if let Some(query) = url.query() {
+        let is_utm = |pair: &&str| pair.split('=').next().is_some_and(|k| k.to_ascii_lowercase().starts_with("utm_"));
+        if query.split('&').any(|pair| is_utm(&pair)) {
+            let kept: Vec<&str> = query.split('&').filter(|pair| !is_utm(pair)).collect();
+            let kept = kept.join("&");
+            url.set_query(if kept.is_empty() { None } else { Some(&kept) });
+        }
     }
     Some(url.to_string())
 }
@@ -110,17 +128,17 @@ impl Store {
     /// Follows a feed and returns its id. https only, no user info, at most 10 sources. The same address
     /// again is the same source. Whether the address is a public one is checked where it is fetched.
     pub fn add_source(&mut self, url: &str, now: i64) -> Result<i64> {
-        let mut parsed = Url::parse(url.trim()).map_err(|_| refused("that is not a web address"))?;
+        let mut parsed = Url::parse(url.trim()).map_err(|_| refused(REFUSALS[0]))?;
         if parsed.scheme() != "https" || parsed.host_str().is_none_or(str::is_empty) {
-            return Err(refused("a feed address must start with https://"));
+            return Err(refused(REFUSALS[1]));
         }
         if !parsed.username().is_empty() || parsed.password().is_some() {
-            return Err(refused("a feed address cannot carry a user name or password"));
+            return Err(refused(REFUSALS[2]));
         }
         parsed.set_fragment(None);
         let canonical = parsed.to_string();
         if canonical.len() > MAX_URL {
-            return Err(refused("that address is too long"));
+            return Err(refused(REFUSALS[3]));
         }
         let host = parsed.host_str().unwrap_or_default().to_string();
         let tx = self.write_tx()?;
@@ -131,7 +149,7 @@ impl Store {
         }
         let n: i64 = tx.query_row("SELECT count(*) FROM feed_sources", [], |r| r.get(0))?;
         if n as usize >= MAX_SOURCES {
-            return Err(refused("you can follow at most 10 sources"));
+            return Err(refused(REFUSALS[4]));
         }
         tx.execute(
             "INSERT INTO feed_sources (url, name, added_at) VALUES (?1, ?2, ?3)",
@@ -269,7 +287,7 @@ impl Store {
                     subject: Some(&source.url),
                     dedupe_key: &key,
                     due_at: None,
-                    action: Action::OpenLink(normalised),
+                    action: Action::OpenLink(entry.url.trim().to_string()),
                     classification: "personal",
                     origin: Origin::Outside,
                 };

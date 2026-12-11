@@ -36,7 +36,8 @@ rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl
 security-framework = "3.7.0"
 sha2 = "0.11.1"
 core-foundation = "0.10.1"
-ureq = "3"
+# platform-verifier: trust the Mac's own certificate store, so a network that re-signs TLS still works (#181).
+ureq = { version = "3", features = ["platform-verifier"] }
 url = "2"
 libc = "0.2"
 zip = { version = "2", default-features = false, features = ["deflate"] }

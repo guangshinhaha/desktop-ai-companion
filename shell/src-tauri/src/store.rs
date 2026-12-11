@@ -25,7 +25,7 @@ pub use items::*;
 #[cfg(feature = "prototype")]
 pub use connections::{access_words, valid_connection_id, Connection as Account, Label};
 #[cfg(feature = "prototype")]
-pub use feed::{normalise_url, Entry, Source, DAILY_LIMIT, MAX_SOURCES};
+pub use feed::{normalise_url, plain_refusal, Entry, Source, DAILY_LIMIT, MAX_SOURCES};
 pub use notify::NotifyRun;
 pub use rules::MutedRule;
 
