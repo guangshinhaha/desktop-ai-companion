@@ -8,7 +8,7 @@ A compile-time feature `no-keychain` (`cargo build --release --features prototyp
 
 - `no-keychain` implies `prototype`. An officer build never contains the file-key code, because the code is compiled only for this feature and for unit tests. Nothing reads a runtime switch.
 - It cannot be combined with `own-key`. A build with both fails to compile. The user's own model key stays in the keychain (decision 0009).
-- The key is 32 random bytes. It is created on first use, add-only, with mode 0600 in a 0700 folder. It is written to a private temporary file and hard-linked into place, so two first opens end with one key and the file is never half written.
+- The key is 32 random bytes. It is created on first use, add-only, with mode 0600. The folder is created 0700 when the code creates it; a folder that already exists keeps its permissions. It is written to a private temporary file and hard-linked into place, so two first opens end with one key and the file is never half written.
 - The build has its own store folder (`<profile id>-nokey`), so it never opens, and never overwrites, the keychain-keyed prototype store.
 
 ## Why
