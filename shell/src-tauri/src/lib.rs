@@ -1,7 +1,7 @@
 //! Menu-bar shell. One tray icon, one canvas window created on demand and destroyed on close,
 //! so an idle officer shell holds no web view. The prototype build instead keeps one main window with a
-//! Dock icon (decision 0018). The only network call is chat to the companion service (`chat.rs`), over
-//! https or to this machine.
+//! Dock icon (decision 0018). The network calls are chat to the companion service (`chat.rs`), over https or
+//! to this machine, and, in the prototype only, the public feeds the user chose (`feed.rs`, decision 0020).
 
 pub mod approval;
 pub mod card;
@@ -269,6 +269,65 @@ async fn item_act(id: i64, action: String, until: Option<i64>) -> Result<serde_j
         let acted = usage::counted_act(&usage::Tally::device(), &mut open_store()?, id, &action, until, now_secs());
         rules::run_now();
         acted
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The Feed view's read: sources with any problem, today's count, the limit and each update's excerpt (#181).
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn feed_get() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(|| feed::view(&open_store()?, &rules::LocalZone, now_secs()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Follows a feed the user typed. The address is checked here and again before every fetch.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn feed_source_add(url: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || feed::source_add(&mut open_store()?, &url, now_secs()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn feed_source_remove(id: i64) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || feed::source_remove(&mut open_store()?, id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Fetches the sources not yet fetched today, when the Feed opens. A second call while one runs returns
+/// `{"busy":true}` at once. Nothing calls it at launch, on wake or on a timer (#181).
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn feed_refresh() -> Result<serde_json::Value, String> {
+    static REFRESHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    tauri::async_runtime::spawn_blocking(|| {
+        let get = feed::http_get(feed::GetterConfig::default());
+        let done = feed::refresh(&open_store, &get, &rules::LocalZone, now_secs(), &REFRESHING);
+        rules::run_now();
+        done
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Opens an update's article in the browser by its id, then accepts and marks it done. The page sends no
+/// address: the link is read from the store and checked again (#181).
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn item_open(id: i64) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let opened = feed::open_item(&mut open_store()?, id, &feed::open_in_browser, now_secs());
+        if opened.is_ok() {
+            usage::Tally::device().note(usage::Event::ItemActed);
+        }
+        rules::run_now();
+        opened
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1159,6 +1218,16 @@ pub fn run() {
             notify_settings_get,
             notify_settings_set,
             notify_status,
+            #[cfg(feature = "prototype")]
+            feed_get,
+            #[cfg(feature = "prototype")]
+            feed_source_add,
+            #[cfg(feature = "prototype")]
+            feed_source_remove,
+            #[cfg(feature = "prototype")]
+            feed_refresh,
+            #[cfg(feature = "prototype")]
+            item_open,
             #[cfg(feature = "prototype")]
             card_get,
             #[cfg(feature = "prototype")]

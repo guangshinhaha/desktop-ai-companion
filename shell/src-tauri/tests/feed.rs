@@ -711,3 +711,243 @@ fn live_a_real_atom_feed_is_fetched_and_parsed() {
     println!("parsed {} entries", parsed.entries.len());
     assert!(!parsed.entries.is_empty());
 }
+
+// ---- act_: refresh, open, snooze and dismiss ----
+
+use companion_shell::feed::{open_item, refresh, view};
+use companion_shell::today;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+fn feed_xml(title: &str, items: &[(u32, &str)]) -> String {
+    let body: String = items
+        .iter()
+        .map(|(n, t)| format!("<item><title>{t}</title><link>https://news.example/a/{n}</link><description>About {n}</description></item>"))
+        .collect();
+    format!(r#"<?xml version="1.0"?><rss version="2.0"><channel><title>{title}</title>{body}</channel></rss>"#)
+}
+
+/// A getter answering from a table of address to body, counting the requests.
+fn answers(table: Vec<(&'static str, String)>, calls: Arc<Mutex<Vec<String>>>) -> impl Fn(&Url) -> std::result::Result<Response, FetchError> {
+    move |u: &Url| {
+        calls.lock().unwrap().push(u.to_string());
+        match table.iter().find(|(addr, _)| *addr == u.as_str()) {
+            Some((_, body)) => Ok(Response { status: 200, location: None, body: body.clone().into_bytes() }),
+            None => Err(FetchError::Unreachable),
+        }
+    }
+}
+
+fn opener(dir: &Path) -> impl Fn() -> std::result::Result<Store, String> + '_ {
+    move || Store::open(&dir.join("s.db"), &Fixed([1u8; 32])).map_err(|e| e.to_string())
+}
+
+#[test]
+fn act_refresh_adds_cards_names_the_source_and_fetches_once_a_day() {
+    let (d, mut s) = open("refresh");
+    s.add_source("https://a.example/rss", 1).unwrap();
+    drop(s);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let get = answers(vec![("https://a.example/rss", feed_xml("Made-up A", &[(1, "One"), (2, "Two")]))], calls.clone());
+    let lock = AtomicBool::new(false);
+    let now = at(10, 9);
+    let got = refresh(&opener(&d), &get, &ZONE, now, &lock).unwrap();
+    assert_eq!((got["fetched"].as_i64(), got["added"].as_i64(), got["failed"].as_i64()), (Some(1), Some(2), Some(0)));
+    let s = open_again(&d);
+    assert_eq!(s.sources().unwrap()[0].name, "Made-up A");
+    assert_eq!(updates(&s).iter().map(|u| u.why.clone()).collect::<Vec<_>>(), ["From Made-up A", "From Made-up A"]);
+    // The same local day: nothing is fetched.
+    let again = refresh(&opener(&d), &get, &ZONE, now + 3600, &lock).unwrap();
+    assert_eq!(again["fetched"].as_i64(), Some(0));
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    // The next day: fetched again.
+    refresh(&opener(&d), &get, &ZONE, at(11, 9), &lock).unwrap();
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    assert!(!lock.load(Ordering::SeqCst), "the lock is let go");
+}
+
+fn open_again(d: &Path) -> Store {
+    Store::open(&d.join("s.db"), &Fixed([1u8; 32])).unwrap()
+}
+
+#[test]
+fn act_one_broken_source_still_lets_the_other_add_cards() {
+    let (d, mut s) = open("broken");
+    s.add_source("https://bad.example/rss", 1).unwrap();
+    s.add_source("https://good.example/rss", 1).unwrap();
+    drop(s);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let get = answers(
+        vec![("https://bad.example/rss", "<html>not a feed</html>".into()), ("https://good.example/rss", feed_xml("Good", &[(1, "One")]))],
+        calls,
+    );
+    let got = refresh(&opener(&d), &get, &ZONE, at(10, 9), &AtomicBool::new(false)).unwrap();
+    assert_eq!((got["fetched"].as_i64(), got["added"].as_i64(), got["failed"].as_i64()), (Some(1), Some(1), Some(1)));
+    let s = open_again(&d);
+    let sources = s.sources().unwrap();
+    assert!(sources[0].problem.is_some() && sources[0].fetched_at.is_none(), "{:?}", sources[0]);
+    assert!(sources[1].problem.is_none() && sources[1].fetched_at.is_some());
+    // The problem is plain words, with no address in it.
+    assert!(!sources[0].problem.clone().unwrap().contains("bad.example"));
+    // The broken one is tried again the same day; the good one is not.
+    let calls2 = Arc::new(Mutex::new(Vec::new()));
+    let get2 = answers(vec![("https://bad.example/rss", feed_xml("Fixed", &[(5, "Five")]))], calls2.clone());
+    refresh(&opener(&d), &get2, &ZONE, at(10, 10), &AtomicBool::new(false)).unwrap();
+    assert_eq!(calls2.lock().unwrap().as_slice(), ["https://bad.example/rss"]);
+    assert_eq!(updates(&open_again(&d)).len(), 2);
+}
+
+#[test]
+fn act_a_second_refresh_while_one_runs_returns_at_once_and_no_store_is_open_during_a_fetch() {
+    let (d, mut s) = open("lock");
+    s.add_source("https://a.example/rss", 1).unwrap();
+    drop(s);
+    let lock = Arc::new(AtomicBool::new(false));
+    let (in_fetch_tx, in_fetch_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let go_rx = Mutex::new(go_rx);
+    let dir = d.clone();
+    let lock2 = lock.clone();
+    let first = std::thread::spawn(move || {
+        let get = move |_: &Url| {
+            in_fetch_tx.send(()).unwrap();
+            go_rx.lock().unwrap().recv().unwrap();
+            Ok(Response { status: 200, location: None, body: feed_xml("A", &[(1, "One")]).into_bytes() })
+        };
+        refresh(&opener(&dir), &get, &ZONE, at(10, 9), &lock2).unwrap()
+    });
+    in_fetch_rx.recv().unwrap();
+    // The first call is inside its fetch: it holds the lock and holds no store, so this write goes through.
+    let mut other = open_again(&d);
+    other.add_source("https://b.example/rss", 2).unwrap();
+    drop(other);
+    let busy = refresh(&opener(&d), &never, &ZONE, at(10, 9), &lock).unwrap();
+    assert_eq!(busy["busy"], true);
+    go_tx.send(()).unwrap();
+    assert_eq!(first.join().unwrap()["added"].as_i64(), Some(1));
+    assert!(!lock.load(Ordering::SeqCst));
+}
+
+#[test]
+fn act_dismiss_then_refresh_does_not_bring_it_back() {
+    let (d, mut s) = open("dismiss-refresh");
+    s.add_source("https://a.example/rss", 1).unwrap();
+    drop(s);
+    let get = answers(vec![("https://a.example/rss", feed_xml("A", &[(1, "One")]))], Arc::new(Mutex::new(Vec::new())));
+    refresh(&opener(&d), &get, &ZONE, at(10, 9), &AtomicBool::new(false)).unwrap();
+    let mut s = open_again(&d);
+    let id = updates(&s)[0].id;
+    today::act(&mut s, id, "dismiss", None, at(10, 10)).unwrap();
+    drop(s);
+    refresh(&opener(&d), &get, &ZONE, at(11, 9), &AtomicBool::new(false)).unwrap();
+    let s = open_again(&d);
+    assert_eq!((updates(&s).len(), updates(&s)[0].state), (1, State::Dismissed));
+}
+
+fn one_card(name: &str) -> (PathBuf, Store, i64) {
+    let (d, mut s) = open(name);
+    let src = source(&mut s, "https://feed.example/rss");
+    s.add_updates(&[(src, vec![entry(1, Some(at(10, 8)))])], &ZONE, at(10, 9)).unwrap();
+    let id = updates(&s)[0].id;
+    (d, s, id)
+}
+
+#[test]
+fn act_open_marks_done_and_undo_brings_it_back() {
+    let (_d, mut s, id) = one_card("open");
+    let opened = Mutex::new(Vec::new());
+    let ok = |link: &str| {
+        opened.lock().unwrap().push(link.to_string());
+        true
+    };
+    let got = open_item(&mut s, id, &ok, at(10, 10)).unwrap();
+    assert_eq!(got["state"], "done");
+    assert_eq!(opened.lock().unwrap().as_slice(), ["https://news.example/a/1"]);
+    assert_eq!(updates(&s)[0].state, State::Done);
+    today::act(&mut s, id, "undo", None, at(10, 11)).unwrap();
+    assert_eq!(updates(&s)[0].state, State::Open, "an opened card was accepted first, so undo puts it back open");
+}
+
+#[test]
+fn act_a_failed_open_changes_nothing() {
+    let (d, mut s, id) = one_card("open-fails");
+    let before = (count(&d, "SELECT count(*) FROM item_events"), updates(&s)[0].state);
+    assert!(open_item(&mut s, id, &|_| false, at(10, 10)).is_err());
+    assert_eq!((count(&d, "SELECT count(*) FROM item_events"), updates(&s)[0].state), before);
+}
+
+#[test]
+fn act_a_stored_file_link_is_never_opened() {
+    let (_d, mut s) = open("file-link");
+    let draft = ItemDraft {
+        kind: Kind::Update,
+        title: "Sneaky",
+        why: "From x",
+        rule: "feed",
+        owner: Owner::Me,
+        account: None,
+        external: None,
+        subject: None,
+        dedupe_key: "update:sneaky",
+        due_at: None,
+        action: Action::OpenLink("file:///etc/passwd".into()),
+        classification: "personal",
+        origin: Origin::Outside,
+    };
+    let id = s.upsert_item(&draft, Via::Rule, at(10, 9)).unwrap();
+    let called = AtomicBool::new(false);
+    let got = open_item(&mut s, id, &|_| {
+        called.store(true, Ordering::SeqCst);
+        true
+    }, at(10, 10));
+    assert!(got.is_err());
+    assert!(!called.load(Ordering::SeqCst));
+    assert_eq!(updates(&s)[0].state, State::Proposed);
+}
+
+#[test]
+fn act_only_a_live_update_can_be_opened() {
+    let (_d, mut s, id) = one_card("open-closed");
+    today::act(&mut s, id, "dismiss", None, at(10, 10)).unwrap();
+    assert!(open_item(&mut s, id, &|_| true, at(10, 11)).is_err());
+    let todo = s.upsert_item(&ItemDraft { kind: Kind::Todo, origin: Origin::Typed, action: Action::OpenLink("https://x.example/".into()), ..draft_for("t") }, Via::Shell, 1).unwrap();
+    assert!(open_item(&mut s, todo, &|_| true, at(10, 11)).is_err(), "a to-do is not opened here");
+}
+
+fn draft_for(key: &str) -> ItemDraft<'_> {
+    ItemDraft {
+        kind: Kind::Todo, title: "T", why: "w", rule: "typed", owner: Owner::Me, account: None, external: None, subject: None,
+        dedupe_key: key, due_at: None, action: Action::None, classification: "synthetic", origin: Origin::Typed,
+    }
+}
+
+#[test]
+fn act_snooze_hides_a_proposed_update_and_it_returns_when_the_time_passes() {
+    let (_d, mut s, id) = one_card("snooze");
+    let until = at(12, 9);
+    today::act(&mut s, id, "snooze", Some(until), at(10, 10)).unwrap();
+    assert_eq!(updates(&s)[0].state, State::Snoozed);
+    let row = |now| today::list(&s, now).unwrap().into_iter().find(|r| r["id"] == id).unwrap();
+    assert_eq!(row(at(11, 9))["state"], "snoozed");
+    assert_eq!(row(until)["state"], "open", "it is back once the time has passed");
+    assert_eq!(row(until)["link"], "https://news.example/a/1");
+}
+
+#[test]
+fn act_snoozing_a_proposed_item_of_another_kind_still_refuses() {
+    let (_d, mut s) = open("snooze-other");
+    let id = s.upsert_item(&ItemDraft { kind: Kind::FollowUp, origin: Origin::Outside, rule: "followup", ..draft_for("f") }, Via::Rule, 1).unwrap();
+    assert!(today::act(&mut s, id, "snooze", Some(500), 2).is_err());
+    assert_eq!(s.list_items().unwrap()[0].state, State::Proposed);
+}
+
+#[test]
+fn act_the_view_holds_sources_count_limit_and_excerpts() {
+    let (_d, mut s, id) = one_card("view");
+    let v = view(&s, &ZONE, at(10, 10)).unwrap();
+    assert_eq!((v["today"].as_i64(), v["limit"].as_i64()), (Some(1), Some(5)));
+    assert_eq!(v["sources"][0]["name"], "feed.example");
+    assert_eq!(v["excerpts"][id.to_string()], "About made-up thing 1");
+    s.remove_source(v["sources"][0]["id"].as_i64().unwrap()).unwrap();
+    assert_eq!(view(&s, &ZONE, at(10, 10)).unwrap()["sources"].as_array().unwrap().len(), 0);
+}

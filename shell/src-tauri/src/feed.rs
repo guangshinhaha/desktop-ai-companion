@@ -564,3 +564,142 @@ pub fn http_get(cfg: GetterConfig) -> impl Fn(&Url) -> Result<Response, FetchErr
         Ok(Response { status, location, body })
     }
 }
+
+// ---- What the Feed view asks of the shell (#181) ----
+
+use crate::rules::Zone;
+use crate::store::{Action, ItemEvent, Kind, Source, State, Store, Via, DAILY_LIMIT};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The sources, any problem, today's count, the limit, and each update's excerpt by item id. Titles and
+/// excerpts go to the canvas only.
+pub fn view(store: &Store, zone: &dyn Zone, now: i64) -> Result<Value, String> {
+    let sources: Vec<Value> = store
+        .sources()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|s| json!({ "id": s.id, "url": s.url, "name": s.name, "problem": s.problem }))
+        .collect();
+    let excerpts: serde_json::Map<String, Value> = store
+        .update_excerpts()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|(id, text)| (id.to_string(), Value::String(text)))
+        .collect();
+    let today = store.updates_added_today(zone, now).map_err(|e| e.to_string())?;
+    Ok(json!({ "sources": sources, "today": today, "limit": DAILY_LIMIT, "excerpts": excerpts }))
+}
+
+/// Follows a feed the user typed. Returns its id.
+pub fn source_add(store: &mut Store, url: &str, now: i64) -> Result<Value, String> {
+    let id = store.add_source(url, now).map_err(|e| e.to_string())?;
+    Ok(json!({ "added": id }))
+}
+
+pub fn source_remove(store: &mut Store, id: i64) -> Result<Value, String> {
+    store.remove_source(id).map_err(|e| e.to_string())?;
+    Ok(json!({ "removed": id }))
+}
+
+/// Clears the flag when a refresh ends, however it ends.
+struct Held<'a>(&'a AtomicBool);
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Fetches each source not yet fetched successfully on this local day, one at a time, with no store open
+/// during a fetch, then writes everything in one go. A source that fails gets a plain problem and is tried
+/// again the next time the Feed opens; it does not stop the others. `lock` makes a second call return
+/// `{"busy":true}` at once. Nothing calls this on a timer, at launch or on wake.
+pub fn refresh(
+    open: &dyn Fn() -> Result<Store, String>,
+    get: &dyn Fn(&Url) -> Result<Response, FetchError>,
+    zone: &dyn Zone,
+    now: i64,
+    lock: &AtomicBool,
+) -> Result<Value, String> {
+    if lock.swap(true, Ordering::SeqCst) {
+        return Ok(json!({ "busy": true }));
+    }
+    let _held = Held(lock);
+    let today = zone.date_of(now);
+    let due: Vec<Source> = {
+        let store = open()?;
+        store
+            .sources()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|s| s.fetched_at.is_none_or(|t| zone.date_of(t) != today))
+            .collect()
+    };
+    let mut worked: Vec<(Source, Option<String>, Vec<Entry>)> = Vec::new();
+    let mut failed: Vec<(i64, &'static str)> = Vec::new();
+    for source in due {
+        let read = fetch(&source.url, get)
+            .map_err(FetchError::plain)
+            .and_then(|body| parse(&body).map_err(FeedError::plain));
+        match read {
+            Ok(parsed) => worked.push((source, parsed.title, parsed.entries)),
+            Err(why) => failed.push((source.id, why)),
+        }
+    }
+    if worked.is_empty() && failed.is_empty() {
+        return Ok(json!({ "fetched": 0, "added": 0, "failed": 0 }));
+    }
+    let mut store = open()?;
+    for (id, why) in &failed {
+        let _ = store.mark_problem(*id, why);
+    }
+    for (source, title, _) in &worked {
+        let _ = store.mark_fetched(source.id, title.as_deref(), now);
+    }
+    // Read the sources again, so each carries the name its feed gave.
+    let named = store.sources().map_err(|e| e.to_string())?;
+    let by_source: Vec<(Source, Vec<Entry>)> = worked
+        .into_iter()
+        .map(|(source, _, entries)| (named.iter().find(|s| s.id == source.id).cloned().unwrap_or(source), entries))
+        .collect();
+    let added = store.add_updates(&by_source, zone, now).map_err(|e| e.to_string())?;
+    Ok(json!({ "fetched": by_source.len(), "added": added, "failed": failed.len() }))
+}
+
+/// Opens an update's article and, only if that worked, accepts the card if it is proposed and marks it
+/// done. The link comes from the store and is checked again: http or https only. The page sends an id and
+/// nothing else. Returns the new state; the caller counts one `ItemActed`.
+pub fn open_item(
+    store: &mut Store,
+    id: i64,
+    opener: &dyn Fn(&str) -> bool,
+    now: i64,
+) -> Result<Value, String> {
+    let item = store
+        .list_items()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|i| i.id == id)
+        .ok_or("no such item")?;
+    let Action::OpenLink(link) = &item.action else { return Err("that card has no link".into()) };
+    if item.kind != Kind::Update || !matches!(item.state, State::Proposed | State::Open | State::Snoozed) {
+        return Err("that card cannot be opened now".into());
+    }
+    if !matches!(Url::parse(link).map(|u| u.scheme().to_string()).as_deref(), Ok("http" | "https")) {
+        return Err("that link is not a web address".into());
+    }
+    if !opener(link) {
+        return Err("The link could not be opened.".into());
+    }
+    if item.state == State::Proposed {
+        store.apply(id, ItemEvent::Accept, Via::Shell, None, now).map_err(|e| e.to_string())?;
+    }
+    let state = store.apply(id, ItemEvent::Done, Via::Shell, None, now).map_err(|e| e.to_string())?;
+    Ok(json!({ "state": state.as_str() }))
+}
+
+/// Opens `link` in the default browser. `/usr/bin/open` takes the address as one argument, never a shell.
+pub fn open_in_browser(link: &str) -> bool {
+    link.starts_with("http") && std::process::Command::new("/usr/bin/open").arg(link).status().is_ok_and(|s| s.success())
+}
