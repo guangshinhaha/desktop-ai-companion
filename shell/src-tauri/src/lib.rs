@@ -272,6 +272,31 @@ async fn item_act(id: i64, action: String, until: Option<i64>) -> Result<serde_j
     .map_err(|e| e.to_string())?
 }
 
+/// The morning briefing for the main window's chat (#260), once per local day: `null` when it was already
+/// handed out today. Deterministic, from the list alone; it calls no model and the page never sends it to one.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn briefing_take() -> Result<Option<serde_json::Value>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let taken = open_store()?.briefing_take(&rules::LocalZone, now_secs()).map_err(|e| e.to_string())?;
+        Ok(taken.map(|b| briefing_json(&b)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(feature = "prototype")]
+fn briefing_json(b: &notify::Briefing) -> serde_json::Value {
+    let lines = |v: &[notify::BriefingLine]| -> Vec<serde_json::Value> {
+        v.iter().map(|l| serde_json::json!({ "item": l.item, "title": l.title, "reason": l.reason })).collect()
+    };
+    serde_json::json!({
+        "dueToday": lines(&b.due_today),
+        "overdue": lines(&b.overdue),
+        "nothing": if b.is_empty() { Some(notify::NOTHING_DUE) } else { None },
+    })
+}
+
 /// The officer's notification settings (#166).
 #[tauri::command]
 async fn notify_settings_get() -> Result<serde_json::Value, String> {
@@ -1155,6 +1180,8 @@ pub fn run() {
             rules_muted,
             rule_unmute,
             notify_settings_get,
+            #[cfg(feature = "prototype")]
+            briefing_take,
             notify_settings_set,
             notify_status,
             #[cfg(feature = "prototype")]
