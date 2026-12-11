@@ -439,3 +439,27 @@ fn the_briefing_and_the_morning_summary_count_the_same_stored_items() {
     let b = s.briefing_take(&ZONE, at(8, 7)).unwrap().unwrap();
     assert_eq!(summary.body, format!("{} things due today", b.due_today.len()));
 }
+
+/// The shell's `briefing_take` runs the rules pass before it reads (#260). Without it, a Mac that stayed awake
+/// across a period change shows last week's repeating to-do as overdue and the day is used up.
+#[test]
+fn the_briefing_after_the_rules_pass_lists_a_repeating_to_do_due_today_not_last_weeks_as_overdue() {
+    use companion_shell::rules::Every;
+    let build = |name: &str| {
+        let dir = tmp(name);
+        let mut s = open(&dir);
+        let id = add(&mut s, "k1", Some(at(7, 15)));
+        s.set_schedule(id, Every::Weekly, &ZONE, at(1, 8)).unwrap();
+        s.task_due_pass(&ZONE, at(7, 8)).unwrap();
+        s
+    };
+    let now = at(14, 8);
+    let mut stale = build("briefing-period-stale");
+    let b = stale.briefing_take(&ZONE, now).unwrap().unwrap();
+    assert!(b.due_today.is_empty() && b.overdue.len() == 1, "no pass: last week's item is overdue");
+    let mut fresh = build("briefing-period-fresh");
+    fresh.task_due_pass(&ZONE, now).unwrap();
+    let b = fresh.briefing_take(&ZONE, now).unwrap().unwrap();
+    assert_eq!(b.due_today.len(), 1, "this week's item is due today");
+    assert!(b.overdue.is_empty(), "last week's is expired, not overdue");
+}

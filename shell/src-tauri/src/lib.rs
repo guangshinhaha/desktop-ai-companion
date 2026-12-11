@@ -278,6 +278,9 @@ async fn item_act(id: i64, action: String, until: Option<i64>) -> Result<serde_j
 #[tauri::command]
 async fn briefing_take() -> Result<Option<serde_json::Value>, String> {
     tauri::async_runtime::spawn_blocking(|| {
+        // The rules first, as `items_list` does: a repeating to-do's item for today must exist before the
+        // read, and last week's must have expired, or the briefing lists it as overdue and the day is claimed.
+        rules::run_now();
         let taken = open_store()?.briefing_take(&rules::LocalZone, now_secs()).map_err(|e| e.to_string())?;
         Ok(taken.map(|b| briefing_json(&b)))
     })
