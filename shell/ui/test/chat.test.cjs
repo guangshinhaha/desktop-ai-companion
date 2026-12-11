@@ -169,7 +169,7 @@ test("a file that cannot be read says so plainly and sends nothing", async () =>
 // ---- a dropped file always answers (#286) ----
 
 const WAIT_DROP = "Wait until I have finished, then drop the file again.";
-const WAIT_LEVEL = "Wait until I have finished, then choose the classification again.";
+const WAIT_LEVEL = "Wait until I have finished. Your choice is kept, and the waiting document goes then.";
 const held = () => { let release; const gate = new Promise((r) => { release = r; }); return { gate, release }; };
 
 test("a drop with no paths says what happened", async () => {
@@ -283,11 +283,12 @@ test("a level picked while the document itself is being sent says nothing", asyn
   assert.equal(ui.status.textContent, "");
 });
 
-test("a level picked while a reply runs and a document waits is put back, so choosing it again works", async () => {
+test("a level picked while a reply runs and a document waits is kept, and the document goes at it when the reply ends", async () => {
   const { gate, release } = held();
   let n = 0;
+  const levels = [];
   // 1: the document's own send fails (it waits). 2: a typed reply, held. 3: the document again.
-  const { chat, ui } = setup({ send: async (c, m, on) => { n++; if (n === 1) return { ok: false, error: { message: "Could not send." } }; if (n === 2) await gate; on("Summary."); return { ok: true }; } });
+  const { chat, ui } = setup({ send: async (c, m, on) => { levels.push(c); n++; if (n === 1) return { ok: false, error: { message: "Could not send." } }; if (n === 2) await gate; on("Summary."); return { ok: true }; } });
   ui.select.value = "official-open";
   assert.equal(await chat.drop(["/tmp/minutes.docx"]), false);
   assert.equal(chat.state().pendingDoc, true);
@@ -295,13 +296,50 @@ test("a level picked while a reply runs and a document waits is put back, so cho
   const reply = chat.ask();
   ui.select.value = "personal";
   assert.equal(await chat.classificationChanged(), false);
-  assert.equal(ui.select.value, "official-open", "the refused level is put back");
+  assert.equal(ui.select.value, "personal", "the officer's choice is never lowered");
   assert.match(ui.status.textContent, new RegExp(WAIT_LEVEL));
   release();
   await reply;
-  ui.select.value = "personal"; // choosing it again now changes the select, so the document goes
-  assert.equal(await chat.classificationChanged(), true);
+  assert.deepEqual(levels, ["official-open", "official-open", "personal"], "the reply went at the old level, the waiting document at the chosen one");
   assert.equal(chat.state().pendingDoc, false);
+  assert.equal(ui.select.value, "personal");
+});
+
+test("a level raised while a reply runs and a document waits: the next typed message goes at it, even if the document's send fails", async () => {
+  const { gate, release } = held();
+  let n = 0;
+  const levels = [];
+  const { chat, ui } = setup({ send: async (c, m, on) => { levels.push(c); n++; if (n === 1 || n === 3) return { ok: false, error: { message: "Could not send." } }; if (n === 2) await gate; on("Ok."); return { ok: true }; } });
+  ui.select.value = "synthetic";
+  assert.equal(await chat.drop(["/tmp/minutes.docx"]), false);
+  ui.input.value = "hi";
+  const reply = chat.ask();
+  ui.select.value = "personal";
+  await chat.classificationChanged();
+  release();
+  await reply; // the waiting document goes at personal and fails: it still waits, with a line
+  assert.equal(chat.state().pendingDoc, true);
+  assert.notEqual(ui.status.textContent, "", "a waiting document is never silent");
+  ui.input.value = "my personal note";
+  await chat.ask();
+  assert.equal(levels[levels.length - 1], "personal", "text marked personal is never sent as made-up");
+});
+
+test("a level picked while a to-do is saved and a document waits: the document goes at it when the save ends", async () => {
+  const { gate, release } = held();
+  const t = todos({ reply: async () => { await gate; return { added: 1 }; } });
+  assert.equal(await t.chat.drop(["/tmp/minutes.docx"]), false); // no level: the document waits
+  t.ui.select.value = "official-open";
+  await t.say("send the made-up return tomorrow 3pm");
+  const adding = t.press("Add");
+  t.ui.select.value = "personal";
+  assert.equal(await t.chat.classificationChanged(), false);
+  assert.equal(t.ui.select.value, "personal");
+  release();
+  await adding;
+  for (let i = 0; i < 5; i++) await tick();
+  assert.deepEqual(t.calls.send, ["personal"], "the document went, at the chosen level");
+  assert.equal(t.chat.state().pendingDoc, false);
 });
 
 test("a drop refused while a to-do is saved does not come back after the next drop", async () => {
