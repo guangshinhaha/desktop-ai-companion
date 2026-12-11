@@ -279,6 +279,9 @@ fn store_access_words_are_plain_and_an_unknown_scope_says_so() {
     assert_eq!(access_words("openid https://example.com/auth/other"), "Sign-in, Other access");
     assert_eq!(access_words("openid email https://www.googleapis.com/auth/tasks"), "Sign-in and email address, Read and change tasks");
     assert_eq!(access_words("a b c"), "Other access");
+    // Google sends the email scope in its long form.
+    assert_eq!(access_words("openid https://www.googleapis.com/auth/userinfo.email"), "Sign-in and email address");
+    assert_eq!(access_words("https://www.googleapis.com/auth/userinfo.email"), "Email address");
 }
 
 #[test]
@@ -426,6 +429,22 @@ fn oauth_an_idle_connection_cannot_stall_the_real_redirect() {
 }
 
 #[test]
+fn oauth_a_browser_sized_request_gets_its_reply_and_no_reset() {
+    for _ in 0..25 {
+        let (port, h) = listening("right", Duration::from_secs(10));
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        // Request line first, headers a moment later, as a browser's can arrive.
+        write!(s, "GET /?code=good&state=right HTTP/1.1\r\n").unwrap();
+        s.flush().unwrap();
+        write!(s, "Host: 127.0.0.1\r\nCookie: {}\r\nAccept: */*\r\n\r\n", "x".repeat(1200)).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).expect("the reply arrives without a connection reset");
+        assert!(out.contains("200") && out.contains("Signed in"), "{out}");
+        assert_eq!(h.join().unwrap(), Ok(Redirect::Code("good".into())));
+    }
+}
+
+#[test]
 fn oauth_cancel_at_the_provider_ends_the_sign_in_at_once() {
     let (port, h) = listening("right", Duration::from_secs(10));
     get(port, "/?error=access_denied&state=right");
@@ -541,6 +560,45 @@ fn signin_a_token_reply_that_redirects_fails_with_nothing_stored() {
     f.set(|st| st.mode = TokenMode::Redirects);
     assert!(matches!(sign(&f, &mut s, &v, "ana@example.com", Label::Personal), Err(ConnectError::Provider(_))));
     assert_eq!(count(&d, "SELECT count(*) FROM connections"), 0);
+    assert!(v.ids().unwrap().is_empty());
+}
+
+/// A vault that cannot be written, like a locked or denied keychain.
+struct DeniedVault;
+impl TokenVault for DeniedVault {
+    fn add(&self, _: &str, _: &Secret) -> Result<(), connectors::vault::VaultError> {
+        Err(connectors::vault::VaultError::Failed)
+    }
+    fn get(&self, _: &str) -> Result<Option<Secret>, connectors::vault::VaultError> {
+        Ok(None)
+    }
+    fn delete(&self, _: &str) -> Result<(), connectors::vault::VaultError> {
+        Ok(())
+    }
+    fn ids(&self) -> Result<Vec<String>, connectors::vault::VaultError> {
+        Ok(vec![])
+    }
+}
+
+#[test]
+fn signin_a_vault_that_cannot_be_written_still_ends_the_grant() {
+    let d = tmp("signin-vault-denied");
+    let f = fake();
+    let mut s = open(&d);
+    assert_eq!(sign(&f, &mut s, &DeniedVault, "ana@example.com", Label::Personal), Err(ConnectError::Vault));
+    assert_eq!(f.revoked(), [REFRESH], "the refresh token is dropped, so this is the only chance to end it");
+    assert_eq!(count(&d, "SELECT count(*) FROM connections"), 0);
+}
+
+#[test]
+fn signin_a_store_that_cannot_be_read_still_ends_the_grant() {
+    let d = tmp("signin-store-broken");
+    let f = fake();
+    let mut s = open(&d);
+    let v = MemoryVault::new();
+    side(&d).execute_batch("DROP TABLE connections").unwrap();
+    assert_eq!(sign(&f, &mut s, &v, "ana@example.com", Label::Personal), Err(ConnectError::Store));
+    assert_eq!(f.revoked(), [REFRESH]);
     assert!(v.ids().unwrap().is_empty());
 }
 
@@ -689,6 +747,21 @@ fn disconnect_removes_the_row_the_vault_item_and_what_came_from_the_account() {
     assert_eq!(count(&x.d, &format!("SELECT count(*) FROM items WHERE account = '{0}' OR dedupe_key LIKE '%{0}%'", x.b)), 1);
     assert_eq!(count(&x.d, "SELECT count(*) FROM item_events WHERE item NOT IN (SELECT id FROM items WHERE title = '')"), 2, "the other items keep their history");
     assert_eq!(events(&x.s).last().unwrap(), "connector_removed");
+    x.s.verify_audit().unwrap();
+}
+
+#[test]
+fn disconnect_also_deletes_a_repeating_series_made_from_the_accounts_to_do() {
+    use companion_shell::rules::{Every, FixedZone};
+    let zone = FixedZone(8 * 3600);
+    let at = |days: i64| 1_800_000_000 + days * 86_400;
+    let mut x = setup("disc-series");
+    let todo = x.s.upsert_item(&item("MARKER-TASK-TEXT", &format!("todo:gtasks:{}:t9", x.a), Some(&x.a)), Via::Sync, at(0)).unwrap();
+    x.s.set_schedule(todo, Every::Weekly, &zone, at(0)).unwrap();
+    connectors::disconnect(&mut x.s, &x.v, &x.f.endpoints(), &x.a, at(1)).unwrap();
+    x.s.task_due_pass(&zone, at(15)).unwrap();
+    assert_eq!(count(&x.d, "SELECT count(*) FROM rule_state WHERE schedule LIKE '%MARKER-TASK-TEXT%'"), 0, "the series is gone");
+    assert_eq!(count(&x.d, "SELECT count(*) FROM items WHERE title LIKE '%MARKER-TASK-TEXT%'"), 0, "no item carries the text, before or after");
     x.s.verify_audit().unwrap();
 }
 

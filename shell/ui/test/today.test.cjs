@@ -505,6 +505,22 @@ test("disconnect needs a second press, and Cancel calls nothing", async () => {
   assert.ok(!t.box.textContent.includes("ana@example.com"), "the row is gone once the accounts are read again");
 });
 
+test("while a disconnect runs the row says so and offers no Cancel", async () => {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const t = await setup([], { main: true, view: TWO(), disconnect: async () => { await held; return { deleted: 1, revoked: true }; } });
+  await t.view("Settings");
+  await t.press("ana@example.com", "Disconnect");
+  const pending = t.press("ana@example.com", "Disconnect and delete");
+  await tick();
+  const row = t.item("ana@example.com").textContent;
+  assert.ok(row.includes("Disconnecting"), row);
+  assert.ok(!row.includes("Cancel") && !row.includes("Disconnect and delete"), row);
+  assert.equal(t.calls.disconnect.length, 1);
+  release();
+  await pending;
+});
+
 test("a disconnect Google could not revoke says where to remove access", async () => {
   const t = await setup([], { main: true, view: TWO(), disconnect: async () => ({ deleted: 2, revoked: false }) });
   await t.view("Settings");

@@ -54,7 +54,10 @@ pub fn valid_connection_id(id: &str) -> bool {
 
 /// The granted scopes in plain words, for Settings. An unknown scope reads "Other access".
 pub fn access_words(scopes: &str) -> String {
-    let has = |s: &str| scopes.split_whitespace().any(|x| x == s);
+    // Google returns the email scope in its long form.
+    let has = |s: &str| {
+        scopes.split_whitespace().any(|x| x == s || (s == "email" && x == "https://www.googleapis.com/auth/userinfo.email"))
+    };
     let mut words: Vec<&str> = match (has("openid"), has("email")) {
         (true, true) => vec!["Sign-in and email address"],
         (true, false) => vec!["Sign-in"],
@@ -64,7 +67,7 @@ pub fn access_words(scopes: &str) -> String {
     let mut other = false;
     for s in scopes.split_whitespace() {
         match s {
-            "openid" | "email" => {}
+            "openid" | "email" | "https://www.googleapis.com/auth/userinfo.email" => {}
             "https://www.googleapis.com/auth/gmail.readonly" => words.push("Read mail"),
             "https://www.googleapis.com/auth/calendar.events.readonly" => words.push("Read calendar events"),
             "https://www.googleapis.com/auth/tasks" => words.push("Read and change tasks"),
@@ -225,11 +228,29 @@ impl Store {
         if !exists {
             return Err(StoreError::Db("no such connection".into()));
         }
-        let derived: Vec<i64> = {
+        let mut derived: Vec<i64> = {
             let mut st = tx.prepare("SELECT id FROM items WHERE account = ?1 OR dedupe_key LIKE '%:' || ?1 || ':%'")?;
             let ids = st.query_map([id], |r| r.get(0))?;
             ids.collect::<std::result::Result<_, _>>()?
         };
+        // A derived to-do set to repeat copied its title into a series and makes new period items from it:
+        // the series goes, and so does every item it made (decision 0017 section 6.1).
+        let mut next = 0;
+        while next < derived.len() {
+            let subject = format!("todo:{}", derived[next]);
+            next += 1;
+            tx.execute("DELETE FROM rule_state WHERE subject = ?1", [&subject])?;
+            let made: Vec<i64> = {
+                let mut st = tx.prepare("SELECT id FROM items WHERE dedupe_key LIKE 'due:' || ?1 || ':%'")?;
+                let ids = st.query_map([&subject], |r| r.get(0))?;
+                ids.collect::<std::result::Result<_, _>>()?
+            };
+            for m in made {
+                if !derived.contains(&m) {
+                    derived.push(m);
+                }
+            }
+        }
         for item in &derived {
             // `purged_at` first: an item's history can be deleted only once it is set.
             tx.execute(
