@@ -33,7 +33,7 @@
   const PROTOTYPE_NOTICE = "Prototype: use made-up data only.";
   // What a dropped file answers when it cannot go ahead (#286). A drop is never met with silence.
   const WAIT_DROP = "Wait until I have finished, then drop the file again.";
-  const WAIT_LEVEL = "Wait until I have finished, then choose the classification again.";
+  const WAIT_LEVEL = "Wait until I have finished. Your choice is kept, and the waiting document goes then.";
   const NO_PATHS = "I could not read what you dropped. Drop a .docx, .pdf or .txt file.";
   const ONE_AT_A_TIME = "Drop one document at a time.";
   const NO_LISTEN = "Dropping files does not work in this window right now.";
@@ -75,7 +75,7 @@
     let turns = []; // what the officer sees: { role, text }
     let pendingDoc = null; // a dropped document not yet sent
     let busy = false;
-    let level = ui.select.value; // the level last accepted, put back in the select when a change is refused
+    let levelDeferred = false; // a level was chosen while something ran and a document waited: send it when that ends
     let sendingDoc = false; // the waiting document is the one being sent now
     let note = null; // a line to put back when what is running ends, which would otherwise wipe it (#286)
     let opened = false;
@@ -191,6 +191,13 @@
       if (!now.includes(text)) say(now ? `${now} ${text}` : text, true);
     }
 
+    /** What ran has ended. A document that waited for the level the officer chose meanwhile goes now, at that level. */
+    async function resumeDoc() {
+      if (!levelDeferred) return;
+      levelDeferred = false;
+      if (pendingDoc && classification()) await sendDoc();
+    }
+
     // One turn. `label` is what the officer sees for their side; `content` is what is sent.
     async function turn(content, label) {
       if (busy) return false;
@@ -198,7 +205,6 @@
         say("Choose a classification for this chat first. Nothing was sent.", true);
         return false;
       }
-      level = classification();
       busy = true;
       state("working");
       say("");
@@ -225,6 +231,7 @@
         draw();
         say((r.error && r.error.message) || "Could not send that. Your text is still here. Try again.", true);
         settleNote();
+        if (!sendingDoc) await resumeDoc();
         return false;
       }
       settleNote();
@@ -238,6 +245,7 @@
         draw();
         if (opts.onTodoAdded) opts.onTodoAdded();
       }
+      if (!sendingDoc) await resumeDoc();
       return true;
     }
 
@@ -299,6 +307,7 @@
       const failed = unfinished ? `The run did not finish. ${CHECK_APP} Reason: ${r.message}` : r.message || "The task could not be started.";
       turns.push({ role: "assistant", text: (r.ok ? `Finished with outcome: ${lastRequest.outcome}.` : failed) + extra });
       draw();
+      await resumeDoc();
     }
 
     // Asks for the officer's name if it is not known, then each input in turn. Nothing is defaulted
@@ -451,6 +460,7 @@
         busy = false;
         clearNote();
         say("Could not add that. Try again.", true);
+        await resumeDoc();
         return false;
       }
       busy = false;
@@ -458,6 +468,7 @@
       if (r.duplicate) {
         flow = { kind: "todo_duplicate", title, due: f.due, dated: true };
         reply("You already have this.");
+        await resumeDoc();
         return true;
       }
       flow = null;
@@ -465,6 +476,7 @@
       lastRequest = { path: "todo", state: "added", date };
       reply(`Added: ${title}, ${date || "no date"}.`);
       if (opts.onTodoAdded) opts.onTodoAdded();
+      await resumeDoc();
       return true;
     }
 
@@ -656,6 +668,7 @@
         if (!paths || !paths.length) { say(NO_PATHS, true); return false; }
         if (paths.length > 1) { say(ONE_AT_A_TIME, true); return false; }
         pendingDoc = null; // a new drop replaces a document still waiting for a level
+        levelDeferred = false;
         const name = String(paths[0]).split(/[\\/]/).filter(Boolean).pop() || "the file";
         // Reading can take a while for a PDF, so the window says so at once. Busy until the text is read.
         busy = true;
@@ -682,14 +695,15 @@
       /** The classification changed. A waiting document goes now. While a read or a reply runs, nothing changes on screen. */
       async classificationChanged() {
         if (busy) {
-          if (sendingDoc) { level = classification(); return false; } // the document is on its way: nothing waits
+          if (sendingDoc) return false; // the document is on its way: nothing waits
+          // The officer's choice is kept, never lowered.
           if (pendingDoc) {
-            ui.select.value = level; // put the old level back, so choosing the new one again is a change
+            levelDeferred = true;
             refuse(WAIT_LEVEL);
-          } else level = classification();
+          }
           return false;
         }
-        level = classification();
+        levelDeferred = false;
         say("");
         if (pendingDoc && classification()) return sendDoc();
         return false;
