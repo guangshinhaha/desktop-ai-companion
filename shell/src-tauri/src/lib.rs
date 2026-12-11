@@ -5,6 +5,8 @@
 
 pub mod approval;
 pub mod card;
+#[cfg(feature = "prototype")]
+pub mod connectors;
 pub mod chat;
 pub mod csv;
 pub mod executor;
