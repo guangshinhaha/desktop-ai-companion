@@ -41,6 +41,9 @@ url = "2"
 libc = "0.2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 pdf-extract = "0.12.1"
+# The public feed (#181, prototype build). Both are already in Cargo.lock through Tauri, so no new package.
+quick-xml = "0.42"
+time = { version = "0.3", default-features = false, features = ["parsing"] }
 
 # The wake observer (#164) and the notification centre (#166). All are already in Cargo.lock; app-kit's default features stay off so
 # nothing new is pulled in.
