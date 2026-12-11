@@ -21,7 +21,7 @@
    * last read it, and its `{ done, total }`. `caught()`: the assistant just added a to-do; the next list marks
    * the rows it has not shown before.
    */
-  function createPanel(doc, now = () => new Date()) {
+  function createPanel(doc, now = () => new Date(), makeOrb) {
     const avatar = doc.querySelector("[data-panel] .avatar");
     const status = doc.querySelector("[data-panel-status]");
     const bar = doc.querySelector("[data-panel-progress]");
@@ -32,6 +32,16 @@
     let catching = false;
     let drawn = null; // what is on screen, as a string, so an unchanged list is not redrawn mid-animation
 
+    // A 20 px thinking orb (#269) beside "Working". Setting the status text removes it, so it is put back each time.
+    let orb = null;
+    if (makeOrb) {
+      try {
+        orb = makeOrb("working", 20, "Working");
+      } catch (e) {
+        orb = null; // the status is words first; no orb is not an error
+      }
+    }
+
     const mood = (m) => avatar.setAttribute("data-mood", m);
     avatar.addEventListener("animationend", () => {
       if (avatar.getAttribute("data-mood") === "happy") mood("idle");
@@ -41,6 +51,16 @@
       const working = name === "working";
       status.textContent = working ? "Working" : "Ready";
       status.setAttribute("data-state", working ? "working" : "ready");
+      if (orb) {
+        try {
+          if (working) {
+            status.append(orb.el);
+            orb.start();
+          } else orb.stop();
+        } catch (e) {
+          // a failed picture never changes the status
+        }
+      }
       if (send) {
         if (working) send.setAttribute("disabled", "");
         else send.removeAttribute("disabled");

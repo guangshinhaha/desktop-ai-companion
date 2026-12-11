@@ -75,6 +75,10 @@ nav button[aria-pressed="true"]:focus-visible { box-shadow: var(--shadow-card), 
 #log p[data-role="assistant"] { position: relative; align-self: flex-start; margin-left: 40px; background: var(--raised); box-shadow: var(--shadow-card); }
 #log p[data-role="assistant"]::before { content: ""; position: absolute; top: 0; left: -40px; width: 28px; height: 28px; background-image: url("character/memo-idle.svg"); background-repeat: no-repeat; background-size: contain; }
 #log p[data-role="user"] { align-self: flex-end; background: var(--bubble-user); color: var(--on-accent); }
+/* The thinking orb (#269): ink is the text colour token, so light and dark follow it. */
+canvas[data-orb] { display: block; flex: none; color: var(--text-secondary); }
+canvas[data-orb="64"] { width: 64px; height: 64px; }
+canvas[data-orb="20"] { width: 20px; height: 20px; }
 #log p[data-pending]:empty::after { content: "Thinking…"; color: var(--text-secondary); }
 #status { margin: 0; padding: var(--gap-s) 0 0; color: var(--text-secondary); }
 #status:empty { display: none; }
