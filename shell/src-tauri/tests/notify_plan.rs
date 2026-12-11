@@ -274,3 +274,121 @@ fn click_payload_is_item_id() {
 fn canvas_url_for_item() {
     assert_eq!(companion_shell::notify::canvas_url_for_item(42), "index.html#item=42");
 }
+
+// MARK: the morning briefing (#260)
+
+use std::collections::BTreeMap;
+
+fn brief(items: &[PlanItem], snoozes: &[(i64, u32)], now: i64) -> Briefing {
+    briefing(items, &snoozes.iter().copied().collect::<BTreeMap<_, _>>(), &ZONE, now)
+}
+
+fn reasons(lines: &[BriefingLine]) -> Vec<(String, String)> {
+    lines.iter().map(|l| (l.title.clone(), l.reason.clone())).collect()
+}
+
+#[test]
+fn the_briefing_lists_due_and_overdue_items_each_with_its_reason() {
+    let items = [
+        todo(1, "Send the made-up report", Some(at(9, 15, 0))),
+        todo(2, "Book the made-up room", Some(at(9, 9, 30))),
+        todo(3, "Renew the made-up pass", Some(at(8, 8, 0))),
+        todo(4, "Called back twice", Some(at(9, 12, 0))),
+        todo(5, "Next week", Some(at(16, 12, 0))),
+        todo(6, "No date", None),
+    ];
+    let b = brief(&items, &[(4, 2), (3, 3), (1, 1)], at(9, 8, 0));
+    assert_eq!(
+        reasons(&b.due_today),
+        [
+            ("Book the made-up room".to_string(), "due today 9:30am".to_string()),
+            ("Called back twice".to_string(), "due today 12pm, snoozed twice".to_string()),
+            ("Send the made-up report".to_string(), "due today 3pm".to_string()),
+        ]
+    );
+    assert_eq!(reasons(&b.overdue), [("Renew the made-up pass".to_string(), "due 8 Dec, snoozed 3 times".to_string())]);
+}
+
+#[test]
+fn an_item_due_earlier_today_stays_under_due_today() {
+    let b = brief(&[todo(1, "Already past", Some(at(9, 7, 0)))], &[], at(9, 8, 0));
+    assert_eq!(b.due_today.len(), 1);
+    assert!(b.overdue.is_empty());
+}
+
+#[test]
+fn done_snoozed_proposed_and_closed_items_follow_the_planner() {
+    let snoozed = PlanItem { state: State::Snoozed, snooze_until: Some(at(10, 9, 0)), ..todo(1, "Snoozed", Some(at(9, 14, 0))) };
+    let proposed = PlanItem { state: State::Proposed, ..todo(2, "Proposed", Some(at(9, 14, 0))) };
+    let done = PlanItem { state: State::Done, ..todo(3, "Done", Some(at(9, 14, 0))) };
+    let b = brief(&[snoozed, proposed, done], &[], at(9, 8, 0));
+    assert_eq!(b.due_today.iter().map(|l| l.item).collect::<Vec<_>>(), [1]);
+}
+
+#[test]
+fn an_empty_day_is_exactly_nothing_due_today() {
+    let b = brief(&[todo(1, "Later", Some(at(10, 9, 0))), todo(2, "No date", None)], &[], at(9, 8, 0));
+    assert!(b.is_empty());
+    assert_eq!(NOTHING_DUE, "Nothing due today");
+}
+
+/// The summary body the planner would send for `day`, as the count it states.
+fn summary_count(items: &[PlanItem], day: u32, now: i64) -> usize {
+    let p = run(items, now);
+    match p.iter().find(|p| p.id == format!("summary:2026-12-{day:02}")) {
+        None => 0,
+        Some(s) if s.body == "1 thing due today" => 1,
+        Some(s) => s.body.split(' ').next().unwrap().parse().unwrap(),
+    }
+}
+
+#[test]
+fn the_briefing_and_the_morning_summary_never_disagree_on_what_is_due() {
+    // A made-up generator, fixed seed, so a failure repeats. Mixes singles with grouped subjects.
+    let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
+    let mut next = move |n: u64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    for round in 0..200 {
+        let count = next(9) as i64;
+        let items: Vec<PlanItem> = (1..=count)
+            .map(|id| {
+                let due = match next(4) {
+                    0 => None,
+                    _ => Some(at(7 + next(5) as u32, next(24) as u32, next(60) as u32)),
+                };
+                match next(3) {
+                    0 => group_item(id, [Kind::Unfinished, Kind::NeedsCheck, Kind::TaskDue][next(3) as usize], due),
+                    _ => todo(id, "Made-up item", due),
+                }
+            })
+            .collect();
+        // Monday to Friday, before the 09:00 summary, so the planner has a summary to compare.
+        let day = 7 + next(5) as u32;
+        let now = at(day, 6, 0);
+        let b = brief(&items, &[], now);
+        assert_eq!(b.due_today.len(), summary_count(&items, day, now), "round {round}: {items:?}");
+    }
+}
+
+#[test]
+fn the_briefing_code_reaches_no_model_no_network_and_no_timer() {
+    // The functions are pure (above) and the store method reads rows. Pin that nothing else gets in.
+    let notify = include_str!("../src/notify.rs");
+    let store = include_str!("../src/store/notify.rs");
+    let span = |src: &'static str, from: &str, to: &str| -> &'static str {
+        let a = src.find(from).expect(from);
+        &src[a..a + src[a..].find(to).expect(to)]
+    };
+    let spans = [
+        span(notify, "/// What the briefing says when nothing is due.", "/// What should be pending now"),
+        span(store, "pub fn briefing_take", "/// One write transaction: counts"),
+    ];
+    for src in spans {
+        assert!(src.contains("fn briefing"), "the span moved; fix this test");
+        for banned in ["chat::", "model", "ureq", "reqwest", "TcpStream", "thread", "sleep", "Instant", "SystemTime", "interval", "now_secs"] {
+            assert!(!src.contains(banned), "the briefing code mentions {banned}");
+        }
+    }
+}

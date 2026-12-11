@@ -386,3 +386,56 @@ fn opening_twice_keeps_the_ledger_column_once() {
         1
     );
 }
+
+// MARK: the morning briefing (#260)
+
+#[test]
+fn the_briefing_is_handed_out_once_a_day() {
+    let dir = tmp("briefing-once");
+    let mut s = open(&dir);
+    add(&mut s, "k1", Some(at(8, 15)));
+    let first = s.briefing_take(&ZONE, at(8, 8)).unwrap().expect("the first open of the day gets it");
+    assert_eq!(first.due_today.len(), 1);
+    assert_eq!(first.due_today[0].reason, "due today 3pm");
+    assert!(s.briefing_take(&ZONE, at(8, 9)).unwrap().is_none(), "the second open does not repeat it");
+    assert!(s.briefing_take(&ZONE, at(8, 23)).unwrap().is_none(), "nor late the same evening");
+    let next = s.briefing_take(&ZONE, at(9, 8)).unwrap().expect("the next day gets its own");
+    assert!(next.due_today.is_empty() && next.overdue.len() == 1, "{next:?}");
+    // A second store on the same file, as a second window would hold, sees the claim.
+    let mut other = open(&dir);
+    assert!(other.briefing_take(&ZONE, at(9, 8)).unwrap().is_none());
+}
+
+#[test]
+fn an_empty_list_still_uses_up_the_day_and_says_nothing_due() {
+    let dir = tmp("briefing-empty");
+    let mut s = open(&dir);
+    let b = s.briefing_take(&ZONE, at(8, 8)).unwrap().expect("a briefing, even when empty");
+    assert!(b.is_empty());
+    assert!(s.briefing_take(&ZONE, at(8, 9)).unwrap().is_none());
+}
+
+#[test]
+fn the_briefing_counts_snoozes_from_the_item_history() {
+    let dir = tmp("briefing-snooze");
+    let mut s = open(&dir);
+    let id = add(&mut s, "k1", Some(at(8, 15)));
+    s.apply(id, ItemEvent::Snooze { until: at(8, 9) }, Via::Shell, None, at(7, 9)).unwrap();
+    s.apply(id, ItemEvent::Wake, Via::Shell, None, at(8, 9)).unwrap();
+    s.apply(id, ItemEvent::Snooze { until: at(8, 12) }, Via::Shell, None, at(8, 9)).unwrap();
+    let b = s.briefing_take(&ZONE, at(8, 10)).unwrap().unwrap();
+    assert_eq!(b.due_today[0].reason, "due today 3pm, snoozed twice");
+}
+
+#[test]
+fn the_briefing_and_the_morning_summary_count_the_same_stored_items() {
+    let dir = tmp("briefing-agree");
+    let mut s = open(&dir);
+    add(&mut s, "k1", Some(at(8, 15)));
+    add(&mut s, "k2", Some(at(8, 11)));
+    add(&mut s, "k3", Some(at(9, 11)));
+    let run = s.notify_plan(&ZONE, at(8, 7)).unwrap();
+    let summary = run.planned.iter().find(|p| p.id == "summary:2026-12-08").expect("a summary");
+    let b = s.briefing_take(&ZONE, at(8, 7)).unwrap().unwrap();
+    assert_eq!(summary.body, format!("{} things due today", b.due_today.len()));
+}

@@ -83,6 +83,14 @@ fn the_card_commands_exist_only_in_the_prototype_build() {
 }
 
 #[test]
+fn the_briefing_command_exists_only_in_the_prototype_build() {
+    let at = LIB.find("async fn briefing_take(").expect("briefing_take");
+    let attrs: Vec<&str> = LIB[..at].lines().rev().take(3).collect();
+    assert!(attrs.iter().any(|l| l.contains("cfg(feature = \"prototype\")")), "briefing_take must be cfg-gated");
+    assert!(LIB.contains("#[cfg(feature = \"prototype\")]\n            briefing_take"));
+}
+
+#[test]
 fn the_officer_canvas_functions_are_not_reshaped() {
     // Their bodies still act only on the canvas label.
     for name in ["open_canvas_at", "toggle_canvas", "close_canvas", "expand_canvas"] {
