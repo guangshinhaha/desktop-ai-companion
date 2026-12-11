@@ -10,7 +10,7 @@ import type { LogEvent } from "../../model-adapter/src/log.ts";
 import { mockRoute } from "../../model-adapter/src/route.ts";
 import { directChat } from "./chat-adapter.ts";
 import { decodeLine, FramingError, LineSplitter } from "./framing.ts";
-import { splitProposals } from "./propose.ts";
+import { replyParts } from "./turn.ts";
 
 const DEFAULT_IDLE_MS = 300_000;
 
@@ -68,14 +68,17 @@ async function handle(line: Buffer): Promise<void> {
     const p = isObject(body.params) ? body.params : {};
     if (knownLevel(config.gate, p.classification)) ev.classification = p.classification;
     if (Array.isArray(p.messages)) ev.messages = p.messages.length;
+    // Absent is an ordinary turn; `true` is a discussion of a quoted article (#181); anything else is refused.
+    if (p.discuss !== undefined && p.discuss !== true) throw new BadRequestError("discuss must be true or absent");
+    const discuss = p.discuss === true;
     const req: ChatRequest = { classification: p.classification, model: p.model, messages: p.messages };
     const valid = adapter.validate(req); // the ceiling is checked here, before the route is touched
     if (typeof p.model === "string" && config.models.includes(p.model)) ev.model = p.model;
     else if (p.model === undefined) ev.model = config.models[0]!;
     // Called outside the route's try: a ceiling or request error is thrown by the call itself.
-    const reply = chatAdapter.chat(valid.messages, p.classification as string, new AbortController().signal);
+    const parts = replyParts(chatAdapter, valid.messages, p.classification as string, new AbortController().signal, discuss);
     try {
-      for await (const part of splitProposals(reply)) {
+      for await (const part of parts) {
         if ("text" in part) {
           ev.replyBytes += Buffer.byteLength(part.text);
           await send({ id, text: part.text });

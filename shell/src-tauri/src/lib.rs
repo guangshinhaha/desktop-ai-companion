@@ -167,6 +167,13 @@ fn close_canvas(app: AppHandle) {
     }
 }
 
+/// The one local service process, shared by chat and discussions, started on the first turn.
+#[cfg(feature = "prototype")]
+fn prototype_service() -> &'static service::StdioService {
+    static SERVICE: std::sync::OnceLock<service::StdioService> = std::sync::OnceLock::new();
+    SERVICE.get_or_init(service::StdioService::prototype)
+}
+
 /// Chat turn (#31). Chunks stream to the canvas over `on_event`; the full reply is not returned. The result
 /// is `{"proposed": {"id", "title"}}` when the reply suggested a new to-do, else `{"proposed": null}` (#170).
 /// The error is plain words for the officer, with a kind the canvas can branch on.
@@ -181,10 +188,7 @@ async fn chat_send(
         // The prototype talks to its own local process over stdin and stdout. The officer build uses the
         // service at COMPANION_SERVICE_URL.
         #[cfg(feature = "prototype")]
-        let service = {
-            static SERVICE: std::sync::OnceLock<service::StdioService> = std::sync::OnceLock::new();
-            SERVICE.get_or_init(service::StdioService::prototype)
-        };
+        let service = prototype_service();
         #[cfg(not(feature = "prototype"))]
         let service = &chat::HttpService::from_env().map_err(|e| e.to_json())?;
         let mut store = open_store().map_err(|_| chat::SendError::NotSaved.to_json())?;
@@ -194,6 +198,30 @@ async fn chat_send(
         let proposed = chat::chat_turn(service, &mut store, &classification, &messages, now, &mut on_text).map_err(|e| e.to_json())?;
         usage::Tally::device().note(usage::Event::ChatRequest);
         Ok(serde_json::json!({ "proposed": proposed.map(|(id, title)| serde_json::json!({ "id": id, "title": title })) }))
+    })
+    .await
+    .map_err(|_| chat::SendError::ReplyFailed.to_json())?
+}
+
+/// A turn of a discussion about an update card (#181). The page sends the card's id and the discussion so far;
+/// the classification and the article's text come from the store. Chunks stream over `on_event`. No tools
+/// and no to-do suggestions: the service is asked in discuss mode and any suggestion is dropped.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn chat_discuss(
+    item: i64,
+    messages: serde_json::Value,
+    on_event: tauri::ipc::Channel<serde_json::Value>,
+) -> Result<serde_json::Value, serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let service = prototype_service();
+        let mut store = open_store().map_err(|_| chat::SendError::NotSaved.to_json())?;
+        let mut on_text = |t: &str| {
+            let _ = on_event.send(serde_json::json!({ "text": t }));
+        };
+        chat::discuss_turn(service, &mut store, item, &messages, now_secs(), &mut on_text).map_err(|e| e.to_json())?;
+        usage::Tally::device().note(usage::Event::ChatRequest);
+        Ok(serde_json::json!({ "proposed": null }))
     })
     .await
     .map_err(|_| chat::SendError::ReplyFailed.to_json())?
@@ -1178,6 +1206,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             close_canvas,
             chat_send,
+            #[cfg(feature = "prototype")]
+            chat_discuss,
             chat_attach,
             profile_info,
             expand_canvas,
