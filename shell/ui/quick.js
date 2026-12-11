@@ -92,9 +92,10 @@
       open.addEventListener("click", () => {
         Promise.resolve(invoke("approval_show")).catch(() => {});
       });
-      card.append(el("h3", "Approval needed"));
+      // The button comes first, so it is never scrolled out of view under the details.
+      card.append(el("h3", "Approval needed"), open);
       if (a.unknown) card.append(el("p", "The recording could not tell whether this step commits, so it is treated as one that does."));
-      card.append(list, open);
+      card.append(list);
       return card;
     }
 
