@@ -327,14 +327,15 @@
       draw();
     }
 
-    /** True when `next` is `prev` edited: they share at least half of the shorter one at the start and end. */
+    /** True when `next` is `prev` edited: they share at least half of the longer one at the start and end. The longer
+     *  one, so a key over a selected line ("r" over "remind me to pay the bill") is a replacement, not an edit. */
     function stillEdit(prev, next) {
       if (!prev || !next) return true; // an emptied line is handled below
       let a = 0;
       while (a < prev.length && a < next.length && prev[a] === next[a]) a++;
       let b = 0;
       while (b < prev.length - a && b < next.length - a && prev[prev.length - 1 - b] === next[next.length - 1 - b]) b++;
-      return a + b >= Math.min(prev.length, next.length) / 2;
+      return a + b >= Math.max(prev.length, next.length) / 2;
     }
 
     function key(e) {

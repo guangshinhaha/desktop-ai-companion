@@ -413,6 +413,28 @@ test("a picked date does not carry over to a line that replaces the old one", as
   assert.ok(p.button("Set") || p.buttons().length, "the panel asks for a date");
 });
 
+// Two "remind me to" lines share their opening, so only the replacement itself tells them apart (review round 2).
+const PICKED = { line: "remind me to pay the bill", from: "picked", due: at(2026, 11, 4, 15, 0) };
+
+test("a picked date does not carry over when one remind-me line is typed over another", async () => {
+  const p = await open({ draft: PICKED });
+  assert.match(p.words(), /Fri 4 Dec, 3:00 pm/, "the pick came back");
+  assert.ok(p.$("line").allSelected, "the saved line is selected, so typing replaces it");
+  for (const ch of "remind me to call the plumber") keyed(p.$("line"), ch);
+  await settle();
+  assert.doesNotMatch(p.words(), /Fri 4 Dec/, "the old date is gone");
+  await p.press("Enter");
+  assert.equal(p.rust.added.length, 0, "nothing was added with the old date");
+});
+
+test("a picked date does not carry over when one remind-me line is pasted over another", async () => {
+  const p = await open({ draft: PICKED });
+  await p.type("remind me to call the plumber");
+  assert.doesNotMatch(p.words(), /Fri 4 Dec/, "the old date is gone");
+  await p.press("Enter");
+  assert.equal(p.rust.added.length, 0, "nothing was added with the old date");
+});
+
 test("a picked date stays while the same line is edited", async () => {
   const p = await open();
   await p.type("pay bill tomorrow at 3");
