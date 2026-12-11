@@ -34,6 +34,7 @@
   // What a dropped file answers when it cannot go ahead (#286). A drop is never met with silence.
   const WAIT_DROP = "Wait until I have finished, then drop the file again.";
   const WAIT_LEVEL = "Wait until I have finished. Your choice is kept, and the waiting document goes then.";
+  const DOC_HELD = "The waiting document has not gone. Drop it again to send it.";
   const NO_PATHS = "I could not read what you dropped. Drop a .docx, .pdf or .txt file.";
   const ONE_AT_A_TIME = "Drop one document at a time.";
   const NO_LISTEN = "Dropping files does not work in this window right now.";
@@ -192,10 +193,15 @@
     }
 
     /** What ran has ended. A document that waited for the level the officer chose meanwhile goes now, at that level. */
-    async function resumeDoc() {
+    async function resumeDoc(ok = true) {
       if (!levelDeferred) return;
       levelDeferred = false;
-      if (pendingDoc && classification()) await sendDoc();
+      if (!pendingDoc || !classification()) return;
+      if (ok) { await sendDoc(); return; }
+      // What ran failed. Its error stays on screen; the document does not go over it.
+      note = null;
+      const rest = ui.status.textContent.replace(WAIT_LEVEL, "").trim();
+      say(rest ? `${rest} ${DOC_HELD}` : DOC_HELD, true);
     }
 
     // One turn. `label` is what the officer sees for their side; `content` is what is sent.
@@ -231,7 +237,6 @@
         draw();
         say((r.error && r.error.message) || "Could not send that. Your text is still here. Try again.", true);
         settleNote();
-        if (!sendingDoc) await resumeDoc();
         return false;
       }
       settleNote();
@@ -245,7 +250,6 @@
         draw();
         if (opts.onTodoAdded) opts.onTodoAdded();
       }
-      if (!sendingDoc) await resumeDoc();
       return true;
     }
 
@@ -261,6 +265,13 @@
     async function chatPath(text) {
       const ok = await turn(text, text);
       lastRequest = chatRequest(ok);
+      return ok;
+    }
+
+    /** A chat turn that stands on its own: the waiting document goes after it, once its own request is recorded. */
+    async function chatAndResume(text) {
+      const ok = await chatPath(text);
+      await resumeDoc(ok);
       return ok;
     }
 
@@ -307,7 +318,7 @@
       const failed = unfinished ? `The run did not finish. ${CHECK_APP} Reason: ${r.message}` : r.message || "The task could not be started.";
       turns.push({ role: "assistant", text: (r.ok ? `Finished with outcome: ${lastRequest.outcome}.` : failed) + extra });
       draw();
-      await resumeDoc();
+      await resumeDoc(r.ok);
     }
 
     // Asks for the officer's name if it is not known, then each input in turn. Nothing is defaulted
@@ -349,7 +360,7 @@
         if (R.isNo(text)) {
           flow = null;
           if (f.explicit) { lastRequest.outcome = "declined"; local(text, "OK. I did not run it."); return true; }
-          return chatPath(f.text); // only mentioned the task: it was a chat after all
+          return chatAndResume(f.text); // only mentioned the task: it was a chat after all
         }
         flow = null;
         return ask(text); // something else: a new request
@@ -360,7 +371,7 @@
           local(text, "Which app will you do it in? Give its bundle id, for example com.apple.TextEdit. Say cancel to stop.");
           return true;
         }
-        if (R.isNo(text)) { flow = null; return chatPath(f.text); }
+        if (R.isNo(text)) { flow = null; return chatAndResume(f.text); }
         flow = null;
         return ask(text);
       }
@@ -443,6 +454,7 @@
       const ok = await turn(typed, typed);
       if (ok) lastRequest = chatRequest(true);
       else { flow = f; draw(); }
+      await resumeDoc(ok);
       return ok;
     }
 
@@ -460,7 +472,7 @@
         busy = false;
         clearNote();
         say("Could not add that. Try again.", true);
-        await resumeDoc();
+        await resumeDoc(false);
         return false;
       }
       busy = false;
@@ -626,6 +638,7 @@
       }
       const ok = await chatPath(text);
       if (ok) clear();
+      await resumeDoc(ok);
       return ok;
     }
 
