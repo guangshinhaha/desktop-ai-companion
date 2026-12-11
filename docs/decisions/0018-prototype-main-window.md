@@ -23,6 +23,7 @@ The prototype's main window holds a web view while it exists, hidden or shown. T
 - The tray click and Cmd+Shift+Space show the main window. A notification click shows it on that item.
 - The pending to-do card (title, date, confirm or duplicate) is also kept in Rust memory (`Session`), never on disk, never in chat history and never sent to a model. Hiding and showing keeps the page's own JS state, so the card survives that in the page. The Rust copy is what a rebuilt or reloaded page restores from. Quitting drops it.
 - The main window has one page permission, `core:event:allow-listen`, in `shell/src-tauri/capabilities/main-events.json` and for the `main` window only (#286). It lets the page hear a file dropped on it. App commands do not need a permission; plugin calls such as `event.listen` do. No other window has it, and `core:default` is not used, so the page cannot reach the window, webview, app or path APIs. `shell/src-tauri/tests/events.rs` pins both halves.
+- A file dropped while Today shows switches the window to Chat, so the officer sees the answer; the drop target itself does not switch the view, and the window keeps its size. This is an advisor pick made while Shin was away (see the PR), not yet Shin's call.
 
 ## Consequences
 
