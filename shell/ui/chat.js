@@ -734,10 +734,16 @@
         if (sidebar) sidebar.showList();
         today.focusItem(e.payload);
       });
-      tauri.event.listen("tauri://drag-drop", (e) => {
-        if (sidebar) sidebar.showChat(); // so the officer sees what the drop did
-        chat.drop(e.payload && e.payload.paths);
-      });
+      // Only a drop on this window. A listener with no target hears every window's drop, so a file dropped on the
+      // list-run or approval window would reach chat_attach here (#255).
+      tauri.event.listen(
+        "tauri://drag-drop",
+        (e) => {
+          if (sidebar) sidebar.showChat(); // so the officer sees what the drop did
+          chat.drop(e.payload && e.payload.paths);
+        },
+        { target: { kind: "WebviewWindow", label: "main" } },
+      );
       // The quick-capture panel (#255) is the prototype's, so only the main page (the one with a sidebar) listens.
       if (sidebar) {
         // Rust announces a to-do written by another window. Idle sends nothing, and reading the list sends nothing.

@@ -349,3 +349,76 @@ test("no card waiting: no approval card", async () => {
   const p = await open();
   assert.ok(!all(p.$("results")).some((n) => n.attrs && n.attrs["data-kind"] === "approval"));
 });
+
+// ---- slow calls and replaced lines (review of #255) --------------------------------------------------------------
+
+// A browser's typing: a selected input is replaced by the next key.
+const keyed = (input, ch) => { input.value = input.allSelected ? ch : input.value + ch; input.allSelected = false; input.fire("input"); };
+
+/** Opens the panel with quick_get and items_list held, and runs `during(doc, release)` while they are. */
+async function slow(draft, during) {
+  const held = {};
+  const hold = (name) => new Promise((r) => { held[name] = r; });
+  const fake = rust({ draft });
+  const invoke = async (cmd, args) => {
+    if (cmd === "quick_get") await hold("get");
+    if (cmd === "items_list") await hold("list");
+    return fake.invoke(cmd, args);
+  };
+  const page = await load("quick.html", {
+    invoke, now: NOW,
+    ready: async (doc) => { await settle(); await during(doc, async (n) => { held[n](); await settle(); }); },
+  });
+  return { page, rust: fake.state };
+}
+
+test("typing while the saved draft loads is kept, and the draft does not overwrite it", async () => {
+  let typedBefore;
+  const { page } = await slow({ line: "old draft line", due: null, from: "line" }, async (doc, release) => {
+    const input = doc.getElementById("line");
+    for (const ch of "remind me to pay ") keyed(input, ch);
+    typedBefore = input.value;
+    await release("get");
+    await release("list");
+  });
+  assert.equal(typedBefore, "remind me to pay ");
+  assert.equal(page.$("line").value, "remind me to pay ", "the saved draft did not replace what was typed");
+  assert.ok(!page.$("line").allSelected, "nothing selected over the typed line");
+});
+
+test("typing after the draft arrives but before the list does is not selected over", async () => {
+  const { page } = await slow({ line: "old draft line", due: null, from: "line" }, async (doc, release) => {
+    const input = doc.getElementById("line");
+    await release("get");
+    assert.equal(input.value, "old draft line", "the draft shows as soon as it arrives");
+    assert.ok(input.allSelected, "and is selected then, not after the slow list");
+    keyed(input, "r");
+    for (const ch of "emind me to pay rent Friday 5pm") keyed(input, ch);
+    await release("list");
+  });
+  assert.equal(page.$("line").value, "remind me to pay rent Friday 5pm");
+});
+
+test("a picked date does not carry over to a line that replaces the old one", async () => {
+  const p = await open();
+  await p.type("pay bill tomorrow at 3");
+  await p.press("Enter");
+  p.button("No date").click();
+  await settle();
+  assert.deepEqual([p.rust.draft.from, p.rust.draft.due], ["picked", null]);
+  await p.type("remind me to call the plumber");
+  assert.doesNotMatch(p.words(), /No date\b(?! yet)/, "the pick is gone");
+  await p.press("Enter");
+  assert.equal(p.rust.added.length, 0, "no to-do was added without a date");
+  assert.ok(p.button("Set") || p.buttons().length, "the panel asks for a date");
+});
+
+test("a picked date stays while the same line is edited", async () => {
+  const p = await open();
+  await p.type("pay bill tomorrow at 3");
+  await p.press("Enter");
+  p.button("No date").click();
+  await settle();
+  await p.type("pay bill tomorrow at 3 now");
+  assert.equal(p.rust.draft.from, "picked");
+});

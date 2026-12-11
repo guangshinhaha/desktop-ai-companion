@@ -49,10 +49,10 @@ async function open(file, { hash = "", rows = ROWS(), attachOk = true, gate = nu
     }
   };
   const loaded = await load(file, { invoke, now: NOW, hash });
-  const { doc, calls, scripts, emit, count, $, events } = loaded;
+  const { doc, calls, scripts, emit, count, $, events, targets } = loaded;
   const sidebar = () => doc.querySelectorAll("nav button");
   const page = {
-    doc, calls, scripts, $, count, emit, events,
+    doc, calls, scripts, $, count, emit, events, targets,
     rows,
     pressed: () => sidebar().filter((b) => b.attrs["aria-pressed"] === "true").map((b) => b.textContent),
     side: async (label) => { const b = sidebar().find((n) => n.textContent === label); assert.ok(b, `a ${label} button`); b.click(); await settle(); },
@@ -178,6 +178,11 @@ test("sidebar: a drop while the list shows goes to Chat", async () => {
   assert.equal(p.$("today").hidden, true);
   assert.equal(p.count("chat_attach"), 1);
   assert.match(p.$("status").textContent, /minutes\.docx/);
+});
+
+test("sidebar: the drop listener hears only the main window, never another window's drop", async () => {
+  const p = await open("main.html");
+  assert.deepEqual(JSON.parse(JSON.stringify(p.targets["tauri://drag-drop"])), { kind: "WebviewWindow", label: "main" });
 });
 
 test("sidebar: returning to Chat scrolls the log to its end and focuses the input", async () => {
