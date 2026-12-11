@@ -1,0 +1,68 @@
+/* The prototype's quick-capture panel (#255, "Command"): one centred glass panel over a transparent window. Semantic
+   and component tokens only (tokens.css); test/style.test.cjs scans this file. It is used many times a day, so it has
+   no transition or animation. The text is --text throughout: the glass lets the app behind it show, and the two
+   secondary text colours miss 4.5:1 on it in light mode, so size and wording carry the hierarchy. */
+html, body { margin: 0; height: 100%; }
+body {
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font);
+  font-size: var(--size-body);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+[hidden] { display: none; }
+
+button, select, input, textarea, label[for] { min-height: var(--hit); min-width: var(--hit); box-sizing: border-box; }
+button, select, input, textarea { font: inherit; font-size: var(--size-body); color: var(--text); border: 0; outline: none; }
+button { padding: 0 var(--gap-m); background: transparent; border-radius: var(--radius-control); font-weight: var(--weight-label); cursor: default; }
+button:focus-visible, select:focus-visible { box-shadow: var(--focus-ring); }
+@media (hover: hover) {
+  button:hover { background: var(--accent-soft); }
+}
+select { max-width: 170px; -webkit-appearance: none; appearance: none; padding: 0 var(--gap-xl) 0 var(--gap-m); border-radius: var(--radius-chip); background-color: var(--chip); background-image: var(--select-arrow); background-repeat: no-repeat; background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%; background-size: 5px 5px, 5px 5px; }
+
+.panel {
+  box-sizing: border-box;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--glass);
+  backdrop-filter: var(--glass-filter);
+  -webkit-backdrop-filter: var(--glass-filter);
+  border-radius: var(--radius-window);
+  box-shadow: var(--shadow-panel);
+}
+
+/* The query line. */
+.query { flex: none; height: var(--quick-query); display: flex; align-items: center; gap: var(--gap-m); padding: 0 var(--gap-l); box-sizing: border-box; }
+.query svg { flex: none; }
+input { flex: 1 1 0; min-width: 0; height: var(--quick-query); padding: 0; background: transparent; font-size: var(--size-query); font-weight: var(--weight-label); }
+input::placeholder { color: var(--text); opacity: 0.7; }
+.hint { flex: none; padding: 2px var(--gap-s); border-radius: var(--radius-chip); background: var(--chip); font-size: var(--size-caption); font-weight: var(--weight-strong); }
+
+/* Results. */
+.results { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: var(--gap-s) var(--gap-m); display: flex; flex-direction: column; gap: var(--gap-s); }
+.results h2 { margin: var(--gap-s) var(--gap-m) 0; font-size: var(--size-caption); font-weight: var(--weight-strong); letter-spacing: 0.04em; text-transform: uppercase; }
+.results p { margin: 0; overflow-wrap: anywhere; text-wrap: pretty; }
+.rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.rows li { margin: 0; }
+.rows button { width: 100%; min-height: var(--quick-row); display: flex; align-items: center; gap: var(--gap-m); text-align: left; border-radius: var(--radius-item); font-size: var(--size-message); font-weight: var(--weight-body); }
+.rows button[data-selected="true"] { background: var(--accent-soft); }
+.rows button[data-selected="true"]:focus-visible { box-shadow: var(--focus-ring); }
+.rows .title { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rows .due { flex: none; font-size: var(--size-caption); font-weight: var(--weight-strong); font-variant-numeric: tabular-nums; }
+
+/* A card: the preview of a task, the approval waiting, a notice. */
+.card { display: flex; flex-direction: column; gap: var(--gap-s); padding: var(--gap-m) var(--gap-l); background: var(--raised); border-radius: var(--radius-card); box-shadow: var(--shadow-card); }
+.card h3 { margin: 0; font-size: var(--size-message); font-weight: var(--weight-strong); overflow-wrap: anywhere; }
+.card .meta { font-size: var(--size-body); font-variant-numeric: tabular-nums; }
+.card .choices { display: flex; flex-wrap: wrap; gap: var(--gap-s); align-items: center; }
+.card .choices button { background: var(--chip); border-radius: var(--radius-chip); }
+.card dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: var(--gap-xs) var(--gap-m); }
+.card dt { font-weight: var(--weight-strong); }
+.card dd { margin: 0; overflow-wrap: anywhere; }
+
+footer { flex: none; display: flex; justify-content: space-between; gap: var(--gap-m); padding: var(--gap-s) var(--gap-l) var(--gap-m); font-size: var(--size-caption); }
+.keys { font-variant-numeric: tabular-nums; }

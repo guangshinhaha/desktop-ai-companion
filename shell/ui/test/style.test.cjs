@@ -15,9 +15,13 @@ const text = (f) => fs.readFileSync(ui(f), "utf8");
 
 const MAIN_HTML = "main.html";
 const MAIN_CSS = "main.css";
+const QUICK_HTML = "quick.html";
+const QUICK_CSS = "quick.css";
 const scriptsOf = (html) => [...html.matchAll(/<script\s+src="([^"]+)"/g)].map((m) => m[1]);
 const MAIN_SCRIPTS = scriptsOf(text(MAIN_HTML));
-const SCANNED = [MAIN_HTML, MAIN_CSS, ...MAIN_SCRIPTS];
+const QUICK_SCRIPTS = scriptsOf(text(QUICK_HTML));
+// The quick-capture panel (#255) takes its look from the same tokens, so it is scanned like the main window.
+const SCANNED = [...new Set([MAIN_HTML, MAIN_CSS, ...MAIN_SCRIPTS, QUICK_HTML, QUICK_CSS, ...QUICK_SCRIPTS])];
 // Out of scope by the issue: the windows that are risk:high surfaces keep their own look, and the officer popup shares
 // style.css and a hash-pinned index.html with the officer build (decision 0018).
 const EXCLUDED = [/^approval\./, /^review\./, /^listrun\./, /^progress\./, /^task\./, /^index\.html$/, /^style\.css$/, /^canvas\.js$/];
@@ -163,7 +167,9 @@ test("tokens: three layers in order, then the two remaps", () => {
   for (const r of [PRIMITIVES, SEMANTIC, COMPONENT]) assert.deepEqual([r.selector, r.ctx], [":root", []]);
   assert.deepEqual([DARK.selector, DARK.ctx], [":root", ["@media (prefers-color-scheme: dark)"]]);
   assert.deepEqual([REDUCED.selector, REDUCED.ctx], [":root", ["@media (prefers-reduced-motion: reduce)"]]);
-  assert.deepEqual(names(COMPONENT), ["--sidebar-width", "--panel-width", "--chat-measure"]);
+  assert.deepEqual(names(COMPONENT), ["--sidebar-width", "--panel-width", "--chat-measure", "--quick-query", "--quick-row"]);
+  assert.equal(valueMap(COMPONENT)["--quick-query"], "56px");
+  assert.equal(valueMap(COMPONENT)["--quick-row"], "42px");
   assert.equal(valueMap(COMPONENT)["--sidebar-width"], "172px");
   assert.equal(valueMap(COMPONENT)["--panel-width"], "190px");
   assert.equal(valueMap(COMPONENT)["--chat-measure"], "68ch");
@@ -346,6 +352,12 @@ test("scan: every stylesheet, page and script in shell/ui is scanned or excluded
   assert.deepEqual(MAIN_SCRIPTS, ["dates.js", "router.js", "today.js", "main.js", "panel.js", "chat.js"]);
 });
 
+test("scan: quick.html links tokens.css before quick.css, and not style.css or main.css", () => {
+  const links = [...text(QUICK_HTML).matchAll(/<link rel="stylesheet" href="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(links, ["tokens.css", "quick.css"]);
+  assert.deepEqual(QUICK_SCRIPTS, ["dates.js", "panel.js", "quick.js"]);
+});
+
 test("scan: main.html links tokens.css before main.css, and not style.css", () => {
   const links = [...text(MAIN_HTML).matchAll(/<link rel="stylesheet" href="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(links, ["tokens.css", "main.css"]);
@@ -354,18 +366,20 @@ test("scan: main.html links tokens.css before main.css, and not style.css", () =
   }
 });
 
-test("scan: main.css uses tokens for every colour, radius, shadow, font size and duration", () => {
-  assert.deepEqual(scanCss(parseCss(text(MAIN_CSS))), []);
-});
+for (const sheet of [MAIN_CSS, QUICK_CSS]) {
+  test(`scan: ${sheet} uses tokens for every colour, radius, shadow, font size and duration`, () => {
+    assert.deepEqual(scanCss(parseCss(text(sheet))), []);
+  });
 
-test("scan: main.css reads only semantic and component variables", () => {
-  const allowed = new Set([...names(SEMANTIC), ...names(COMPONENT)]);
-  assert.deepEqual(scanVars(text(MAIN_CSS), allowed, new Set(names(PRIMITIVES))), []);
-});
+  test(`scan: ${sheet} reads only semantic and component variables`, () => {
+    const allowed = new Set([...names(SEMANTIC), ...names(COMPONENT)]);
+    assert.deepEqual(scanVars(text(sheet), allowed, new Set(names(PRIMITIVES))), []);
+  });
 
-test("scan: no dark or reduced-motion rule outside tokens.css", () => {
-  assert.doesNotMatch(text(MAIN_CSS).replace(/\/\*[\s\S]*?\*\//g, ""), /prefers-(color-scheme|reduced-motion)/);
-});
+  test(`scan: no dark or reduced-motion rule outside tokens.css (${sheet})`, () => {
+    assert.doesNotMatch(text(sheet).replace(/\/\*[\s\S]*?\*\//g, ""), /prefers-(color-scheme|reduced-motion)/);
+  });
+}
 
 for (const f of SCANNED.filter((f) => !f.endsWith(".css"))) {
   test(`scan: ${f} sets no colour, style or animation of its own`, () => {
@@ -423,6 +437,7 @@ function scanHit(rules) {
 
 test("scan: hit area: nothing shrinks an interactive element below 40 px", () => {
   assert.deepEqual(scanHit(parseCss(text(MAIN_CSS))), []);
+  assert.deepEqual(scanHit(parseCss(text(QUICK_CSS))), []);
   // The scanner itself, run on bad CSS.
   assert.deepEqual(scanHit(parseCss("nav button { min-height: 26px }")), ["nav button { min-height: 26px }"]);
   assert.deepEqual(scanHit(parseCss("select { max-width: 170px } input::before { width: 8px }")), []);
@@ -488,4 +503,77 @@ test("scan: CSP and dependencies are not part of this change's files", () => {
   const conf = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "src-tauri", "tauri.conf.json"), "utf8"));
   assert.equal(conf.app.security.csp, "default-src 'self'; connect-src 'none'; style-src 'self' 'unsafe-inline'");
   assert.deepEqual(JSON.parse(text("package.json")), { name: "@companion/shell-ui", version: "0.0.0", private: true, scripts: { test: "node --test" } });
+});
+
+// ---- the quick panel (#255) ------------------------------------------------------------------------------------------------
+
+test("scan: the panel's base rule gives every interactive element 40 px each way", () => {
+  const rules = parseCss(text(QUICK_CSS));
+  const base = rules.find((r) => INTERACTIVE.every((t) => selectorsOf(r).includes(t)) && r.decls.some((d) => d.prop === "min-height"));
+  assert.ok(base, "a rule naming every interactive tag sets min-height");
+  assert.equal(base.decls.find((d) => d.prop === "min-height").value, "var(--hit)");
+  assert.equal(base.decls.find((d) => d.prop === "min-width").value, "var(--hit)");
+});
+
+test("scan: the panel is still: no transition, animation or keyframes", () => {
+  const css = text(QUICK_CSS).replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.doesNotMatch(css, /\b(transition|animation)\b|@keyframes/);
+});
+
+test("scan: the panel is glass from tokens, a 56 px query row and 42 px rows", () => {
+  const rules = parseCss(text(QUICK_CSS));
+  // The last rule wins, as in the cascade.
+  const value = (sel, prop) => rules.filter((r) => selectorsOf(r).includes(sel) && r.decls.some((d) => d.prop === prop)).at(-1)?.decls.find((d) => d.prop === prop).value;
+  assert.equal(value(".panel", "background"), "var(--glass)");
+  assert.equal(value(".panel", "backdrop-filter"), "var(--glass-filter)");
+  assert.equal(value(".panel", "box-shadow"), "var(--shadow-panel)");
+  assert.equal(value(".panel", "border-radius"), "var(--radius-window)");
+  assert.equal(value(".query", "height"), "var(--quick-query)");
+  assert.equal(value(".rows button", "min-height"), "var(--quick-row)");
+  assert.equal(value("input", "font-size"), "var(--size-query)");
+  assert.equal(value("body", "background"), "transparent", "the web view is transparent, so the panel's own glass shows");
+});
+
+test("tokens: the glass is the page colour at 84%, blur 30 px, saturate 180%, with a deep soft shadow", () => {
+  const s = valueMap(SEMANTIC);
+  assert.equal(valueMap(PRIMITIVES)["--type-16"], "16px");
+  assert.equal(s["--size-query"], "var(--type-16)");
+  assert.equal(s["--glass"], "color-mix(in srgb, var(--bg) 84%, transparent)");
+  assert.equal(s["--glass-filter"], "blur(30px) saturate(180%)");
+  assert.match(s["--shadow-panel"], /^0 0 0 1px .*, 0 24px 60px /, "a hairline plus a deep soft shadow");
+  assert.ok(names(DARK).includes("--shadow-panel"), "and a dark one");
+});
+
+// The glass lets the app behind it show through, so text on it is checked over white and over black. Where the
+// secondary text misses, the panel reads --text and says what it means with words and size, so quick.css names
+// neither --text-secondary nor --text-tertiary.
+for (const mode of ["light", "dark"]) {
+  test(`tokens: --text on the glass is at least 4.5:1 over white and over black in ${mode}`, () => {
+    const vals = { ...valueMap(PRIMITIVES, SEMANTIC, COMPONENT), ...(mode === "dark" ? valueMap(DARK) : {}) };
+    const low = [];
+    for (const [name, under] of [["white", [255, 255, 255]], ["black", [0, 0, 0]]]) {
+      const glass = over(colourOf("--glass", vals), under);
+      const tinted = over(colourOf("--accent-soft", vals), glass);
+      for (const [label, surface] of [["glass", glass], ["the selected row", tinted]]) {
+        const r = ratio(colourOf("--text", vals).rgb, surface);
+        if (r < 4.5) low.push(`--text on ${label} over ${name}: ${r.toFixed(2)}`);
+      }
+    }
+    assert.deepEqual(low, []);
+  });
+}
+
+test("scan: quick.css leaves out the two secondary text colours, which miss 4.5:1 on light glass over black", () => {
+  const vals = valueMap(PRIMITIVES, SEMANTIC, COMPONENT);
+  const glass = over(colourOf("--glass", vals), [0, 0, 0]);
+  assert.ok(ratio(colourOf("--text-secondary", vals).rgb, glass) < 4.5, "the reason: it misses in light mode over black");
+  assert.doesNotMatch(text(QUICK_CSS), /--text-(secondary|tertiary)/);
+});
+
+test("scan: the panel's page is plain: no timers, no web storage, no Tauri event listener, text nodes only", () => {
+  const src = text("quick.js").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'\\])\/\/.*$/gm, "$1");
+  for (const banned of [/\bset(Timeout|Interval)\b/, /\brequestAnimationFrame\b/, /\b(localStorage|sessionStorage|indexedDB)\b/, /\.listen\(/, /\binnerHTML\b|\binsertAdjacentHTML\b/, /\bfetch\(|XMLHttpRequest|WebSocket/]) {
+    assert.doesNotMatch(src, banned);
+  }
+  assert.doesNotMatch(text(QUICK_HTML), /<script>[\s\S]*?<\/script>|\son\w+=/i, "no inline script or handler");
 });
