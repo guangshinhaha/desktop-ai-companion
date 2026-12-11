@@ -269,18 +269,54 @@ test("a drop while a reply runs is told to wait, and the line lasts after the re
   assert.equal(calls.attach.length, 0);
 });
 
-test("a level picked while a reply runs and a document waits is told to wait", async () => {
+test("a level picked while the document itself is being sent says nothing", async () => {
   const { gate, release } = held();
-  let n = 0;
-  const { chat, ui } = setup({ send: async (c, m, on) => { if (n++ === 0) await gate; on("Summary."); return { ok: true }; } });
+  const { chat, ui } = setup({ send: async (c, m, on) => { await gate; on("Summary."); return { ok: true }; } });
   assert.equal(await chat.drop(["/tmp/minutes.docx"]), false); // waits for a level
   ui.select.value = "official-open";
   const sending = chat.classificationChanged();
   ui.select.value = "personal";
   assert.equal(await chat.classificationChanged(), false);
-  assert.equal(ui.status.textContent, WAIT_LEVEL);
+  assert.equal(ui.status.textContent, "", "no document is waiting: it is the one being sent");
   release();
   assert.equal(await sending, true);
+  assert.equal(ui.status.textContent, "");
+});
+
+test("a level picked while a reply runs and a document waits is put back, so choosing it again works", async () => {
+  const { gate, release } = held();
+  let n = 0;
+  // 1: the document's own send fails (it waits). 2: a typed reply, held. 3: the document again.
+  const { chat, ui } = setup({ send: async (c, m, on) => { n++; if (n === 1) return { ok: false, error: { message: "Could not send." } }; if (n === 2) await gate; on("Summary."); return { ok: true }; } });
+  ui.select.value = "official-open";
+  assert.equal(await chat.drop(["/tmp/minutes.docx"]), false);
+  assert.equal(chat.state().pendingDoc, true);
+  ui.input.value = "hi";
+  const reply = chat.ask();
+  ui.select.value = "personal";
+  assert.equal(await chat.classificationChanged(), false);
+  assert.equal(ui.select.value, "official-open", "the refused level is put back");
+  assert.match(ui.status.textContent, new RegExp(WAIT_LEVEL));
+  release();
+  await reply;
+  ui.select.value = "personal"; // choosing it again now changes the select, so the document goes
+  assert.equal(await chat.classificationChanged(), true);
+  assert.equal(chat.state().pendingDoc, false);
+});
+
+test("a drop refused while a to-do is saved does not come back after the next drop", async () => {
+  const { gate, release } = held();
+  const t = todos({ reply: async () => { await gate; return { added: 1 }; } });
+  t.ui.select.value = "official-open";
+  await t.say("send the made-up return tomorrow 3pm");
+  const adding = t.press("Add");
+  assert.equal(await t.chat.drop(["/tmp/minutes.docx"]), false);
+  assert.match(t.ui.status.textContent, new RegExp(WAIT_DROP));
+  release();
+  await adding;
+  assert.doesNotMatch(t.ui.status.textContent, /Wait until/, "nothing is running now");
+  assert.equal(await t.chat.drop(["/tmp/minutes.docx"]), true);
+  assert.doesNotMatch(t.ui.status.textContent, /Wait until/, "and it does not return after the next drop");
 });
 
 test("a new drop clears a document still waiting", async () => {
@@ -329,6 +365,7 @@ function todos({ reply, card, savedCard } = {}) {
     expand() {},
     tasks: async () => [],
     send: async (c, m, on) => { calls.send.push(c); sent.push(m.at(-1).content); on("Sure."); return { ok: true }; },
+    attach: async () => ({ ok: true, name: "minutes.docx", text: "Made-up." }),
     todoAdd: async (todo) => { calls.add.push({ ...todo }); return reply ? reply(todo, calls.add.length) : { added: calls.add.length }; },
   };
   const chat = createChat(fakeDoc, api, ui, { now: () => NOW, onTodoAdded: () => { calls.added++; }, ...(card ? { card, savedCard } : {}) });
