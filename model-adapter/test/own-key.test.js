@@ -108,3 +108,27 @@ test("the own-key route needs a set gate, and the officer path refuses it", () =
   assert.throws(() => configFromEnv({ COMPANION_MODEL_CONFIG: JSON.stringify({ route: { kind: "own-key" }, accept: ["personal"], models: ["m"] }) }), /prototype only/);
   assert.equal(ownKeyRoute("anthropic", () => { throw new Error("no"); }).recover, undefined);
 });
+
+test("a reply that was only a suggestion leaves no empty message for the next turn", async () => {
+  const history = [{ role: "system", content: "s" }, { role: "user", content: "a" }, { role: "assistant", content: "" }, { role: "user", content: "b" }];
+  for (const provider of ["anthropic", "openai"]) {
+    const r = await collect(provider, "m", provider === "anthropic" ? ANTHROPIC_OK : OPENAI_OK, history);
+    const sent = r.calls[0].body.messages.filter((m) => m.role !== "system");
+    assert.ok(sent.every((m) => m.content !== ""), provider);
+    assert.deepEqual(sent.map((m) => m.role), ["user"], provider);
+    assert.ok(sent[0].content.includes("a") && sent[0].content.includes("b"));
+  }
+});
+
+test("reply lines read in full: U+2028 in text, an empty finish_reason, a null error", async () => {
+  const a = await collect("anthropic", "m", ["data: " + JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: "before\u2028after" } }), 'data: {"type":"message_stop"}']);
+  assert.equal(a.err, undefined);
+  assert.deepEqual(a.out, ["before\u2028after"]);
+  const o = await collect("openai", "m", [
+    'data: {"choices":[{"delta":{"content":"one "},"finish_reason":""}]}',
+    'data: {"choices":[{"delta":{"content":"two"},"finish_reason":null}],"error":null}',
+    'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
+  ]);
+  assert.equal(o.err, undefined);
+  assert.deepEqual(o.out, ["one ", "two"]);
+});

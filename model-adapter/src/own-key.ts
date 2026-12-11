@@ -11,9 +11,22 @@ export type OwnKeyCall = (body: Record<string, unknown>, signal: AbortSignal) =>
 
 export const MAX_TOKENS = 4096;
 
+/** Providers refuse an empty message (a reply that was only a suggestion line leaves one in history). Drop it, and
+ * join the two same-role messages it leaves side by side, so the next turn still goes through. */
+function sendable(messages: ChatMessage[]): { role: string; content: string }[] {
+  const out: { role: string; content: string }[] = [];
+  for (const { role, content } of messages) {
+    if (content.trim() === "") continue;
+    const last = out[out.length - 1];
+    if (last && last.role === role) last.content += "\n\n" + content;
+    else out.push({ role, content });
+  }
+  return out;
+}
+
 export function anthropicBody(model: string, messages: ChatMessage[]): Record<string, unknown> {
   const system = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
-  const rest = messages.filter((m) => m.role !== "system").map(({ role, content }) => ({ role, content }));
+  const rest = sendable(messages.filter((m) => m.role !== "system"));
   const body: Record<string, unknown> = { model, max_tokens: MAX_TOKENS };
   if (system) body.system = system;
   body.messages = rest;
@@ -22,7 +35,7 @@ export function anthropicBody(model: string, messages: ChatMessage[]): Record<st
 }
 
 export function openaiBody(model: string, messages: ChatMessage[]): Record<string, unknown> {
-  return { model, messages: messages.map(({ role, content }) => ({ role, content })), stream: true };
+  return { model, messages: sendable(messages), stream: true };
 }
 
 type Parsed = { text?: string; complete?: boolean };
@@ -31,7 +44,7 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 
 /** One line of the reply stream. Throws on an error event. Anything it does not know is skipped. */
 function parseLine(provider: OwnKeyProvider, line: string): Parsed {
-  const m = /^data:\s?(.*)$/.exec(line);
+  const m = /^data:\s?([\s\S]*)$/.exec(line); // [\s\S], not ".": a raw U+2028 in the text must not drop the line
   if (!m) return {}; // "event:" lines, comments and blanks
   const data = m[1]!.trim();
   if (provider === "openai" && data === "[DONE]") return { complete: true };
@@ -44,12 +57,12 @@ function parseLine(provider: OwnKeyProvider, line: string): Parsed {
     if (j.type === "content_block_delta" && isObject(j.delta) && j.delta.type === "text_delta" && typeof j.delta.text === "string") return { text: j.delta.text };
     return {};
   }
-  if (j.error !== undefined) throw new Error("provider sent an error event");
+  if (j.error !== undefined && j.error !== null) throw new Error("provider sent an error event");
   const choice = Array.isArray(j.choices) && isObject(j.choices[0]) ? j.choices[0] : undefined;
   if (!choice) return {};
   const out: Parsed = {};
   if (isObject(choice.delta) && typeof choice.delta.content === "string" && choice.delta.content !== "") out.text = choice.delta.content;
-  if (choice.finish_reason !== undefined && choice.finish_reason !== null) out.complete = true;
+  if (typeof choice.finish_reason === "string" && choice.finish_reason !== "") out.complete = true;
   return out;
 }
 

@@ -227,7 +227,7 @@ fn model_key_prompt(app: &AppHandle) {
                                 if saved {
                                     own_key_prompt::notice(mtm, "Key saved", "Chat now uses your key. Use made-up data only.");
                                 } else {
-                                    own_key_prompt::notice(mtm, "Key not saved", "The keychain did not keep it, so chat still gives the mock reply.");
+                                    own_key_prompt::notice(mtm, "Key not saved", "The keychain did not keep it. If you saved a key before, chat still uses that one. If not, chat gives the mock reply.");
                                 }
                             }
                         });
@@ -254,7 +254,7 @@ fn model_key_remove(app: &AppHandle) {
             if removed {
                 own_key_prompt::notice(mtm, "Key removed", "Chat is back to the mock reply. If you no longer need the key, revoke it at the provider.");
             } else {
-                own_key_prompt::notice(mtm, "Key still there", "The keychain would not delete it. Chat still uses your key.");
+                own_key_prompt::notice(mtm, "Key still there", "The keychain would not delete it, so the key may still be there and chat may still use it.");
             }
         });
     });
