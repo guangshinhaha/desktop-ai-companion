@@ -35,6 +35,8 @@ pub fn list(store: &Store, now: i64) -> Result<Vec<Value>, String> {
                 "owner": i.owner.as_str(), "work": i.work.map(|w| w.as_str()), "state": state.as_str(),
                 "due_at": i.due_at, "snooze_until": i.snooze_until, "close_reason": i.close_reason,
                 "closed_why": closed_why(i), "woke": woken,
+                // The article address of an update (#181), shown as text and opened by id, never by this string.
+                "link": match &i.action { Action::OpenLink(l) => Some(l.as_str()), _ => None },
             })
         })
         .collect())
@@ -116,6 +118,11 @@ pub fn act_muting(
         "accept" => ItemEvent::Accept,
         "snooze" => {
             let until = until.filter(|t| *t > now).ok_or("a snooze needs a time ahead")?;
+            // The state table has no proposed to snoozed move, and an update (#181) is read, not answered:
+            // snoozing a proposed one accepts it first. A proposed item of any other kind still refuses.
+            if item.state == State::Proposed && item.kind == Kind::Update {
+                store.apply(id, ItemEvent::Accept, Via::Shell, None, now).map_err(|e| e.to_string())?;
+            }
             // The list showed it as open, so wake it first. A crash between the two leaves it open.
             if woke(&item, now) {
                 store.apply(id, ItemEvent::Wake, Via::Shell, None, now).map_err(|e| e.to_string())?;

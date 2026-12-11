@@ -1,13 +1,15 @@
 //! Menu-bar shell. One tray icon, one canvas window created on demand and destroyed on close,
 //! so an idle officer shell holds no web view. The prototype build instead keeps one main window with a
-//! Dock icon (decision 0018). The only network call is chat to the companion service (`chat.rs`), over
-//! https or to this machine.
+//! Dock icon (decision 0018). The network calls are chat to the companion service (`chat.rs`), over https or
+//! to this machine, and, in the prototype only, the public feeds the user chose (`feed.rs`, decision 0020).
 
 pub mod approval;
 pub mod card;
 pub mod chat;
 pub mod csv;
 pub mod executor;
+#[cfg(feature = "prototype")]
+pub mod feed;
 pub mod extract;
 pub mod listrun;
 pub mod progress;
@@ -165,6 +167,13 @@ fn close_canvas(app: AppHandle) {
     }
 }
 
+/// The one local service process, shared by chat and discussions, started on the first turn.
+#[cfg(feature = "prototype")]
+fn prototype_service() -> &'static service::StdioService {
+    static SERVICE: std::sync::OnceLock<service::StdioService> = std::sync::OnceLock::new();
+    SERVICE.get_or_init(service::StdioService::prototype)
+}
+
 /// Chat turn (#31). Chunks stream to the canvas over `on_event`; the full reply is not returned. The result
 /// is `{"proposed": {"id", "title"}}` when the reply suggested a new to-do, else `{"proposed": null}` (#170).
 /// The error is plain words for the officer, with a kind the canvas can branch on.
@@ -179,10 +188,7 @@ async fn chat_send(
         // The prototype talks to its own local process over stdin and stdout. The officer build uses the
         // service at COMPANION_SERVICE_URL.
         #[cfg(feature = "prototype")]
-        let service = {
-            static SERVICE: std::sync::OnceLock<service::StdioService> = std::sync::OnceLock::new();
-            SERVICE.get_or_init(service::StdioService::prototype)
-        };
+        let service = prototype_service();
         #[cfg(not(feature = "prototype"))]
         let service = &chat::HttpService::from_env().map_err(|e| e.to_json())?;
         let mut store = open_store().map_err(|_| chat::SendError::NotSaved.to_json())?;
@@ -192,6 +198,30 @@ async fn chat_send(
         let proposed = chat::chat_turn(service, &mut store, &classification, &messages, now, &mut on_text).map_err(|e| e.to_json())?;
         usage::Tally::device().note(usage::Event::ChatRequest);
         Ok(serde_json::json!({ "proposed": proposed.map(|(id, title)| serde_json::json!({ "id": id, "title": title })) }))
+    })
+    .await
+    .map_err(|_| chat::SendError::ReplyFailed.to_json())?
+}
+
+/// A turn of a discussion about an update card (#181). The page sends the card's id and the discussion so far;
+/// the classification and the article's text come from the store. Chunks stream over `on_event`. No tools
+/// and no to-do suggestions: the service is asked in discuss mode and any suggestion is dropped.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn chat_discuss(
+    item: i64,
+    messages: serde_json::Value,
+    on_event: tauri::ipc::Channel<serde_json::Value>,
+) -> Result<serde_json::Value, serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let service = prototype_service();
+        let mut store = open_store().map_err(|_| chat::SendError::NotSaved.to_json())?;
+        let mut on_text = |t: &str| {
+            let _ = on_event.send(serde_json::json!({ "text": t }));
+        };
+        chat::discuss_turn(service, &mut store, item, &messages, now_secs(), &mut on_text).map_err(|e| e.to_json())?;
+        usage::Tally::device().note(usage::Event::ChatRequest);
+        Ok(serde_json::json!({ "proposed": null }))
     })
     .await
     .map_err(|_| chat::SendError::ReplyFailed.to_json())?
@@ -267,6 +297,65 @@ async fn item_act(id: i64, action: String, until: Option<i64>) -> Result<serde_j
         let acted = usage::counted_act(&usage::Tally::device(), &mut open_store()?, id, &action, until, now_secs());
         rules::run_now();
         acted
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The Feed view's read: sources with any problem, today's count, the limit and each update's excerpt (#181).
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn feed_get() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(|| feed::view(&open_store()?, &rules::LocalZone, now_secs()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Follows a feed the user typed. The address is checked here and again before every fetch.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn feed_source_add(url: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || feed::source_add(&mut open_store()?, &url, now_secs()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn feed_source_remove(id: i64) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || feed::source_remove(&mut open_store()?, id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Fetches the sources not yet fetched today, when the Feed opens. A second call while one runs returns
+/// `{"busy":true}` at once. Nothing calls it at launch, on wake or on a timer (#181).
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn feed_refresh() -> Result<serde_json::Value, String> {
+    static REFRESHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    tauri::async_runtime::spawn_blocking(|| {
+        let get = feed::http_get(feed::GetterConfig::default());
+        let done = feed::refresh(&open_store, &get, &rules::LocalZone, now_secs(), &REFRESHING);
+        rules::run_now();
+        done
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Opens an update's article in the browser by its id, then accepts and marks it done. The page sends no
+/// address: the link is read from the store and checked again (#181).
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn item_open(id: i64) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let opened = feed::open_item(&mut open_store()?, id, &feed::open_in_browser, now_secs());
+        if opened.is_ok() {
+            usage::Tally::device().note(usage::Event::ItemActed);
+        }
+        rules::run_now();
+        opened
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1117,6 +1206,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             close_canvas,
             chat_send,
+            #[cfg(feature = "prototype")]
+            chat_discuss,
             chat_attach,
             profile_info,
             expand_canvas,
@@ -1157,6 +1248,16 @@ pub fn run() {
             notify_settings_get,
             notify_settings_set,
             notify_status,
+            #[cfg(feature = "prototype")]
+            feed_get,
+            #[cfg(feature = "prototype")]
+            feed_source_add,
+            #[cfg(feature = "prototype")]
+            feed_source_remove,
+            #[cfg(feature = "prototype")]
+            feed_refresh,
+            #[cfg(feature = "prototype")]
+            item_open,
             #[cfg(feature = "prototype")]
             card_get,
             #[cfg(feature = "prototype")]

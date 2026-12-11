@@ -15,7 +15,9 @@
   const byDue = (a, b) => (dueOf(a) ?? Infinity) - (dueOf(b) ?? Infinity) || a.id - b.id;
 
   /** Today's groups in their fixed order, empty ones left out. */
-  function groups(rows, now) {
+  function groups(all, now) {
+    // An update (#181) is read in the Feed, never in Today: five a day would bury the proposals that need an answer.
+    const rows = all.filter((r) => r.kind !== "update");
     const t = now.getTime() / 1000;
     const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() / 1000;
     const unknown = (r) => r.state === "open" && (r.kind === "unfinished" || r.kind === "needs_check");
@@ -32,7 +34,8 @@
 
   /** The task list: yours, the assistant's, and what is closed (newest first). */
   function sections(rows) {
-    const live = rows.filter((r) => LIVE.includes(r.state));
+    // Live updates are in the Feed. A closed one stays under Closed, where its Undo is.
+    const live = rows.filter((r) => LIVE.includes(r.state) && r.kind !== "update");
     return [
       { title: "Yours", rows: live.filter((r) => r.owner === "me").sort(byDue) },
       { title: "The assistant's", rows: live.filter((r) => r.owner === "assistant").sort(byDue) },
@@ -74,11 +77,17 @@
       notifyGet: () => invoke("notify_settings_get"),
       notifySet: ({ hideNames, quietFrom, quietTo }) => invoke("notify_settings_set", { hideNames, quietFrom, quietTo }),
       notifyStatus: () => invoke("notify_status"),
+      // The Feed (#181). The page sends an id or an address it typed, never a link to open.
+      feedGet: () => invoke("feed_get"),
+      feedRefresh: () => invoke("feed_refresh"),
+      feedAdd: (url) => invoke("feed_source_add", { url }),
+      feedRemove: (id) => invoke("feed_source_remove", { id }),
+      open: (id) => invoke("item_open", { id }),
     };
   }
 
   function createToday(doc, api, ui) {
-    // ui: { root, now, focus, scrollTo, onView, onRows } (focus: the item a clicked notification names)
+    // ui: { root, now, focus, scrollTo, onView, onRows, onDiscuss } (focus: the item a clicked notification names)
     const now = ui.now || (() => new Date());
     let focus = ui.focus || null;
     let focusPending = focus !== null; // the view moves to the item once, then the officer is on their own
@@ -89,6 +98,10 @@
     let muted = []; // the series the officer has muted (#164), read with the list
     let view = "today";
     let problem = "";
+    let feed = null; // { sources, today, limit, excerpts }, read while the Feed shows
+    let addressField = null; // the typed feed address, kept across redraws
+    let checking = 0; // fetches of the Feed's sources that are waiting or running
+    let fetching = null; // the shell's fetch of the sources, while one is running
     const acted = new Map(); // id -> what was just done, kept on its row until the next read
     const busy = new Set();
     let reads = 0;
@@ -113,10 +126,13 @@
       let mutedRead = null;
       try { mutedRead = (await api.muted()) || []; } catch (e) { mutedRead = null; }
       if (view === "settings") await loadNotify();
+      if (view === "feed") await loadFeed();
       if (mine !== reads) return; // a later read is on its way
       rows = read;
       if (mutedRead !== null) muted = mutedRead;
-      acted.clear();
+      // In the Feed a card's result and its Undo outlast a background read, so a fetch that ends, or a read that
+      // began before the press, cannot take them back. They go when the view changes or on Undo.
+      if (view !== "feed") acted.clear();
       if (!keepProblem) problem = "";
       if (read === null) problem = "Could not read your list. Close the canvas and open it again.";
       draw();
@@ -124,6 +140,10 @@
 
     async function loadMuted() {
       try { muted = (await api.muted()) || []; } catch (e) { /* the line stays as it was */ }
+    }
+
+    async function loadFeed() {
+      try { feed = await api.feedGet(); } catch (e) { /* the Feed shows what it last had */ }
     }
 
     async function loadNotify() {
@@ -146,7 +166,7 @@
 
     /** A clicked notification: show its item, in Today if it is there and in Tasks if not. Once. */
     function showFocus() {
-      if (!focusPending || focus === null || rows === null || view === "settings") return false;
+      if (!focusPending || focus === null || rows === null || view === "settings" || view === "feed") return false;
       focusPending = false;
       const row = rows.find((r) => r.id === focus);
       if (!row) return false;
@@ -194,7 +214,10 @@
         const result = await api.act(r.id, action, until);
         problem = "";
         // Undo and accept move the row elsewhere. The others stay put, so Undo is where the press was.
-        if (action === "undo" || action === "accept") await refresh();
+        if (action === "undo" || action === "accept") {
+          acted.delete(r.id);
+          await refresh();
+        }
         else {
           acted.set(r.id, { state: result.state, until });
           // A dismissal can be the second in a row. The list is not read again, so ask on its own,
@@ -308,6 +331,136 @@
       return li;
     }
 
+    /** An update's own card (#181): title, source, excerpt, the whole link as text, and four steps. */
+    function updateCard(r) {
+      const just = acted.get(r.id);
+      const step = (label, press) => button(label, press, { "aria-label": `${label}: ${r.title}` });
+      const words = el("div", "", { class: "words" });
+      const steps = el("div", "", { class: "steps" });
+      if (just) {
+        words.replaceChildren(
+          el("p", r.title, { class: "title" }),
+          el("p", just.state === "snoozed" ? `Snoozed until ${D.format(just.until, now())}` : just.state === "done" ? "Opened" : "Dismissed", { class: "facts" }),
+        );
+        steps.replaceChildren(step("Undo", () => act(r, "undo")));
+      } else {
+        const excerpt = feed && feed.excerpts ? feed.excerpts[String(r.id)] : "";
+        const kids = [el("p", r.title, { class: "title" }), el("p", r.why, { class: "facts" })];
+        if (excerpt) kids.push(el("p", excerpt, { class: "excerpt" }));
+        if (r.link) kids.push(el("p", r.link, { class: "link" }));
+        words.replaceChildren(...kids);
+        steps.replaceChildren(
+          step("Open", () => openCard(r)),
+          step("Snooze", () => act(r, "snooze")),
+          step("Dismiss", () => act(r, "dismiss")),
+          step("Discuss", () => { if (ui.onDiscuss) ui.onDiscuss({ id: r.id, title: r.title }); }),
+        );
+      }
+      const li = el("li", "", { "data-state": just ? just.state : r.state, "data-kind": "update" });
+      li.replaceChildren(words, steps);
+      return li;
+    }
+
+    /** Opens the article in the browser by its id. The shell reads the link from its own store. */
+    async function openCard(r) {
+      if (busy.has(r.id)) return;
+      busy.add(r.id);
+      try {
+        await api.open(r.id);
+        problem = "";
+        acted.set(r.id, { state: "done", until: null });
+        draw();
+      } catch (e) {
+        problem = "Could not open that link. The card is where it was.";
+        await refresh(true);
+      } finally {
+        busy.delete(r.id);
+      }
+    }
+
+    async function addSource() {
+      const url = addressField ? addressField.value.trim() : "";
+      if (!url || busy.has("source:add")) return;
+      busy.add("source:add");
+      try {
+        await api.feedAdd(url);
+        problem = "";
+        if (addressField) addressField.value = "";
+        await refresh();
+      } catch (e) {
+        // The shell's reason is plain words about the address, never about anything read.
+        problem = typeof e === "string" && e ? e : "Could not add that address.";
+        draw();
+        return;
+      } finally {
+        busy.delete("source:add");
+      }
+      // Adding checks the address: a feed that cannot be read is said so now, not when the Feed is next opened.
+      // The guard is released first, so a second Add during this fetch is taken; check() queues behind a running one.
+      await check();
+    }
+
+    async function removeSource(s) {
+      const key = `source:${s.id}`;
+      if (busy.has(key)) return;
+      busy.add(key);
+      try {
+        await api.feedRemove(s.id);
+        problem = "";
+        await refresh();
+      } catch (e) {
+        problem = "Could not remove that source.";
+        await refresh(true);
+      } finally {
+        busy.delete(key);
+      }
+    }
+
+    function sourcesBlock() {
+      const limit = feed && feed.limit ? feed.limit : 5;
+      const sources = feed && Array.isArray(feed.sources) ? feed.sources : [];
+      const list = el("ul");
+      list.replaceChildren(...sources.map((s) => {
+        const li = el("li", "", { "data-kind": "source" });
+        const words = el("div", "", { class: "words" });
+        const kids = [el("p", s.name, { class: "title" }), el("p", s.url, { class: "link" })];
+        if (s.problem) kids.push(el("p", s.problem, { class: "problem" }));
+        words.replaceChildren(...kids);
+        const steps = el("div", "", { class: "steps" });
+        steps.replaceChildren(button("Remove", () => removeSource(s), { "aria-label": `Remove: ${s.name}` }));
+        li.replaceChildren(words, steps);
+        return li;
+      }));
+      // One field for the page's life: a redraw moves it, so what was typed and the caret stay (draw restores focus).
+      if (!addressField) {
+        addressField = el("input", "", { type: "text", "aria-label": "Feed address", placeholder: "https://example.com/feed.xml", autocomplete: "off", spellcheck: "false" });
+        addressField.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) addSource(); });
+      }
+      const form = el("div", "", { class: "source-add" });
+      form.replaceChildren(addressField, button("Add", addSource));
+      return [
+        el("h2", "Sources"),
+        ...(sources.length ? [list] : [el("p", "No sources yet. Add the address of a public RSS or Atom feed.", { class: "empty" })]),
+        form,
+        el("p", `${limit} a day`, { class: "facts" }),
+      ];
+    }
+
+    function feedView() {
+      const body = [];
+      body.push(...muted.map(mutedLine));
+      body.push(...groups(rows, now()).flatMap(group));
+      const cards = rows.filter((r) => r.kind === "update" && (acted.has(r.id) || r.state === "open" || r.state === "proposed")).sort((a, b) => b.id - a.id);
+      const list = el("ul");
+      list.replaceChildren(...cards.map(updateCard));
+      body.push(el("h2", "Updates"));
+      if (checking > 0 && !cards.length) body.push(el("p", "Checking your sources…", { class: "empty", role: "status" }));
+      else if (!cards.length) body.push(el("p", "Nothing new from your sources.", { class: "empty" }));
+      else body.push(list);
+      body.push(...sourcesBlock());
+      return body;
+    }
+
     function group(g) {
       const list = el("ul");
       list.replaceChildren(...g.rows.map(item));
@@ -317,8 +470,43 @@
     /** Switch to a view: draw it now, then read the list again. What a tab press does. */
     function show(name) {
       view = name;
+      acted.clear();
       draw();
-      refresh();
+      if (name === "feed") openFeed();
+      else refresh();
+    }
+
+    /**
+     * Asks the shell to fetch the sources not read today, then reads the list again. Never on a timer. The shell
+     * runs one fetch at a time, and the page is its only caller, so a check that finds the page's own fetch still
+     * going waits for it to end and then fetches again: a source added meanwhile is still fetched. If the shell
+     * says it is busy anyway, nothing ran, and that is said.
+     */
+    async function check() {
+      checking += 1;
+      draw();
+      try {
+        while (fetching) await fetching.catch(() => {});
+        const mine = api.feedRefresh();
+        fetching = mine;
+        let result;
+        try {
+          result = await mine;
+        } finally {
+          if (fetching === mine) fetching = null;
+        }
+        if (result && result.busy) problem = "Could not check your sources just now. Try again in a moment.";
+      } catch (e) {
+        problem = "Could not check your sources. What is stored is shown.";
+      }
+      checking -= 1;
+      if (view === "feed") await refresh(!!problem);
+    }
+
+    /** The Feed was opened (#181): draw what is stored, then check. A failure leaves what is stored on screen. */
+    async function openFeed() {
+      await refresh();
+      if (view === "feed") await check();
     }
 
     function draw() {
@@ -340,13 +528,21 @@
       const body = [];
       if (problem) body.push(el("p", problem, { class: "problem", role: "alert" }));
       if (view === "settings") body.push(...settings());
-      else if (rows !== null) {
+      else if (view === "feed") {
+        if (rows !== null) body.push(...feedView());
+      } else if (rows !== null) {
         body.push(...muted.map(mutedLine));
         const shown = view === "today" ? groups(rows, now()) : sections(rows).filter((s) => s.title !== "Closed" || s.rows.length);
         if (view === "today" && !shown.length) body.push(el("p", EMPTY, { class: "empty" }));
         body.push(...shown.flatMap(group));
       }
+      // Taking the address field out of the page drops its focus, so put the focus and caret back.
+      const field = addressField && doc.activeElement === addressField ? { from: addressField.selectionStart, to: addressField.selectionEnd } : null;
       ui.root.replaceChildren(...tabs, ...body);
+      if (field && view === "feed") {
+        addressField.focus();
+        try { addressField.setSelectionRange(field.from, field.to); } catch (e) { /* a field type without a caret */ }
+      }
       if (arrived && ui.scrollTo) ui.scrollTo(focus);
     }
 
@@ -360,7 +556,7 @@
       focusItem: async (id) => {
         focus = id;
         focusPending = true;
-        if (view === "settings") view = "today";
+        if (view === "settings" || view === "feed") view = "today";
         await refresh();
       },
     };

@@ -393,6 +393,29 @@ pub(super) fn apply_in(
     Ok(to)
 }
 
+/// How long an update stays on the list (TD 2A and 2D).
+pub const UPDATE_DAYS: i64 = 14;
+
+/// The body of [`Store::expire_updates`], inside a transaction the caller holds.
+pub(super) fn expire_updates_in(tx: &Transaction<'_>, now: i64) -> Result<usize> {
+    let cutoff = now - UPDATE_DAYS * super::SECONDS_PER_DAY;
+    let due: Vec<i64> = {
+        let mut statement = tx.prepare(
+            "SELECT id FROM items WHERE kind = 'update' AND purged_at IS NULL
+               AND state IN ('proposed', 'open', 'snoozed') AND created_at <= ?1",
+        )?;
+        let ids = statement.query_map([cutoff], |r| r.get(0))?;
+        ids.collect::<std::result::Result<_, _>>()?
+    };
+    for id in &due {
+        apply_in(tx, *id, ItemEvent::Expire, Via::Rule, Some("Added more than 14 days ago"), now)?;
+    }
+    // The excerpt goes at 14 days, whatever state the card is in.
+    #[cfg(feature = "prototype")]
+    super::feed::drop_old_texts(tx, cutoff)?;
+    Ok(due.len())
+}
+
 /// Whether the item's `task_due` series is muted right now. False for any other item.
 fn series_muted(tx: &Transaction<'_>, id: i64) -> Result<bool> {
     Ok(tx.query_row(
@@ -485,6 +508,15 @@ impl Store {
                  (SELECT state FROM items WHERE id = NEW.item AND purged_at IS NULL), 'missing')
                  NOT IN ('open', 'snoozed')
                BEGIN SELECT RAISE(ABORT, 'only an open or snoozed item has a notification'); END;
+             -- An update never notifies (#181), whatever writes the row.
+             CREATE TRIGGER IF NOT EXISTS notifications_no_update_insert BEFORE INSERT ON notifications
+               WHEN NEW.state = 'scheduled'
+                 AND (SELECT kind FROM items WHERE id = NEW.item) = 'update'
+               BEGIN SELECT RAISE(ABORT, 'an update never notifies'); END;
+             CREATE TRIGGER IF NOT EXISTS notifications_no_update_update BEFORE UPDATE OF state, item ON notifications
+               WHEN NEW.state = 'scheduled'
+                 AND (SELECT kind FROM items WHERE id = NEW.item) = 'update'
+               BEGIN SELECT RAISE(ABORT, 'an update never notifies'); END;
              CREATE TRIGGER IF NOT EXISTS notifications_update_guard BEFORE UPDATE OF state, item ON notifications
                WHEN NEW.state = 'scheduled' AND COALESCE(
                  (SELECT state FROM items WHERE id = NEW.item AND purged_at IS NULL), 'missing')
@@ -568,6 +600,16 @@ impl Store {
         Ok(items)
     }
 
+    /// Moves every proposed, open or snoozed `update` added 14 days or more before `now` to `expired`,
+    /// through the same state table as any other move, and returns how many. TD 2A: the 14 days count
+    /// from when the card was added. A closed update is left alone.
+    pub fn expire_updates(&mut self, now: i64) -> Result<usize> {
+        let tx = self.write_tx()?;
+        let n = expire_updates_in(&tx, now)?;
+        tx.commit()?;
+        Ok(n)
+    }
+
     /// Removes the text of items closed more than `retention_days` ago, with their history and
     /// notifications, and returns how many. Each row stays as a blank holding its `dedupe_key`, so
     /// the item does not return. There is no undo after this.
@@ -596,6 +638,8 @@ impl Store {
             tx.execute("DELETE FROM item_events WHERE item = ?1", [id])?;
             tx.execute("DELETE FROM notifications WHERE item = ?1", [id])?;
         }
+        #[cfg(feature = "prototype")]
+        super::feed::drop_purged_texts(&tx)?;
         tx.commit()?;
         Ok(due.len())
     }

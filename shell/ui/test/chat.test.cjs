@@ -19,13 +19,18 @@ class Node {
 }
 const fakeDoc = { createElement: (t) => new Node(t) };
 
-function setup({ send, attach } = {}) {
+function setup({ send, attach, discuss } = {}) {
   const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
-  const calls = { send: [], expand: 0, attach: [] };
+  const calls = { send: [], expand: 0, attach: [], discuss: [] };
   const api = {
     expand: () => { calls.expand++; },
     send: send ? (c, m, on) => { calls.send.push({ c, m: JSON.parse(JSON.stringify(m)) }); return send(c, m, on); }
       : async (c, m, on) => { calls.send.push({ c, m: JSON.parse(JSON.stringify(m)) }); on("Dear "); on("colleague."); return { ok: true }; },
+    discuss: async (item, m, on) => {
+      calls.discuss.push({ item, m: JSON.parse(JSON.stringify(m)) });
+      if (discuss) return discuss(item, m, on);
+      on("It is about "); on("a made-up thing."); return { ok: true, proposed: null };
+    },
     attach: async (p) => { calls.attach.push(p); return attach ? attach(p) : { ok: true, name: "minutes.docx", text: "Item 1: budget. Action: Test Person." }; },
   };
   const chat = createChat(fakeDoc, api, ui);
@@ -735,4 +740,156 @@ test("bootOpts: a card that cannot be read is no card", async () => {
   const main = await bootOpts({ body: { dataset: { window: "main" } } }, async () => { throw new Error("no"); });
   assert.equal(main.savedCard, null);
   assert.equal(typeof main.card.set, "function");
+});
+
+
+// ---- a discussion about a feed card (#181) ----
+
+const CARD = { id: 41, title: "A made-up article" };
+const banner = (ui) => ui.log.children.filter((c) => c.attrs["data-discuss"] === "true");
+
+test("discuss: starting shows who is discussed and a way out, and sends nothing", () => {
+  const { chat, ui, calls } = setup();
+  assert.equal(chat.startDiscussion(CARD), true);
+  assert.equal(banner(ui).length, 1);
+  assert.equal(banner(ui)[0].children[0].textContent, "Discussing: A made-up article");
+  assert.equal(banner(ui)[0].children[1].textContent, "Stop discussing");
+  assert.equal(calls.send.length + calls.discuss.length, 0);
+  assert.equal(chat.state().discussing, 41);
+});
+
+test("discuss: a question goes to chat_discuss with the card's id and the talk so far, with no classification chosen", async () => {
+  const { chat, ui, calls } = setup();
+  chat.startDiscussion(CARD);
+  ui.input.value = "What is this about?";
+  assert.equal(await chat.ask(), true);
+  assert.equal(calls.send.length, 0, "never the ordinary chat");
+  assert.deepEqual(calls.discuss, [{ item: 41, m: [{ role: "user", content: "What is this about?" }] }]);
+  ui.input.value = "And then?";
+  await chat.ask();
+  assert.deepEqual(calls.discuss[1].m, [
+    { role: "user", content: "What is this about?" }, { role: "assistant", content: "It is about a made-up thing." }, { role: "user", content: "And then?" },
+  ]);
+  assert.equal(calls.discuss.every((c) => Object.keys(c).sort().join() === "item,m"), true);
+});
+
+test("discuss: it starts with no earlier messages, and after Stop discussing the next chat turn carries none of it", async () => {
+  const { chat, ui, calls } = setup();
+  ui.select.value = "personal";
+  ui.input.value = "an ordinary question";
+  await chat.ask();
+  assert.equal(chat.state().messages.length, 2);
+  chat.startDiscussion(CARD);
+  assert.deepEqual(chat.state().messages, [], "none of the earlier chat is in the discussion");
+  ui.input.value = "what does the article say?";
+  await chat.ask();
+  assert.deepEqual(calls.discuss[0].m, [{ role: "user", content: "what does the article say?" }]);
+  assert.equal(chat.stopDiscussion(), true);
+  assert.deepEqual(chat.state().messages, [], "stopping clears the discussion");
+  assert.equal(banner(ui).length, 0);
+  ui.input.value = "back to ordinary chat";
+  await chat.ask();
+  assert.deepEqual(calls.send[1].m, [{ role: "user", content: "back to ordinary chat" }], "no article text, no discussion");
+  assert.equal(calls.discuss.length, 1);
+});
+
+test("discuss: Stop and Discuss pressed mid-reply do nothing", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const { chat, ui, calls } = setup({ discuss: async (item, m, on) => { on("part"); await gate; return { ok: true, proposed: null }; } });
+  chat.startDiscussion(CARD);
+  ui.input.value = "slow question";
+  const asked = chat.ask();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(chat.state().busy, true);
+  assert.equal(chat.stopDiscussion(), false, "Stop does nothing mid-reply");
+  assert.equal(chat.startDiscussion({ id: 42, title: "Another" }), false, "Discuss does nothing mid-reply");
+  assert.equal(chat.state().discussing, 41);
+  release();
+  await asked;
+  assert.deepEqual(chat.state().messages, [{ role: "user", content: "slow question" }, { role: "assistant", content: "part" }]);
+  assert.equal(calls.discuss.length, 1);
+});
+
+test("discuss: Discuss mid-reply of an ordinary chat does nothing, so the chat never carries the article", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const { chat, ui } = setup({ send: async (c, m, on) => { on("x"); await gate; return { ok: true }; } });
+  ui.select.value = "personal";
+  ui.input.value = "ordinary";
+  const asked = chat.ask();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(chat.startDiscussion(CARD), false);
+  assert.equal(chat.state().discussing, null);
+  assert.match(ui.status.textContent, /Wait for the reply to finish first\./, "it says why, not nothing");
+  release();
+  await asked;
+  assert.equal(chat.state().messages.length, 2);
+});
+
+test("discuss: a document waiting for a classification is dropped on start and never sent to chat_discuss", async () => {
+  const { chat, ui, calls } = setup();
+  assert.equal(await chat.drop(["/tmp/minutes.docx"]), false);
+  assert.equal(chat.state().pendingDoc, true);
+  chat.startDiscussion(CARD);
+  assert.equal(chat.state().pendingDoc, false);
+  ui.select.value = "personal";
+  await chat.classificationChanged();
+  assert.equal(calls.send.length + calls.discuss.length, 0, "the document went nowhere");
+});
+
+test("discuss: dropping a document ends the discussion", async () => {
+  const { chat, ui, calls } = setup();
+  chat.startDiscussion(CARD);
+  ui.select.value = "personal";
+  await chat.drop(["/tmp/minutes.docx"]);
+  assert.equal(chat.state().discussing, null);
+  assert.equal(banner(ui).length, 0);
+  assert.equal(calls.discuss.length, 0);
+  assert.equal(calls.send.length, 1, "the summary is an ordinary chat turn");
+});
+
+test("discuss: a to-do question is not routed to the to-do path while discussing", async () => {
+  const { chat, ui, calls } = setup();
+  chat.startDiscussion(CARD);
+  ui.input.value = "remind me Friday to send the return";
+  await chat.ask();
+  assert.equal(calls.discuss.length, 1);
+  assert.equal(chat.state().flow, null);
+});
+
+test("discuss: it will not start over a to-do question that is waiting", async () => {
+  const { chat, ui } = setup();
+  ui.input.value = "remind me Friday to send the return";
+  await chat.ask();
+  assert.ok(chat.state().flow, "a to-do question is open");
+  assert.equal(chat.startDiscussion(CARD), false);
+  assert.match(ui.status.textContent, /Finish or cancel/);
+});
+
+test("discuss: a failed turn is taken back and the discussion stays", async () => {
+  const { chat, ui } = setup({ discuss: async () => ({ ok: false, error: { message: "The reply stopped early." } }) });
+  chat.startDiscussion(CARD);
+  ui.input.value = "hello";
+  assert.equal(await chat.ask(), false);
+  assert.equal(chat.state().discussing, 41);
+  assert.deepEqual(chat.state().messages, []);
+  assert.equal(ui.input.value, "hello");
+});
+
+test("discuss: the card's title is drawn as text", () => {
+  const { chat, ui } = setup();
+  chat.startDiscussion({ id: 9, title: "<img src=x onerror=alert(1)>" });
+  assert.equal(banner(ui)[0].children[0].textContent, "Discussing: <img src=x onerror=alert(1)>");
+  assert.equal(banner(ui)[0].children[0].tag, "p");
+});
+
+test("discuss: tauriApi sends chat_discuss with the item, the messages and a channel, and nothing else", async () => {
+  const sent = [];
+  class Channel {}
+  const invoke = async (cmd, args) => { sent.push([cmd, Object.keys(args).sort()]); args.onEvent.onmessage({ text: "hi" }); return { proposed: null }; };
+  const got = [];
+  const r = await tauriApi(invoke, Channel).discuss(41, [{ role: "user", content: "q" }], (t) => got.push(t));
+  assert.deepEqual(sent, [["chat_discuss", ["item", "messages", "onEvent"]]]);
+  assert.deepEqual([r.ok, got], [true, ["hi"]]);
 });
