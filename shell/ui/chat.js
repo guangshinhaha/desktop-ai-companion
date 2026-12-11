@@ -62,8 +62,9 @@
   const CARDS = ["todo_when", "todo_confirm", "todo_duplicate"];
 
   function createChat(doc, api, ui, opts = {}) {
-    // ui: { input, select, log, status }. opts: { now, onTodoAdded, onState, card, savedCard }. `card` is { set } and
+    // ui: { input, select, log, status }. opts: { now, onTodoAdded, onState, card, savedCard, orb }. `card` is { set } and
     // `savedCard` the card a rebuilt main window restores (#253, decision 0018); without `card` nothing is saved.
+    // `orb(state, size, label)` makes a thinking orb (orb.js, #269): main window only, and a reply never waits on it.
     const now = opts.now || (() => new Date());
     let messages = []; // what the service has seen and answered
     let turns = []; // what the officer sees: { role, text }
@@ -148,6 +149,29 @@
       if (turns.length) open();
     }
 
+    /** Puts a started 64 px "working" orb in `node`, or returns null: no orb here, or it failed. Never throws. */
+    function startOrb(node) {
+      if (!opts.orb) return null;
+      try {
+        const orb = opts.orb("working", 64);
+        node.append(orb.el);
+        orb.start();
+        return orb;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function stopOrb(orb) {
+      if (!orb) return;
+      try {
+        orb.stop();
+        if (typeof orb.el.remove === "function") orb.el.remove();
+      } catch (e) {
+        // an orb that will not stop is only a picture; the turn goes on
+      }
+    }
+
     function say(text, alert) {
       ui.status.textContent = text;
       ui.status.setAttribute("role", alert ? "alert" : "status");
@@ -174,14 +198,19 @@
       const reply = turns[turns.length - 1];
       nodes.get(reply).setAttribute("data-pending", ""); // the stylesheet shows "Thinking…" on it until text arrives
       const outgoing = [...messages, { role: "user", content }];
+      // The orb sits in the empty reply while it is pending. It goes on the first text and on every way out of the turn.
+      const orb = startOrb(nodes.get(reply));
       let r;
       try {
         r = await api.send(classification(), outgoing, (chunk) => {
           reply.text += chunk;
+          if (reply.text) stopOrb(orb);
           draw();
         });
       } catch (e) {
         r = { ok: false, error: { message: "Could not send that. Your text is still here. Try again." } };
+      } finally {
+        stopOrb(orb);
       }
       busy = false;
       nodes.get(reply).removeAttribute("data-pending");
@@ -714,13 +743,16 @@
       // With one, a clicked notification's item must start in a visible list, and Today, Tasks and Settings are its buttons.
       const sidebar = root.CompanionMain ? root.CompanionMain.createSidebar(d, { onList: focus !== null }) : null;
       // The main window also loads panel.js (#254): Memo's avatar and status, and Today with a progress line.
-      const panel = root.CompanionPanel ? root.CompanionPanel.createPanel(d) : null;
+      // orb.js is loaded by the main window only; without it nothing here changes (#269).
+      const orb = root.CompanionOrb ? (state, size, label) => root.CompanionOrb.createOrb(d, root, { state, size, label }) : undefined;
+      const panel = root.CompanionPanel ? root.CompanionPanel.createPanel(d, undefined, orb) : null;
       const today = root.CompanionToday.createToday(d, root.CompanionToday.todayApi(invoke), { root: d.getElementById("today"), focus, scrollTo, ...(sidebar ? { onView: sidebar.onView } : {}), ...(panel ? { onRows: panel.rows } : {}) });
       if (sidebar) sidebar.attach(today.show);
       const boot = await bootOpts(d, invoke);
       const chat = createChat(d, tauriApi(invoke, tauri.core.Channel), ui, {
         onTodoAdded: () => { if (panel) panel.caught(); today.refresh(); },
         ...(panel ? { onState: panel.state } : {}),
+        ...(orb ? { orb } : {}),
         ...boot,
       });
       const send = d.querySelector("[data-send]");
