@@ -806,6 +806,52 @@ test("a briefing that arrives during a reply is held until the reply ends, and a
   assert.equal(chat.state().turns.filter((t) => t.kind === "briefing").length, 1);
 });
 
+// A briefing that lands while a to-do add or a task run is in flight is shown when that call ends, on every path.
+function briefingDuring(apiPart) {
+  const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
+  ui.select.value = "synthetic";
+  const api = { expand() {}, tasks: async () => [{ id: "tsk_s", version: 1, name: "Send report", inputs: [] }], send: async () => ({ ok: true }), ...apiPart.api(), };
+  const chat = createChat(fakeDoc, api, ui, { briefing: { take: async () => made } });
+  const say = async (t) => { ui.input.value = t; return chat.ask(); };
+  const shown = () => chat.state().turns.filter((t) => t.kind === "briefing").length;
+  return { chat, ui, say, shown };
+}
+
+for (const [name, outcome] of [["adds", () => ({ added: 1 })], ["is a duplicate", () => ({ duplicate: true })], ["fails", () => { throw new Error("no"); }]]) {
+  test(`a briefing held while a to-do add is in flight shows when the add ${name}`, async () => {
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const t = briefingDuring({ api: () => ({ todoAdd: async () => { await gate; return outcome(); } }) });
+    await t.say("send the made-up return tomorrow 3pm");
+    const add = [...all(t.ui.log)].find((n) => n.tag === "button" && n.textContent === "Add");
+    add.click();
+    await tick();
+    assert.equal(t.chat.state().busy, true);
+    assert.equal(await t.chat.briefing(), true);
+    assert.equal(t.shown(), 0, "held while the add is in flight");
+    release();
+    await tick();
+    assert.equal(t.chat.state().busy, false);
+    assert.equal(t.shown(), 1, "shown once the add ends");
+  });
+}
+
+test("a briefing held while a task runs shows when the run ends", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const t = briefingDuring({ api: () => ({ replay: async () => { await gate; return { ok: true }; } }) });
+  await t.say("run Send report");
+  await t.say("yes");
+  const running = t.say("Dana");
+  await tick();
+  assert.equal(t.chat.state().busy, true, JSON.stringify(t.chat.state().turns));
+  assert.equal(await t.chat.briefing(), true);
+  assert.equal(t.shown(), 0);
+  release();
+  await running;
+  assert.equal(t.shown(), 1);
+});
+
 test("without a briefing hook (the officer page) nothing is asked and nothing is shown", async () => {
   const { chat, ui } = setup();
   assert.equal(await chat.briefing(), false);
