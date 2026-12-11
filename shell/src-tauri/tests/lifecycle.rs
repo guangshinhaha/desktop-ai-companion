@@ -130,7 +130,11 @@ fn the_panel_exists_only_in_the_prototype_build() {
 #[test]
 fn the_panel_closes_on_blur() {
     let b = body("toggle_quick");
-    assert!(b.contains("Focused(false)") && b.contains(".close()"));
+    // The close must sit inside the blur arm itself: the toggle branch above has its own `.close()`.
+    assert!(b.contains("on_window_event"), "toggle_quick must listen for window events");
+    let arm = &b[b.find("Focused(false)").expect("toggle_quick lacks a Focused(false) arm")..];
+    let arm = &arm[..arm.find("}\n").map_or(arm.len(), |i| i + 1)];
+    assert!(arm.contains(".close()"), "the Focused(false) arm must close the panel, got: {arm}");
     for want in ["QUICK_SPEC", "quick.html", ".transparent(true)", ".shadow(true)", "Popover", "set_focus"] {
         assert!(b.contains(want), "toggle_quick lacks {want}");
     }
