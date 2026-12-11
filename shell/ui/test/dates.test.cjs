@@ -219,3 +219,14 @@ test("words after 'in' that are not a time from now are left alone", () => {
   const p = parse("remind me to water the plants in the office");
   assert.deepEqual([p.due, p.recognised], [null, false]);
 });
+
+test("another day or a clock time with a trailing relative time asks, never guesses (#288 review round 2)", () => {
+  for (const text of ["remind me at 5pm to leave in 10 minutes", "remind me at 3pm that the meeting starts in 10 minutes",
+    "remind me next Friday to book a car in half an hour", "remind me tonight to leave in an hour",
+    "remind me to call Ben tomorrow about the car in 2 hours", "test reminder tomorrow in 2 hours"]) {
+    const p = parse(text);
+    assert.ok(p, text);
+    assert.equal(p.due, null, text);
+    assert.equal(p.recognised, false, text);
+  }
+});

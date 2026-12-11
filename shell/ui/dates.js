@@ -20,6 +20,9 @@
   const VAGUE = `,?\\s+(?:${HOUR}|${PART})(?![\\p{L}\\p{N}])`;
   // The same said away from the date, where only wording that is plainly a time counts.
   const ELSEWHERE = new RegExp(`(?<![\\p{L}\\p{N}])(?:${TIME}|at\\s+\\d{1,4}(?:\\.\\d{2})?|in\\s+the\\s+(?:morning|afternoon|evening|night)|at\\s+(?:noon|midday|midnight|lunch\\s?time))(?![\\p{L}\\p{N}])`, "iu");
+  // Another day or time anywhere in the words around a relative time: then there are two times to
+  // choose from, so the officer is asked.
+  const OTHER_WHEN = new RegExp(`(?<![\\p{L}\\p{N}'’/-])(?:${DATE}|tonight|this\\s+(?:morning|afternoon|evening))(?![\\p{L}\\p{N}'’/-])`, "iu");
   const LEADING = new RegExp(`^${WHEN}`, "iu");
   const TRAILING = new RegExp(`(?<![\\p{L}\\p{N}'’/-])${WHEN}$`, "iu");
   const TRAILING_VAGUE = new RegExp(`(?<![\\p{L}\\p{N}'’/-])${WHEN}${VAGUE}$`, "iu");
@@ -106,11 +109,11 @@
     // A date straight after "remind me" wins, as it always has: "remind me Friday to book in an hour".
     const rel = remindMe && LEADING.test(body) ? null : relativeOf(body, remindMe);
     if (rel) {
-      // A date as well as a relative time, or words after a leading time that are not clearly apart
+      // Another date or a clock time as well as a relative time, or words after a leading time that are not clearly apart
       // from it ("in 1 hour 30 minutes", "in an hour and a half"): ask, never guess.
       const atStart = remindMe && REL_LEADING.test(body);
       const left = rel.rest.replace(/[\s.,;:!-]+$/, "");
-      if (TRAILING.test(left) || TRAILING_VAGUE.test(left) || (atStart && !APART.test(rel.rest))) {
+      if (OTHER_WHEN.test(left) || ELSEWHERE.test(left) || TRAILING.test(left) || TRAILING_VAGUE.test(left) || (atStart && !APART.test(rel.rest))) {
         return asked(remindMe ? join(body) : body, false, false);
       }
       const title = remindMe ? join(rel.rest) : rel.rest.replace(/[\s,:;-]+$/, "").trim();
