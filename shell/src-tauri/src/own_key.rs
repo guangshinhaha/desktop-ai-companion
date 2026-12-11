@@ -71,7 +71,7 @@ impl InputError {
     pub fn plain(self) -> &'static str {
         match self {
             InputError::Provider => "Choose a provider.",
-            InputError::BaseUrl => "The base URL must be an https address with no user name, query or fragment.",
+            InputError::BaseUrl => "For Anthropic leave the base URL empty. For OpenAI-compatible it must be an https address with no user name, query or fragment.",
             InputError::Model => "The model name is missing, too long or has odd characters.",
             InputError::Key => "The key is missing, too long or has spaces or odd characters.",
         }
@@ -91,19 +91,32 @@ fn plain_text(s: &str, max: usize) -> bool {
     !s.is_empty() && s.chars().count() <= max && !s.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
+/// A key goes into an HTTP header, so it must be visible ASCII. A pasted zero-width space would pass `plain_text`
+/// and then fail every send as "could not reach the provider".
+fn header_safe(s: &str) -> bool {
+    s.bytes().all(|b| (0x21..=0x7e).contains(&b))
+}
+
 impl OwnKey {
-    /// The one constructor for typed or stored input. Anthropic ignores `base_url`: its address is fixed.
+    /// The one constructor for typed or stored input. Anthropic takes no `base_url`: its address is fixed, and a typed one is refused.
     pub fn parse(provider: &str, base_url: &str, model: &str, key: &str) -> Result<OwnKey, InputError> {
         let provider = Provider::from_name(provider).ok_or(InputError::Provider)?;
         let model = model.trim();
         if !plain_text(model, 200) {
             return Err(InputError::Model);
         }
-        if !plain_text(key, 4096) {
+        if !plain_text(key, 4096) || !header_safe(key) {
             return Err(InputError::Key);
         }
         let endpoint = match provider {
-            Provider::Anthropic => Url::parse(ANTHROPIC_URL).map_err(|_| InputError::BaseUrl)?,
+            Provider::Anthropic => {
+                // Its address is fixed. A typed base URL would be dropped without a word and the key sent to
+                // Anthropic instead of the gateway the user meant, so refuse it.
+                if !base_url.trim().is_empty() {
+                    return Err(InputError::BaseUrl);
+                }
+                Url::parse(ANTHROPIC_URL).map_err(|_| InputError::BaseUrl)?
+            }
             Provider::OpenAi => {
                 let mut url = Url::parse(base_url.trim()).map_err(|_| InputError::BaseUrl)?;
                 let ok = url.scheme() == "https"
@@ -619,8 +632,11 @@ mod tests {
         StdioService::prototype().with_vault(vault)
     }
     fn tmp(name: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let d = std::env::temp_dir().join(format!("companion-ownkey-{name}-{}-{nanos}", std::process::id()));
+        // A counter, not the clock: two tests starting in the same tick must not share a folder.
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("companion-ownkey-{name}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
     }
@@ -636,7 +652,10 @@ mod tests {
     #[test]
     fn typed_input_is_checked_and_the_error_names_the_field_only() {
         assert!(OwnKey::parse("anthropic", "", "m", MARKER).is_ok());
-        assert!(OwnKey::parse("anthropic", "http://ignored.invalid", "m", MARKER).is_ok(), "the address is fixed, so a typed one is ignored");
+        assert_eq!(OwnKey::parse("anthropic", "https://gateway.example/v1", "m", MARKER).err(), Some(InputError::BaseUrl), "a gateway's key must not go to Anthropic");
+        assert_eq!(OwnKey::parse("anthropic", "http://ignored.invalid", "m", MARKER).err(), Some(InputError::BaseUrl));
+        assert_eq!(OwnKey::parse("anthropic", "", "m", "key\u{200b}zero-width").err(), Some(InputError::Key), "a key that cannot go in a header is refused up front");
+        assert_eq!(OwnKey::parse("openai", "https://example.invalid/x", "m", "k\u{e9}y").err(), Some(InputError::Key));
         assert!(OwnKey::parse("openai", "https://example.invalid/x", "m", MARKER).is_ok());
         assert_eq!(OwnKey::parse("other", "", "m", MARKER).err(), Some(InputError::Provider));
         for bad in ["http://example.invalid/x", "https://user@example.invalid/x", "https://u:p@example.invalid/x", "https://example.invalid/x?a=b", "https://example.invalid/x#f", "example.invalid", "", "ftp://example.invalid"] {
