@@ -7,3 +7,14 @@ nav button[aria-pressed="true"] { border-color: Highlight; font-weight: 600; }
 #notice { flex: none; padding: 12px 0 4px; }
 [data-pane="chat"] { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; }
 [data-pane="chat"][hidden], #today[hidden] { display: none; }
+/* The Feed (#181): update cards, sources and the Discuss banner. Layout only; the look is #254. */
+#today .excerpt { margin-top: 4px; font-size: 13px; }
+#today .link { margin-top: 4px; font-size: 12px; color: GrayText; overflow-wrap: anywhere; word-break: break-all; }
+#today li[data-kind="update"] .steps { flex-wrap: wrap; justify-content: flex-end; max-width: 210px; }
+#today li[data-kind="update"], #today li[data-kind="source"] { padding: 8px 0; border-bottom: 1px solid color-mix(in srgb, GrayText 30%, transparent); }
+#today li[data-kind="update"][data-state="done"] .title, #today li[data-kind="update"][data-state="dismissed"] .title { color: GrayText; }
+#today .source-add { display: flex; gap: 8px; align-items: center; padding: 8px 0; }
+#today .source-add input { padding: 6px 10px; font-size: 13px; }
+#today .empty[role="status"] { margin-top: 8px; }
+#log .card[data-discuss] { margin-top: 4px; padding-top: 8px; border-top: 1px solid GrayText; }
+#log .card[data-discuss] p { flex: 1; min-width: 0; margin: 0; font-size: 14px; }
