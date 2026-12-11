@@ -7,3 +7,4 @@ nav button[aria-pressed="true"] { border-color: Highlight; font-weight: 600; }
 #notice { flex: none; padding: 12px 0 4px; }
 [data-pane="chat"] { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; }
 [data-pane="chat"][hidden], #today[hidden] { display: none; }
+#log p[data-kind="briefing"] { white-space: pre-line; }

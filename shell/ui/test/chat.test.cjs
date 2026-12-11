@@ -4,7 +4,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { createChat, tauriApi, applyProfile, loadProfile, bootOpts, SUMMARY_PROMPT } = require("../chat.js");
+const { createChat, briefingText, tauriApi, applyProfile, loadProfile, bootOpts, SUMMARY_PROMPT } = require("../chat.js");
 
 class Node {
   constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.value = ""; this._text = ""; this.on = {}; }
@@ -733,4 +733,105 @@ test("bootOpts: a card that cannot be read is no card", async () => {
   const main = await bootOpts({ body: { dataset: { window: "main" } } }, async () => { throw new Error("no"); });
   assert.equal(main.savedCard, null);
   assert.equal(typeof main.card.set, "function");
+});
+
+// MARK: the morning briefing (#260)
+
+const made = {
+  dueToday: [{ item: 1, title: "Send the made-up report", reason: "due today 3pm" }, { item: 2, title: "Call back", reason: "due today 12pm, snoozed twice" }],
+  overdue: [{ item: 3, title: "Renew the made-up pass", reason: "due 8 Dec" }],
+  nothing: null,
+};
+
+function withBriefing(takes) {
+  const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
+  const sent = [];
+  const api = { expand() {}, send: async (c, m, on) => { sent.push(JSON.parse(JSON.stringify(m))); on("ok"); return { ok: true }; }, attach: async () => ({ ok: false }) };
+  let taken = 0;
+  const briefing = { take: async () => { const v = takes[Math.min(taken, takes.length - 1)]; taken++; return typeof v === "function" ? v() : v; } };
+  const chat = createChat(fakeDoc, api, ui, { briefing });
+  return { chat, ui, sent, taken: () => taken };
+}
+
+test("the briefing shows what is due and what slipped, each with its reason", async () => {
+  const { chat, ui } = withBriefing([made]);
+  assert.equal(await chat.briefing(), true);
+  const [node] = ui.log.children;
+  assert.equal(node.attrs["data-kind"], "briefing");
+  assert.equal(
+    node.textContent,
+    "Due today\n• Send the made-up report: due today 3pm\n• Call back: due today 12pm, snoozed twice\nOverdue\n• Renew the made-up pass: due 8 Dec"
+  );
+});
+
+test("a second open the same day shows nothing more", async () => {
+  const { chat, ui } = withBriefing([made, null]);
+  await chat.briefing();
+  assert.equal(await chat.briefing(), false);
+  assert.equal(ui.log.children.length, 1);
+});
+
+test("an empty day says exactly Nothing due today", async () => {
+  const { chat, ui } = withBriefing([{ dueToday: [], overdue: [], nothing: "Nothing due today" }]);
+  await chat.briefing();
+  assert.equal(ui.log.children[0].textContent, "Nothing due today");
+  assert.equal(briefingText({}), "Nothing due today");
+});
+
+test("the briefing is never sent to the model: it is not in the messages of the next send", async () => {
+  const { chat, ui, sent } = withBriefing([made]);
+  await chat.briefing();
+  ui.select.value = "official-open";
+  ui.input.value = "What should I do first?";
+  await chat.ask();
+  const everything = JSON.stringify(sent);
+  assert.ok(!everything.includes("made-up report") && !everything.includes("Overdue"), everything);
+  assert.equal(chat.state().messages.length, 2);
+  assert.equal(chat.state().turns.filter((t) => t.kind === "briefing").length, 1);
+});
+
+test("a briefing that arrives during a reply is held until the reply ends, and a failed turn does not eat it", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
+  const api = { expand() {}, send: async () => { await gate; return { ok: false, error: { message: "no" } }; }, attach: async () => ({ ok: false }) };
+  const chat = createChat(fakeDoc, api, ui, { briefing: { take: async () => made } });
+  ui.select.value = "official-open";
+  ui.input.value = "Hello";
+  const asking = chat.ask();
+  assert.equal(await chat.briefing(), true);
+  assert.equal(ui.log.children.filter((c) => c.attrs["data-kind"] === "briefing").length, 0, "not drawn mid-reply");
+  release();
+  await asking;
+  assert.equal(chat.state().turns.filter((t) => t.kind === "briefing").length, 1);
+});
+
+test("without a briefing hook (the officer page) nothing is asked and nothing is shown", async () => {
+  const { chat, ui } = setup();
+  assert.equal(await chat.briefing(), false);
+  assert.equal(ui.log.children.length, 0);
+});
+
+test("a briefing that cannot be read is no briefing", async () => {
+  const { chat, ui } = withBriefing([() => { throw new Error("no"); }]);
+  assert.equal(await chat.briefing(), false);
+  assert.equal(ui.log.children.length, 0);
+});
+
+test("bootOpts gives the main page a lazy briefing hook that calls briefing_take only when asked", async () => {
+  const calls = [];
+  const main = await bootOpts({ body: { dataset: { window: "main" } } }, async (name) => { calls.push(name); return null; });
+  assert.deepEqual(calls, ["card_get"]);
+  await main.briefing.take();
+  assert.deepEqual(calls, ["card_get", "briefing_take"]);
+  assert.equal((await bootOpts({ body: { dataset: {} } }, async () => null)).briefing, undefined);
+});
+
+test("the briefing code uses no timer, no fetch and no model call of its own", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "chat.js"), "utf8");
+  const a = src.indexOf("The morning briefing (#260)");
+  const body = src.slice(a, src.indexOf("function say(", a));
+  for (const banned of ["setTimeout", "setInterval", "fetch(", "api.send", "XMLHttpRequest", "requestAnimationFrame"]) assert.ok(!body.includes(banned), banned);
+  const boot = src.slice(src.indexOf("The briefing (#260): on load"), src.indexOf('tauri.event.listen("focus-item"'));
+  assert.ok(!/setTimeout|setInterval/.test(boot));
 });
