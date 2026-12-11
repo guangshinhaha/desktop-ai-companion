@@ -38,10 +38,10 @@ pub struct Parsed {
 }
 
 /// Plain text from a field that may hold markup: tags stripped (the contents of `script` and `style` go
-/// too), control, invisible and direction-changing characters removed, spaces collapsed, then cut to `max`
+/// too), HTML entities decoded once (after the tags, so a decoded `<` is only text), control, invisible and direction-changing characters removed, spaces collapsed, then cut to `max`
 /// characters.
 pub fn clean(raw: &str, max: usize) -> String {
-    let stripped = strip_tags(raw);
+    let stripped = decode_entities(&strip_tags(raw));
     let mut out = String::new();
     let mut gap = false;
     for c in stripped.chars() {
@@ -62,6 +62,71 @@ pub fn clean(raw: &str, max: usize) -> String {
         }
     }
     out.chars().take(max).collect()
+}
+
+/// Decodes HTML character references once: numeric ones and the common named ones. An unknown name, or
+/// text that is not a reference, stays as written. What it decodes is not read again, and it runs after
+/// [`strip_tags`], so a decoded `<` is only text.
+fn decode_entities(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at + 1..];
+        let decoded = tail.find(';').filter(|&end| end <= 10).and_then(|end| {
+            let name = &tail[..end];
+            let c = if let Some(num) = name.strip_prefix('#') {
+                let code = match num.strip_prefix(['x', 'X']) {
+                    Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                    None => num.parse::<u32>().ok(),
+                };
+                code.and_then(char::from_u32)
+            } else {
+                named_entity(name)
+            };
+            c.map(|c| (c, end))
+        });
+        match decoded {
+            Some((c, end)) => {
+                out.push(c);
+                rest = &tail[end + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn named_entity(name: &str) -> Option<char> {
+    Some(match name {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "nbsp" => ' ',
+        "hellip" => '…',
+        "mdash" => '—',
+        "ndash" => '–',
+        "lsquo" => '‘',
+        "rsquo" => '’',
+        "ldquo" => '“',
+        "rdquo" => '”',
+        "laquo" => '«',
+        "raquo" => '»',
+        "bull" => '•',
+        "middot" => '·',
+        "copy" => '©',
+        "reg" => '®',
+        "trade" => '™',
+        "euro" => '€',
+        "pound" => '£',
+        _ => return None,
+    })
 }
 
 /// Removes `<...>` tags, comments and the contents of `script` and `style`. A `<` that does not start a tag
@@ -375,6 +440,8 @@ pub enum FetchError {
     NotAllowed,
     /// Nothing answered, or it answered too slowly.
     Unreachable,
+    /// The site's certificate was not trusted by this Mac.
+    Certificate,
     TooBig,
     TooManyRedirects,
     /// The site answered with something other than a feed.
@@ -386,6 +453,7 @@ impl FetchError {
         match self {
             FetchError::NotAllowed => "That address is not one this app will fetch. Use a public https address.",
             FetchError::Unreachable => "That address did not answer in time.",
+            FetchError::Certificate => "This Mac does not trust that site's certificate, so the feed was not read.",
             FetchError::TooBig => "That feed is too big to read.",
             FetchError::TooManyRedirects => "That address sent the app around too many times.",
             FetchError::BadStatus => "That address did not give a feed.",
@@ -543,6 +611,8 @@ pub fn http_get(cfg: GetterConfig) -> impl Fn(&Url) -> Result<Response, FetchErr
         .max_redirects(0)
         .http_status_as_error(false)
         .proxy(None)
+        // The Mac's own certificate store, so a network that re-signs TLS (and a Mac that trusts it) works.
+        .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
         .timeout_global(Some(cfg.timeout))
         .build();
     let agent = ureq::Agent::with_parts(
@@ -551,7 +621,13 @@ pub fn http_get(cfg: GetterConfig) -> impl Fn(&Url) -> Result<Response, FetchErr
         PublicResolver { public_only: cfg.public_only },
     );
     move |url: &Url| {
-        let mut resp = agent.get(url.as_str()).call().map_err(|_| FetchError::Unreachable)?;
+        let mut resp = agent.get(url.as_str()).call().map_err(|e| match e {
+            ureq::Error::Rustls(_) | ureq::Error::Tls(_) | ureq::Error::Pem(_) => FetchError::Certificate,
+            ureq::Error::Io(io) if io.kind() == std::io::ErrorKind::InvalidData && io.to_string().contains("invalid peer certificate") => {
+                FetchError::Certificate
+            }
+            _ => FetchError::Unreachable,
+        })?;
         let status = resp.status().as_u16();
         let location = resp.headers().get("location").and_then(|v| v.to_str().ok()).map(str::to_string);
         if !(200..=299).contains(&status) {
@@ -593,7 +669,7 @@ pub fn view(store: &Store, zone: &dyn Zone, now: i64) -> Result<Value, String> {
 
 /// Follows a feed the user typed. Returns its id.
 pub fn source_add(store: &mut Store, url: &str, now: i64) -> Result<Value, String> {
-    let id = store.add_source(url, now).map_err(|e| e.to_string())?;
+    let id = store.add_source(url, now).map_err(|e| crate::store::plain_refusal(&e))?;
     Ok(json!({ "added": id }))
 }
 
@@ -661,7 +737,8 @@ pub fn refresh(
     let named = store.sources().map_err(|e| e.to_string())?;
     let by_source: Vec<(Source, Vec<Entry>)> = worked
         .into_iter()
-        .map(|(source, _, entries)| (named.iter().find(|s| s.id == source.id).cloned().unwrap_or(source), entries))
+        // A source the user stopped following while its fetch ran is no longer in `named`: it adds nothing.
+        .filter_map(|(source, _, entries)| named.iter().find(|s| s.id == source.id).cloned().map(|s| (s, entries)))
         .collect();
     let added = store.add_updates(&by_source, zone, now).map_err(|e| e.to_string())?;
     Ok(json!({ "fetched": by_source.len(), "added": added, "failed": failed.len() }))
