@@ -186,6 +186,7 @@
       if (heldBriefing === null) return;
       turns.push({ role: "assistant", text: heldBriefing, kind: "briefing" });
       heldBriefing = null;
+      draw();
     }
 
     /**
@@ -325,6 +326,7 @@
       }
       busy = false;
       state(r.ok ? "ready" : "error");
+      flushBriefing();
       // A run can fail after it started. That is never "did not run": the officer might redo a step (#148).
       const unfinished = !r.ok && r.started === true;
       lastRequest.started = !!r.ok || unfinished;
@@ -489,10 +491,12 @@
         r = await api.todoAdd({ title, dueAt: f.due, classification: classification(), allowDuplicate });
       } catch (e) {
         busy = false;
+        flushBriefing();
         say("Could not add that. Try again.", true);
         return false;
       }
       busy = false;
+      flushBriefing();
       if (r.duplicate) {
         flow = { kind: "todo_duplicate", title, due: f.due, dated: true };
         reply("You already have this.");
