@@ -62,7 +62,7 @@
   const CARDS = ["todo_when", "todo_confirm", "todo_duplicate"];
 
   function createChat(doc, api, ui, opts = {}) {
-    // ui: { input, select, log, status }. opts: { now, onTodoAdded, card, savedCard }. `card` is { set } and
+    // ui: { input, select, log, status }. opts: { now, onTodoAdded, onState, card, savedCard }. `card` is { set } and
     // `savedCard` the card a rebuilt main window restores (#253, decision 0018); without `card` nothing is saved.
     const now = opts.now || (() => new Date());
     let messages = []; // what the service has seen and answered
@@ -75,6 +75,9 @@
     let lastRequest = null; // which path the latest request took, for "what did you do?"
     let proposedTitle = null; // the to-do the latest chat reply suggested, if any (#170)
     let lastSent; // the card JSON last handed to opts.card.set, so streamed redraws do not repeat it
+    const nodes = new WeakMap(); // a turn -> its node, so a streamed chunk updates the text and nothing is rebuilt
+    let settled = false; // true once createChat has returned: a node drawn after that enters with an animation (main window only)
+    const state = (name) => { if (opts.onState) opts.onState(name); }; // "working", "ready" or "error", for the assistant's panel
 
     /** The to-do card on screen as plain data, or null. Reads the live title field: `flow.title` goes stale once it is edited. */
     function cardOf(f) {
@@ -110,11 +113,36 @@
       api.expand();
     }
 
+    /** One node per turn, kept for as long as the turn is. A node first drawn after start-up carries `data-enter`,
+     *  which only the main window's stylesheet reads; `animationend` removes it. */
+    function enters(n) {
+      if (!settled) return;
+      n.setAttribute("data-enter", "");
+      n.addEventListener("animationend", () => n.removeAttribute("data-enter"));
+    }
+
+    function nodeOf(t) {
+      let n = nodes.get(t);
+      if (!n) {
+        n = el("p", t.text, { "data-role": t.role });
+        nodes.set(t, n);
+        enters(n);
+      } else if (n.textContent !== t.text) n.textContent = t.text;
+      return n;
+    }
+
     function draw() {
-      const nodes = turns.map((t) => el("p", t.text, { "data-role": t.role }));
+      const wanted = turns.map(nodeOf);
       // Only the question still being asked has controls, and they stay at the bottom.
-      if (flow && CARDS.includes(flow.kind)) nodes.push(card(flow));
-      ui.log.replaceChildren(...nodes);
+      if (flow && CARDS.includes(flow.kind)) {
+        const fresh = !flow.element;
+        wanted.push(card(flow));
+        if (fresh) enters(flow.element);
+      }
+      // Rebuilding every node on each streamed chunk would restart an entrance animation, so a log that only grew is appended to.
+      const have = Array.from(ui.log.children);
+      if (have.length <= wanted.length && have.every((n, i) => n === wanted[i])) ui.log.append(...wanted.slice(have.length));
+      else ui.log.replaceChildren(...wanted);
       ui.log.scrollTop = ui.log.scrollHeight;
       saveCard();
       if (turns.length) open();
@@ -138,11 +166,13 @@
         return false;
       }
       busy = true;
+      state("working");
       say("");
       const shown = turns.length;
       turns.push({ role: "user", text: label }, { role: "assistant", text: "" });
       draw();
       const reply = turns[turns.length - 1];
+      nodes.get(reply).setAttribute("data-pending", ""); // the stylesheet shows "Thinking…" on it until text arrives
       const outgoing = [...messages, { role: "user", content }];
       let r;
       try {
@@ -154,6 +184,8 @@
         r = { ok: false, error: { message: "Could not send that. Your text is still here. Try again." } };
       }
       busy = false;
+      nodes.get(reply).removeAttribute("data-pending");
+      state(r.ok ? "ready" : "error");
       if (!r.ok) {
         turns.length = shown; // take the turn back; the officer's text is still where it was
         draw();
@@ -213,6 +245,7 @@
       const inputs = {};
       task.inputs.forEach((inp, i) => { inputs[inp.name] = values[i]; });
       busy = true;
+      state("working");
       let r;
       try {
         r = await api.replay(task, inputs, officer);
@@ -220,6 +253,7 @@
         r = { ok: false, message: "The task could not be started." };
       }
       busy = false;
+      state(r.ok ? "ready" : "error");
       // A run can fail after it started. That is never "did not run": the officer might redo a step (#148).
       const unfinished = !r.ok && r.started === true;
       lastRequest.started = !!r.ok || unfinished;
@@ -566,6 +600,7 @@
       askTodo({ title: c.title, due, dated: c.dated === true });
     }
     restore(opts.savedCard);
+    settled = true;
 
     return {
       ask: () => ask(),
@@ -678,10 +713,18 @@
       // The prototype's main window loads main.js (#258); the officer page does not, so it has no sidebar.
       // With one, a clicked notification's item must start in a visible list, and Today, Tasks and Settings are its buttons.
       const sidebar = root.CompanionMain ? root.CompanionMain.createSidebar(d, { onList: focus !== null }) : null;
-      const today = root.CompanionToday.createToday(d, root.CompanionToday.todayApi(invoke), { root: d.getElementById("today"), focus, scrollTo, ...(sidebar ? { onView: sidebar.onView } : {}) });
+      // The main window also loads panel.js (#254): Memo's avatar and status, and Today with a progress line.
+      const panel = root.CompanionPanel ? root.CompanionPanel.createPanel(d) : null;
+      const today = root.CompanionToday.createToday(d, root.CompanionToday.todayApi(invoke), { root: d.getElementById("today"), focus, scrollTo, ...(sidebar ? { onView: sidebar.onView } : {}), ...(panel ? { onRows: panel.rows } : {}) });
       if (sidebar) sidebar.attach(today.show);
       const boot = await bootOpts(d, invoke);
-      const chat = createChat(d, tauriApi(invoke, tauri.core.Channel), ui, { onTodoAdded: () => today.refresh(), ...boot });
+      const chat = createChat(d, tauriApi(invoke, tauri.core.Channel), ui, {
+        onTodoAdded: () => { if (panel) panel.caught(); today.refresh(); },
+        ...(panel ? { onState: panel.state } : {}),
+        ...boot,
+      });
+      const send = d.querySelector("[data-send]");
+      if (send) send.addEventListener("click", () => chat.ask());
       ui.input.addEventListener("keydown", (e) => {
         if (e.key === "Enter" && !e.isComposing) chat.ask();
       });

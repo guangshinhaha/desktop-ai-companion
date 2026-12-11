@@ -27,7 +27,9 @@ class Node {
   addEventListener(type, f) { (this.on[type] = this.on[type] || []).push(f); }
   fire(type, event = {}) { return (this.on[type] || []).map((f) => f(event)); }
   click() { return this.fire("click"); }
+  removeAttribute(k) { delete this.attrs[k]; }
   replaceChildren(...k) { this.children = k; for (const c of k) c.parent = this; }
+  append(...k) { this.children.push(...k); for (const c of k) c.parent = this; }
   focus() { this.doc.active = this; }
   scrollIntoView() { this.doc.scrolled.push(this); }
   get hidden() { return "hidden" in this.attrs; }
@@ -120,7 +122,7 @@ const DUE_TODAY = 101;
 const UNDATED = 103;
 const MUTED = [{ rule: "r1", subject: "s1", title: "Weekly made-up report", every: "weekly" }];
 
-async function open(file, { hash = "", rows = ROWS(), attachOk = true } = {}) {
+async function open(file, { hash = "", rows = ROWS(), attachOk = true, gate = null, chatFails = false, savedCard = null } = {}) {
   const doc = new Doc(text(file));
   const calls = [];
   const listeners = {};
@@ -139,8 +141,10 @@ async function open(file, { hash = "", rows = ROWS(), attachOk = true } = {}) {
       case "notify_settings_get": return { hide_names: false, quiet_from: 1320, quiet_to: 480 };
       case "notify_status": return "on";
       case "task_catalog": return [];
-      case "card_get": return null;
-      case "chat_send": args.onEvent.onmessage({ text: "Hello, " }); args.onEvent.onmessage({ text: "colleague." }); return { proposed: null };
+      case "card_get": return savedCard;
+      case "item_act": return { state: "done" };
+      case "todo_add": return {};
+      case "chat_send": if (gate) await gate; if (chatFails) throw { message: "The model could not be reached." }; args.onEvent.onmessage({ text: "Hello, " }); args.onEvent.onmessage({ text: "colleague." }); return { proposed: null };
       case "chat_attach": return attachOk ? { name: "minutes.docx", text: "Item 1: budget." } : Promise.reject("no");
       default: return null; // expand_canvas, card_set, todo_add
     }
@@ -336,4 +340,143 @@ test("popup match: the popup page loads no sidebar and keeps its own tab row", a
   assert.ok(!popup.scripts.includes("main.js"));
   assert.equal(popup.doc.querySelectorAll("nav").length, 0);
   assert.deepEqual(all(popup.$("today")).filter((n) => n.tag === "button" && n.parent.attrs.class === "tabs").map((n) => n.textContent), ["Today", "Tasks", "Settings"]);
+});
+
+// ---- the assistant's panel (#254) -------------------------------------------------------------------------------------
+
+const panelOf = (p) => ({
+  status: () => p.doc.querySelector("[data-panel-status]"),
+  avatar: () => p.doc.querySelector("[data-panel] .avatar"),
+  send: () => p.doc.querySelector("[data-send]"),
+  bar: () => p.doc.querySelector("[data-panel-progress]"),
+  count: () => p.doc.querySelector("[data-panel-count]").textContent,
+  list: () => p.doc.querySelector("[data-panel-list]").children,
+  marked: (name) => all(p.chatPane()).filter((n) => name in n.attrs),
+});
+
+test("panel: the officer popup has none of it", async () => {
+  const popup = await open("index.html");
+  assert.equal(popup.doc.querySelector("[data-panel]"), null);
+  assert.equal(popup.doc.querySelector("[data-send]"), null);
+});
+
+test("panel: Ready, then Working with Memo thinking while a reply is pending, then Ready and idle", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const p = await open("main.html", { gate });
+  const m = panelOf(p);
+  assert.equal(m.status().textContent, "Ready");
+  assert.equal(m.avatar().attrs["data-mood"], "idle");
+  p.$("classification").value = "synthetic";
+  await p.say("Draft a thank-you note to Test Person");
+  assert.equal(m.status().textContent, "Working");
+  assert.equal(m.status().attrs["data-state"], "working");
+  assert.equal(m.avatar().attrs["data-mood"], "think");
+  assert.ok("disabled" in m.send().attrs, "Send is off while a reply is pending");
+  const reply = p.$("log").children[1];
+  assert.equal(reply.textContent, "");
+  assert.ok("data-pending" in reply.attrs, "the empty reply is marked so the stylesheet can say Thinking");
+  release();
+  await settle();
+  assert.equal(m.status().textContent, "Ready");
+  assert.equal(m.avatar().attrs["data-mood"], "idle");
+  assert.ok(!("disabled" in m.send().attrs));
+  assert.equal(p.$("log").children[1], reply, "the streamed chunks went into the same node");
+  assert.equal(reply.textContent, "Hello, colleague.");
+  assert.ok(!("data-pending" in reply.attrs));
+});
+
+test("panel: a failed send is Ready again to retry, and Memo shows the error until the next turn", async () => {
+  const p = await open("main.html", { chatFails: true });
+  const m = panelOf(p);
+  p.$("classification").value = "synthetic";
+  await p.say("Draft a thank-you note to Test Person");
+  assert.equal(m.status().textContent, "Ready");
+  assert.equal(m.avatar().attrs["data-mood"], "error");
+  assert.equal(p.$("ask").value, "Draft a thank-you note to Test Person", "the text stays");
+  assert.ok(!("disabled" in m.send().attrs));
+});
+
+test("panel: Send asks the same way Enter does", async () => {
+  const p = await open("main.html");
+  p.$("classification").value = "synthetic";
+  p.$("ask").value = "Draft a thank-you note to Test Person";
+  panelOf(p).send().click();
+  await settle();
+  assert.match(p.$("log").textContent, /Hello, colleague\./);
+  assert.equal(p.$("ask").value, "");
+});
+
+test("panel: the progress line counts what is due today and lists overdue items without counting them", async () => {
+  const rows = ROWS();
+  const p = await open("main.html", { rows });
+  const m = panelOf(p);
+  assert.equal(m.count(), "0 of 1 done");
+  assert.deepEqual([m.bar().attrs.value, m.bar().attrs.max], ["0", "1"]);
+  assert.deepEqual(m.list().map((li) => [li.attrs["data-due"], li.textContent]), [["overdue", "overdue claim"], ["today", "due later today"]]);
+  await p.side("Today");
+  const done = all(p.$("today")).find((n) => n.tag === "button" && n.attrs["aria-label"] === "Done: due later today");
+  done.click();
+  await settle();
+  assert.equal(m.count(), "1 of 1 done", "marking it done in Today updates the panel");
+  assert.equal(m.bar().attrs.value, "1");
+});
+
+test("panel: Today rows say when they are late, in the sidebar build and the popup alike", async () => {
+  for (const file of ["main.html", "index.html"]) {
+    const p = await open(file);
+    if (file === "main.html") await p.side("Today");
+    const due = all(p.$("today")).filter((n) => n.tag === "li" && "data-due" in n.attrs).map((n) => [n.attrs["data-due"], n.children[0].children[0].textContent]);
+    assert.deepEqual(due, [["overdue", "overdue claim"], ["today", "due later today"]], file);
+  }
+});
+
+test("panel: a to-do the assistant adds makes Memo happy and drops its row in once, and leaving Chat clears both", async () => {
+  const rows = ROWS();
+  const p = await open("main.html", { rows });
+  const m = panelOf(p);
+  p.$("classification").value = "synthetic";
+  await p.say("remind me tomorrow 3pm to send the return");
+  const add = all(p.$("log")).find((n) => n.tag === "button" && n.textContent === "Add");
+  assert.ok(add, "a card to confirm");
+  assert.ok(!("data-new" in m.list().map((li) => li.attrs).reduce((a, b) => ({ ...a, ...b }), {})), "nothing is new yet");
+  rows.push(row("send the return", { due_at: at(2026, 11, 3, 17, 30) }));
+  add.click();
+  await settle();
+  assert.equal(m.avatar().attrs["data-mood"], "happy");
+  assert.deepEqual(m.list().filter((li) => "data-new" in li.attrs).map((li) => li.textContent), ["send the return"]);
+  assert.equal(m.count(), "0 of 2 done");
+  // A later draw does not mark it again, and the one-shot animation ending returns Memo to idle.
+  await p.side("Today");
+  assert.equal(m.avatar().attrs["data-mood"], "idle", "leaving Chat settles a happy Memo");
+  await p.side("Chat");
+  assert.equal(m.marked("data-new").length, 0);
+  m.avatar().attrs["data-mood"] = "happy";
+  m.avatar().fire("animationend");
+  assert.equal(m.avatar().attrs["data-mood"], "idle");
+  m.avatar().fire("animationend");
+  assert.equal(m.avatar().attrs["data-mood"], "idle", "an animationend with nothing to end changes nothing");
+});
+
+test("panel: a new message enters once, and leaving Chat removes the marker so it cannot restart", async () => {
+  const p = await open("main.html");
+  const m = panelOf(p);
+  p.$("classification").value = "synthetic";
+  await p.say("Draft a thank-you note to Test Person");
+  const [mine, reply] = p.$("log").children;
+  assert.ok("data-enter" in mine.attrs && "data-enter" in reply.attrs);
+  reply.fire("animationend");
+  assert.ok(!("data-enter" in reply.attrs), "its animation ending removes the marker");
+  assert.equal(m.marked("data-enter").length, 1);
+  await p.side("Tasks");
+  assert.equal(m.marked("data-enter").length, 0);
+  await p.side("Chat");
+  assert.equal(m.marked("data-enter").length, 0);
+});
+
+test("panel: a window rebuilt with a saved card shows it without an entrance animation", async () => {
+  const p = await open("main.html", { savedCard: { kind: "todo_confirm", title: "send the return", due: null, dated: true, typed: null } });
+  assert.match(p.$("log").textContent, /Add this to-do/);
+  assert.ok(all(p.$("log")).some((n) => n.tag === "button" && n.textContent === "Add"), "the card is back");
+  assert.equal(panelOf(p).marked("data-enter").length, 0, "first paint animates nothing");
 });

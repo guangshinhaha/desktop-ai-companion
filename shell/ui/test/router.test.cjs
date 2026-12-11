@@ -73,7 +73,10 @@ test("'remind me' beats a saved task's name; a saved task beats a line that only
 class Node {
   constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.value = ""; this._text = ""; }
   setAttribute(k, v) { this.attrs[k] = v; }
+  addEventListener() {}
+  removeAttribute(k) { delete this.attrs[k]; }
   replaceChildren(...k) { this.children = k; }
+  append(...k) { this.children.push(...k); }
   set textContent(t) { this._text = t; this.children = []; }
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
 }

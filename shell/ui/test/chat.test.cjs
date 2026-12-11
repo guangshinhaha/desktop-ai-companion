@@ -11,7 +11,9 @@ class Node {
   setAttribute(k, v) { this.attrs[k] = v; }
   addEventListener(type, f) { this.on[type] = f; }
   click() { return this.on.click && this.on.click(); }
+  removeAttribute(k) { delete this.attrs[k]; }
   replaceChildren(...k) { this.children = k; }
+  append(...k) { this.children.push(...k); }
   set textContent(t) { this._text = t; this.children = []; }
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
 }
