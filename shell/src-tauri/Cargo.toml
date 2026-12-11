@@ -61,3 +61,5 @@ strip = true
 
 [dev-dependencies]
 tiny_http = "0.12.0"
+# The mock runtime, so a test can run the app's real permissions (#255). Nothing ships from it.
+tauri = { version = "2", features = ["test"] }
