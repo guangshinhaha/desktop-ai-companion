@@ -103,8 +103,16 @@
     const join = (t) => t.replace(/^[\s,:;-]+|[\s,:;-]+$/g, "").replace(/^(?:to|on|by|at)(?![\p{L}\p{N}])\s*/iu, "").trim();
     const asked = (title, recognised, needsTime) => ({ title, due: null, recognised, needsTime, remindMe });
 
-    const rel = relativeOf(body, remindMe);
+    // A date straight after "remind me" wins, as it always has: "remind me Friday to book in an hour".
+    const rel = remindMe && LEADING.test(body) ? null : relativeOf(body, remindMe);
     if (rel) {
+      // A date as well as a relative time, or words after a leading time that are not clearly apart
+      // from it ("in 1 hour 30 minutes", "in an hour and a half"): ask, never guess.
+      const atStart = remindMe && REL_LEADING.test(body);
+      const left = rel.rest.replace(/[\s.,;:!-]+$/, "");
+      if (TRAILING.test(left) || TRAILING_VAGUE.test(left) || (atStart && !APART.test(rel.rest))) {
+        return asked(remindMe ? join(body) : body, false, false);
+      }
       const title = remindMe ? join(rel.rest) : rel.rest.replace(/[\s,:;-]+$/, "").trim();
       if (rel.secs === null) return asked(title, true, true);
       // Whole seconds: a fractional due does not deserialise and is dropped on restore.
