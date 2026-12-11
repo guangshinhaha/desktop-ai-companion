@@ -785,6 +785,21 @@ test("the 64 px working orb is in the empty reply and running while a reply is p
   assert.equal(ui.log.children[1].textContent, "Dear colleague.");
 });
 
+test("the log is scrolled to the bottom again after the orb is added, so the orb is not cut off", async () => {
+  const { made, factory } = orbs();
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const { chat, ui } = withOrb(async () => { await gate; return { ok: true }; }, factory);
+  // scrollHeight grows by the orb's 64 px once its canvas is in the log
+  Object.defineProperty(ui.log, "scrollHeight", { get() { return 1000 + (made.length && !made[0].removed ? 64 : 0); } });
+  ui.input.value = "hello";
+  const turn = chat.ask();
+  await tick();
+  assert.equal(ui.log.scrollTop, 1064);
+  release();
+  await turn;
+});
+
 test("the orb is stopped and taken out of the reply after an error, a throw, and a reply with no text", async () => {
   for (const send of [async () => ({ ok: false, error: { message: "Refused." } }), async () => { throw new Error("down"); }, async () => ({ ok: true })]) {
     const { made, factory } = orbs();

@@ -155,6 +155,7 @@
       try {
         const orb = opts.orb("working", 64);
         node.append(orb.el);
+        ui.log.scrollTop = ui.log.scrollHeight; // the orb makes the reply 64 px taller after draw() scrolled; keep it in view
         orb.start();
         return orb;
       } catch (e) {
