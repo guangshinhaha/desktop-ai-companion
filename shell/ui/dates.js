@@ -26,6 +26,16 @@
   const AFTER_VAGUE = new RegExp(`^${VAGUE}`, "iu");
   const APART = /^\s*(?:$|[,;:-]|to(?![\p{L}\p{N}]))/iu; // what follows is clearly not part of the time
 
+  // A time from now: "in 20 minutes", "in an hour", "in half an hour". The vague forms ("in a bit")
+  // are recognised only so they can be asked about, never guessed.
+  const AMOUNT = "(?:(?<n>\\d{1,4})\\s*|(?<one>an?)\\s+|(?<half>half\\s+an?)\\s+)";
+  const UNIT = "(?<unit>minutes?|mins?|hours?|hrs?|h)";
+  const RELATIVE = `in\\s+${AMOUNT}${UNIT}(?![\\p{L}\\p{N}])`;
+  const RELATIVE_VAGUE = "in\\s+(?:a\\s+(?:bit|while|moment|short\\s+while)|a\\s+(?:few|couple\\s+of)\\s+(?:minutes?|hours?)|(?:a\\s+)?(?:few|couple\\s+of)\\s+(?:minutes?|hours?))(?![\\p{L}\\p{N}])";
+  const REL = `(?:${RELATIVE}|(?<vague>${RELATIVE_VAGUE}))`;
+  const REL_LEADING = new RegExp(`^${REL}`, "iu");
+  const REL_TRAILING = new RegExp(`(?<![\\p{L}\\p{N}'’/-])${REL}$`, "iu");
+
   const REMIND = /^remind\s+me(?![\p{L}\p{N}])/iu;
   const QUESTION = /^(what|when|which|who|how|why|is|are|do|does|can|could|will)(?![\p{L}\p{N}])/iu;
   // How a request to the assistant, or a goodbye, opens. Such a line is chat even if it ends in a date.
@@ -48,6 +58,23 @@
       return d.getMonth() === month && d.getDate() === day && d >= midnight(now) ? d : null;
     };
     return year ? on(Number(year[0])) : on(now.getFullYear()) || on(now.getFullYear() + 1);
+  }
+
+  /**
+   * A relative time in `body`, at the start (only after "remind me") or the end: { rest, secs }, with
+   * `secs` null when it is too vague to use. A zero or half-minute amount is vague too.
+   */
+  function relativeOf(body, atStart) {
+    const m = (atStart && REL_LEADING.exec(body)) || REL_TRAILING.exec(body);
+    if (!m) return null;
+    const rest = m.index === 0 ? body.slice(m[0].length) : body.slice(0, m.index);
+    const g = m.groups;
+    if (g.vague) return { rest, secs: null };
+    const hour = /^h/i.test(g.unit);
+    let amount = g.n !== undefined ? Number(g.n) : g.half ? 0.5 : 1;
+    if (g.half && !hour) amount = 0;
+    const secs = Math.round(amount * (hour ? 3600 : 60));
+    return { rest, secs: secs > 0 ? secs : null };
   }
 
   function clock(text) {
@@ -75,6 +102,14 @@
 
     const join = (t) => t.replace(/^[\s,:;-]+|[\s,:;-]+$/g, "").replace(/^(?:to|on|by|at)(?![\p{L}\p{N}])\s*/iu, "").trim();
     const asked = (title, recognised, needsTime) => ({ title, due: null, recognised, needsTime, remindMe });
+
+    const rel = relativeOf(body, remindMe);
+    if (rel) {
+      const title = remindMe ? join(rel.rest) : rel.rest.replace(/[\s,:;-]+$/, "").trim();
+      if (rel.secs === null) return asked(title, true, true);
+      // Whole seconds: a fractional due does not deserialise and is dropped on restore.
+      return { title, due: Math.floor(now.getTime() / 1000) + rel.secs, recognised: true, needsTime: false, remindMe };
+    }
 
     let match = remindMe ? LEADING.exec(body) : null;
     let rest = null;

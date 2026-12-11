@@ -133,6 +133,15 @@ fn quiet_hours_keep_officer_time() {
 }
 
 #[test]
+fn a_time_from_now_fires_at_that_second_even_in_quiet_hours() {
+    // "remind me to test in 2 minutes" at 23:30 (#288): a whole-second due 120 s ahead, set by the officer.
+    let now = at(7, 23, 30) + 17;
+    let p = run(&[todo(1, "test", Some(now + 120))], now);
+    let item = p.iter().find(|p| p.id == "item:1").expect("planned");
+    assert_eq!((item.fire_at, item.body.as_str()), (now + 120, "test"));
+}
+
+#[test]
 fn quiet_hours_can_be_turned_off() {
     let settings = NotifySettings { hide_names: false, quiet_hours: None };
     let p = plan(&[nudge(1, at(8, 23, 0))], &settings, &ZONE, at(7, 8, 0));

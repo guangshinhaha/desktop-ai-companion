@@ -405,6 +405,12 @@
       const title = (f.titleField ? f.titleField.value : f.title).trim();
       if (!title) { say("A to-do needs a title.", true); return false; }
       f.title = title;
+      // A card left open past its time would save a time that can never notify: ask again.
+      if (f.due !== null && f.due <= now().getTime() / 1000) {
+        reply("That time has passed.");
+        askTodo({ title, due: null, dated: false });
+        return false;
+      }
       busy = true;
       say("");
       let r;

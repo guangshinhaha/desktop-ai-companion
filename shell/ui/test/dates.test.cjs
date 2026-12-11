@@ -145,3 +145,50 @@ test("snooze is until tomorrow at 09:00", () => {
   assert.deepEqual(when(D.tomorrowNine(NOW)), [2026, 12, 4, 9, 0]);
   assert.deepEqual(when(D.tomorrowNine(new Date(2026, 11, 31, 23, 0))), [2027, 1, 1, 9, 0]);
 });
+
+test("a time from now (#288): whole seconds from the clock, with or without 'remind me'", () => {
+  const secs = Math.floor(NOW.getTime() / 1000);
+  const NOW_MS = new Date(2026, 11, 3, 10, 0, 7, 456); // milliseconds must not leak into due
+  for (const [text, title, ahead] of [
+    ["remind me to test in 2 minutes", "test", 120],
+    ["remind me in 2 minutes to test", "test", 120],
+    ["Remind me in 5 mins, to test.", "test", 300],
+    ["test reminder in 2 minutes", "test reminder", 120],
+    ["call the made-up vendor in 20 minutes", "call the made-up vendor", 1200],
+    ["remind me to test in 1 minute", "test", 60],
+    ["remind me to test in a minute", "test", 60],
+    ["remind me to test in 3 hours", "test", 10800],
+    ["remind me to test in 2 hrs", "test", 7200],
+    ["remind me to test in an hour", "test", 3600],
+    ["remind me to test in half an hour", "test", 1800],
+    ["remind me in an hour", "", 3600],
+  ]) {
+    for (const [now, base] of [[NOW, secs], [NOW_MS, Math.floor(NOW_MS.getTime() / 1000)]]) {
+      const p = parse(text, now);
+      assert.ok(p, text);
+      assert.deepEqual([p.title, p.due, p.recognised, p.needsTime], [title, base + ahead, true, false], text);
+      assert.ok(Number.isInteger(p.due), `${text}: whole seconds`);
+    }
+  }
+});
+
+test("a bare time from now is a due time with no title (the answer to 'When?')", () => {
+  const p = parse("in 20 minutes");
+  assert.deepEqual([p.title, p.due, p.recognised, p.needsTime], ["", Math.floor(NOW.getTime() / 1000) + 1200, true, false]);
+});
+
+test("a vague or zero time from now asks and does not guess", () => {
+  for (const text of ["remind me to test in a bit", "remind me to test in a while", "remind me in a few minutes to test",
+    "test reminder in a couple of hours", "remind me to test in 0 minutes", "remind me to test in half a minute"]) {
+    const p = parse(text);
+    assert.ok(p, text);
+    assert.deepEqual([p.due, p.recognised, p.needsTime], [null, true, true], text);
+    assert.ok(p.title === "test" || p.title === "test reminder", `${text}: title ${p.title}`);
+  }
+});
+
+test("words after 'in' that are not a time from now are left alone", () => {
+  assert.equal(parse("meet me in the hall"), null);
+  const p = parse("remind me to water the plants in the office");
+  assert.deepEqual([p.due, p.recognised], [null, false]);
+});

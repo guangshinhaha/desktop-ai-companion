@@ -306,6 +306,58 @@ test("a typed answer to 'When?' is read by the same parser; anything else asks a
   assert.equal(t.calls.send.length, 0);
 });
 
+test("'remind me to test in 2 minutes' shows the resolved clock time, then adds that whole-second time (#288)", async () => {
+  const t = todos();
+  await t.say("remind me to test in 2 minutes");
+  assert.ok(t.log().includes("Thu 3 Dec, 10:02 am"), t.log());
+  assert.equal(t.field("To-do title").value, "test");
+  assert.equal(t.calls.add.length, 0);
+  await t.press("Add");
+  assert.deepEqual(t.calls.add[0], { title: "test", dueAt: at(2026, 11, 3, 10, 2), classification: "", allowDuplicate: false });
+  assert.ok(Number.isInteger(t.calls.add[0].dueAt));
+  assert.equal(t.calls.send.length, 0, "no model call");
+});
+
+test("'test reminder in 2 minutes' is a to-do, not chat (#288)", async () => {
+  const t = todos();
+  await t.say("test reminder in 2 minutes");
+  assert.ok(t.log().includes("Thu 3 Dec, 10:02 am"), t.log());
+  assert.equal(t.field("To-do title").value, "test reminder");
+  assert.equal(t.calls.send.length, 0);
+});
+
+test("a bare 'in 20 minutes' answers 'When?'; 'in a bit' asks again (#288)", async () => {
+  const t = todos();
+  await t.say("remind me to water the plants");
+  await t.say("in a bit");
+  assert.match(t.log(), /exact time/);
+  assert.ok(t.field("Day"), "still asking");
+  await t.say("in 20 minutes");
+  assert.ok(t.log().includes("Thu 3 Dec, 10:20 am"), t.log());
+  await t.say("yes");
+  assert.equal(t.calls.add[0].dueAt, at(2026, 11, 3, 10, 20));
+  assert.equal(t.calls.send.length, 0);
+});
+
+test("a card left open past its time is not saved; it asks 'When?' again (#288)", async () => {
+  let clock = NOW;
+  const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
+  const adds = [];
+  const api = { expand() {}, tasks: async () => [], send: async () => ({ ok: true }), todoAdd: async (x) => { adds.push(x); return { added: 1 }; } };
+  const chat = createChat(fakeDoc, api, ui, { now: () => clock });
+  ui.input.value = "remind me to test in 2 minutes";
+  await chat.ask();
+  clock = new Date(2026, 11, 3, 10, 3); // three minutes on
+  const add = all(ui.log).find((n) => n.tag === "button" && n.textContent === "Add");
+  add.click();
+  await tick();
+  assert.equal(adds.length, 0, "nothing saved with a time that has passed");
+  const text = ui.log.children.map((c) => c.textContent).join("\n");
+  assert.match(text, /That time has passed/);
+  assert.match(text, /When\?/);
+  assert.ok(all(ui.log).find((n) => n.attrs["aria-label"] === "Day"));
+});
+
 test("'No date' is the officer's own choice and adds with none", async () => {
   const t = todos();
   await t.say("remind me to water the plants");
