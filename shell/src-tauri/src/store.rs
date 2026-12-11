@@ -11,6 +11,8 @@ use std::path::Path;
 compile_error!("`no-keychain` keeps the store key in a file; `own-key` needs the keychain. Build one or the other (decision 0016).");
 
 mod items;
+#[cfg(feature = "prototype")]
+mod feed;
 #[cfg(any(test, feature = "no-keychain"))]
 mod keyfile;
 mod notify;
@@ -18,6 +20,8 @@ mod rules;
 #[cfg(feature = "no-keychain")]
 pub use keyfile::KeyFile;
 pub use items::*;
+#[cfg(feature = "prototype")]
+pub use feed::{normalise_url, Entry, Source, DAILY_LIMIT, MAX_SOURCES};
 pub use notify::NotifyRun;
 pub use rules::MutedRule;
 
@@ -369,6 +373,8 @@ impl Store {
         store.migrate_verification()?;
         store.migrate_items()?;
         store.migrate_notify()?;
+        #[cfg(feature = "prototype")]
+        store.migrate_feed()?;
         drop(lock);
         Ok(store)
     }

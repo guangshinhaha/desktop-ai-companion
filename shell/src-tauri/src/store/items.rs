@@ -410,6 +410,9 @@ pub(super) fn expire_updates_in(tx: &Transaction<'_>, now: i64) -> Result<usize>
     for id in &due {
         apply_in(tx, *id, ItemEvent::Expire, Via::Rule, Some("Added more than 14 days ago"), now)?;
     }
+    // The excerpt goes at 14 days, whatever state the card is in.
+    #[cfg(feature = "prototype")]
+    super::feed::drop_old_texts(tx, cutoff)?;
     Ok(due.len())
 }
 
@@ -635,6 +638,8 @@ impl Store {
             tx.execute("DELETE FROM item_events WHERE item = ?1", [id])?;
             tx.execute("DELETE FROM notifications WHERE item = ?1", [id])?;
         }
+        #[cfg(feature = "prototype")]
+        super::feed::drop_purged_texts(&tx)?;
         tx.commit()?;
         Ok(due.len())
     }
