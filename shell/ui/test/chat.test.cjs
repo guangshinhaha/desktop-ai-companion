@@ -342,6 +342,113 @@ test("a level picked while a to-do is saved and a document waits: the document g
   assert.equal(t.chat.state().pendingDoc, false);
 });
 
+const DOC_HELD = "The waiting document has not gone. Drop it again to send it.";
+
+test("a to-do save that fails keeps its error, and the waiting document does not go over it", async () => {
+  const { gate, release } = held();
+  const t = todos({ reply: async () => { await gate; throw new Error("down"); } });
+  assert.equal(await t.chat.drop(["/tmp/minutes.docx"]), false);
+  t.ui.select.value = "official-open";
+  await t.say("send the made-up return tomorrow 3pm");
+  const adding = t.press("Add");
+  t.ui.select.value = "personal";
+  await t.chat.classificationChanged();
+  release();
+  await adding;
+  for (let i = 0; i < 5; i++) await tick();
+  assert.match(t.ui.status.textContent, /Could not add that\. Try again\./, "the error stays on screen");
+  assert.ok(t.ui.status.textContent.includes(DOC_HELD), "and it says how to send the document");
+  assert.deepEqual(t.calls.send, [], "the document did not go");
+  assert.equal(t.chat.state().pendingDoc, true);
+});
+
+test("a reply that fails keeps its error, and the waiting document does not go over it", async () => {
+  const { gate, release } = held();
+  let n = 0;
+  const { chat, ui, calls } = setup({ send: async (c, m, on) => { n++; if (n === 1) return { ok: false, error: { message: "Could not send." } }; await gate; return { ok: false, error: { message: "REPLY FAILED" } }; } });
+  ui.select.value = "official-open";
+  await chat.drop(["/tmp/minutes.docx"]);
+  ui.input.value = "hi";
+  const reply = chat.ask();
+  ui.select.value = "personal";
+  await chat.classificationChanged();
+  release();
+  await reply;
+  assert.match(ui.status.textContent, /REPLY FAILED/);
+  assert.ok(ui.status.textContent.includes(DOC_HELD));
+  assert.equal(calls.send.length, 2, "the document did not go again");
+  assert.equal(ui.status.textContent.includes(WAIT_LEVEL), false, "it no longer says the document goes");
+});
+
+test("a reply that succeeds clears the box before the waiting document goes, so what is typed meanwhile stays", async () => {
+  const { gate, release } = held();
+  const { gate: docGate, release: docRelease } = held();
+  let n = 0;
+  const { chat, ui } = setup({ send: async (c, m, on) => { n++; if (n === 1) return { ok: false, error: { message: "Could not send." } }; if (n === 2) await gate; if (n === 3) await docGate; on("Ok."); return { ok: true }; } });
+  ui.select.value = "official-open";
+  await chat.drop(["/tmp/minutes.docx"]);
+  ui.input.value = "my question";
+  const reply = chat.ask();
+  ui.select.value = "personal";
+  await chat.classificationChanged();
+  release();
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(ui.input.value, "", "the box is cleared when the reply has gone");
+  ui.input.value = "typed next"; // while the document is being sent
+  docRelease();
+  await reply;
+  assert.equal(ui.input.value, "typed next");
+});
+
+function running({ ok = true } = {}) {
+  const { gate, release } = held();
+  const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
+  const sent = [];
+  const api = {
+    expand() {},
+    tasks: async () => [{ id: "tsk_s", version: 1, name: "Send report", inputs: [] }],
+    send: async (c, m, on) => { sent.push(c); on("Ok."); return { ok: true }; },
+    attach: async () => ({ ok: true, name: "minutes.docx", text: "Made-up." }),
+    replay: async () => { await gate; return ok ? { ok: true } : { ok: false, started: false, message: "RUN FAILED" }; },
+  };
+  const chat = createChat(fakeDoc, api, ui, { now: () => NOW });
+  const say = async (t) => { ui.input.value = t; return chat.ask(); };
+  return { chat, ui, sent, say, release };
+}
+
+test("a task run that ends sends the waiting document at the chosen level", async () => {
+  const t = running();
+  await t.chat.drop(["/tmp/minutes.docx"]); // no level: it waits
+  t.ui.select.value = "official-open";
+  await t.say("run Send report");
+  await t.say("yes");
+  const started = t.say("Test Officer");
+  t.ui.select.value = "personal";
+  await t.chat.classificationChanged();
+  t.release();
+  await started;
+  for (let i = 0; i < 5; i++) await tick();
+  assert.deepEqual(t.sent, ["personal"]);
+  assert.equal(t.chat.state().pendingDoc, false);
+});
+
+test("a task run that fails does not send the waiting document over it, and says how to send it", async () => {
+  const t = running({ ok: false });
+  await t.chat.drop(["/tmp/minutes.docx"]);
+  t.ui.select.value = "official-open";
+  await t.say("run Send report");
+  await t.say("yes");
+  const started = t.say("Test Officer");
+  t.ui.select.value = "personal";
+  await t.chat.classificationChanged();
+  t.release();
+  await started;
+  for (let i = 0; i < 5; i++) await tick();
+  assert.deepEqual(t.sent, []);
+  assert.ok(t.ui.status.textContent.includes(DOC_HELD));
+  assert.equal(t.chat.state().pendingDoc, true);
+});
+
 test("a drop refused while a to-do is saved does not come back after the next drop", async () => {
   const { gate, release } = held();
   const t = todos({ reply: async () => { await gate; return { added: 1 }; } });
