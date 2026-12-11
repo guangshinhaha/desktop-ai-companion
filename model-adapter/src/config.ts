@@ -6,7 +6,7 @@ export const DEFAULT_LEVELS = ["official-open", "official-closed", "restricted",
 /** The two levels only the prototype uses (decision 0009). An officer ladder never contains them. */
 export const PROTOTYPE_LEVELS = ["personal", "synthetic"] as const;
 
-export type RouteConfig = { kind: "stub" } | { kind: "mock" };
+export type RouteConfig = { kind: "stub" } | { kind: "mock" } | { kind: "own-key" };
 
 /**
  * What the route is cleared for.
@@ -32,7 +32,7 @@ export function loadConfig(raw: unknown): AdapterConfig {
   const c = raw as Record<string, unknown>;
   const rawRoute = c.route as { kind?: unknown } | undefined;
   const kind = rawRoute?.kind;
-  if (!rawRoute || (kind !== "stub" && kind !== "mock")) throw new Error("adapter config: route.kind must be 'stub' (or 'mock' on the prototype) until #19 names a real route");
+  if (!rawRoute || (kind !== "stub" && kind !== "mock" && kind !== "own-key")) throw new Error("adapter config: route.kind must be 'stub' (or 'mock' or 'own-key' on the prototype) until #19 names a real route");
   const models = Array.isArray(c.models) ? c.models.slice() : c.models;
   if (!Array.isArray(models) || models.length === 0 || !models.every((m) => typeof m === "string" && m.length > 0)) {
     throw new Error("adapter config: models must be a non-empty list of strings");
@@ -44,10 +44,10 @@ export function loadConfig(raw: unknown): AdapterConfig {
     if (!isLevelList(accept) || !accept.every((l) => (PROTOTYPE_LEVELS as readonly string[]).includes(l))) {
       throw new Error("adapter config: accept must be a non-empty list drawn from personal and synthetic");
     }
-    if (kind !== "mock") throw new Error("adapter config: a set gate needs the mock route");
+    if (kind !== "mock" && kind !== "own-key") throw new Error("adapter config: a set gate needs the mock or own-key route");
     gate = Object.freeze({ kind: "set", accept: Object.freeze(accept) });
   } else {
-    if (kind !== "stub") throw new Error("adapter config: the mock route needs a set gate (accept)");
+    if (kind !== "stub") throw new Error("adapter config: the mock and own-key routes need a set gate (accept)");
     const levels = c.levels === undefined ? [...DEFAULT_LEVELS] : Array.isArray(c.levels) ? c.levels.slice() : c.levels;
     if (!isLevelList(levels)) throw new Error("adapter config: levels must be a non-empty list of distinct strings");
     if (levels.some((l) => (PROTOTYPE_LEVELS as readonly string[]).includes(l))) throw new Error("adapter config: an officer ladder cannot contain personal or synthetic");
@@ -71,6 +71,6 @@ export function configFromEnv(env: Record<string, string | undefined>): AdapterC
     throw new Error("COMPANION_MODEL_CONFIG is not valid JSON");
   }
   const cfg = loadConfig(parsed);
-  if (cfg.gate.kind !== "ladder" || cfg.route.kind !== "stub") throw new Error("COMPANION_MODEL_CONFIG: the set gate and the mock route are for the prototype only");
+  if (cfg.gate.kind !== "ladder" || cfg.route.kind !== "stub") throw new Error("COMPANION_MODEL_CONFIG: the set gate and the mock and own-key routes are for the prototype only");
   return cfg;
 }
