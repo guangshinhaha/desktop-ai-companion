@@ -28,13 +28,16 @@ run shell/ui node --test
 # with, so COMPANION_NODE names the real binary (process.execPath), not a version-manager shim that needs HOME.
 # The two real-keychain tests are #[ignore]d so CI never touches the login keychain. Locally:
 #   cd shell/src-tauri && cargo test --test store -- --ignored
+#   cd shell/src-tauri && cargo test --features prototype --test connections -- --ignored vault_keychain
+# The connections tests run again in a `no-keychain` build, which must compile and pass with no Google sign-in.
 echo "==> shell (cargo test)"
 if ! command -v cargo >/dev/null; then
   echo "cargo not found: install Rust (brew install rustup && rustup-init -y)"
   failed+=("shell")
 elif ! (cd "$root/executor-macos" && swift build) \
   || ! (cd "$root/shell/src-tauri" && EXECUTOR_BIN="$root/executor-macos/.build/debug/executor-macos" cargo test) \
-  || ! (cd "$root/shell/src-tauri" && COMPANION_NODE="$(node -p process.execPath)" cargo test --features prototype --test profile --test items --test service --test service_env --test card --test window --test lifecycle); then
+  || ! (cd "$root/shell/src-tauri" && COMPANION_NODE="$(node -p process.execPath)" cargo test --features prototype --test profile --test items --test service --test service_env --test card --test window --test lifecycle --test connections) \
+  || ! (cd "$root/shell/src-tauri" && cargo test --features no-keychain --test connections); then
   failed+=("shell")
 fi
 

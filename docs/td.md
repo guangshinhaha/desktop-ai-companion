@@ -285,7 +285,7 @@ The filter is a guard, not a guarantee. Forwarded or pasted work text with no ad
 
 **Limits.** From M2, model calls made during sync have a daily cap, and one switch stops all background work. Extraction over the cap waits, and settings says so.
 
-**Settings** lists every connection, its label, the access granted and the last sync, with "pause all" and "disconnect and delete". Disconnecting deletes the derived items here and changes nothing in the provider. Connecting, disconnecting and each approved or confirmed change to a connected system are audit events (`connector_connected`, `connector_removed`, `external_change_approved`). The store's event list must be extended to allow them.
+**Settings** lists every connection, its label, the access granted and the last sync, with "pause all" and "disconnect and delete". Disconnecting deletes the derived items here and changes nothing in the provider. Connecting, disconnecting and each approved or confirmed change to a connected system are audit events (`connector_connected`, `connector_refused`, `connectors_paused`, `connectors_resumed`, `connector_removed`, `external_change_approved`). The store's event list holds the first five; `external_change_approved` comes with two-way Google Tasks (#178).
 
 ## 2F. Work with the laptop closed (M4)
 
@@ -611,7 +611,7 @@ Each record is appended to the local `audit` table and synced to the companion s
 }
 ```
 
-Events: `run_started`, `approved`, `rejected`, `step_diverged`, `recovered`, `run_stopped`, `run_finished`, `item_marked_by_officer`, `task_saved`, `task_shared`, `task_handed_over`.
+Events: `run_started`, `approved`, `rejected`, `step_diverged`, `recovered`, `run_stopped`, `run_finished`, `item_marked_by_officer`, `task_saved`, `task_shared`, `task_handed_over`, and for connectors (prototype build, no values: the connection id, provider, label and counts) `connector_connected`, `connector_refused`, `connectors_paused`, `connectors_resumed`, `connector_removed`.
 
 Each record carries the hash of the one before it, so a missing or edited record breaks the chain and shows up on verification, unless whoever changed it also recomputed the hashes (see the limits below).
 
