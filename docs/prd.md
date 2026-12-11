@@ -355,7 +355,7 @@ R-1 to R-6 and E-1 to E-5 keep "Must" because any recording and replay the compa
 ### 7.13 Model access
 
 - **P-1 Must.** Every model call goes through one adapter, so the route changes by configuration.
-- **P-2 Must.** The route is cleared for the classification of the data sent. Nothing above its clearance is sent. The app never holds model credentials. A user's own key stays in the device keychain and is used only by a separate local process (`docs/td.md` Section 3.3). A user's own key does not clear work data.
+- **P-2 Must.** The route is cleared for the classification of the data sent. Nothing above its clearance is sent. The app never holds model credentials. A user's own key stays in the device keychain and is used only by the shell's native process, which checks each request against an allowlist before it sends it (`docs/td.md` Section 3.3, decision 0009). The app window and the background process never hold it. A user's own key does not clear work data.
 - **P-3 Should.** Move to the Harness route when accessible.
 
 The reminder rules need no model.
@@ -484,7 +484,7 @@ The four-week window runs alongside M3, and M3 does not wait for it. Each milest
 | Instructions hidden in mail or web content | A message tries to make the assistant act | Content can only create proposals. The calls that read it have no tools. No action is chosen by free text |
 | The chat engine can run commands | A prompt reaches the file system or a shell | Shell and file tools off, and a test that proves it |
 | Government data in the prototype | Forwarded work mail reaches a personal route | Work-mail filter and a preview before any model call, work accounts off, separate build and store |
-| A user's model key leaks | Cost, and access to the account | Keychain only, used by a separate local process, never logged |
+| A user's model key leaks | Cost, and access to the account | Keychain only, used by the shell's native process after an allowlist check, never logged |
 | The phone channel leaks content | A title reaches a locked screen or a push service | Names hidden by default, titles and due times only, personal data only |
 | The prototype flatters | Personal mail differs from corporate mail, and the author is not a typical user | Prototype figures never count as officer evidence |
 | Desk turf grows | A feed, ideas and chat look like a rival workspace | Brief the Desk team. Keep chat behind the adapter so it can move to Desk |

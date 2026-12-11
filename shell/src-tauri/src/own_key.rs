@@ -1139,4 +1139,23 @@ mod tests {
         assert!(found.is_empty(), "the key was found in: {found:?}");
         println!("LEAK-INNER-OK");
     }
+
+    /// The real login keychain, with a throwaway service name and a marker. Ignored so CI never touches it. On a
+    /// signed-in Mac: `cargo test --features own-key --lib real_keychain -- --ignored`.
+    #[test]
+    #[ignore = "reads and writes the real login keychain"]
+    fn real_keychain_saves_replaces_reads_and_deletes_a_throwaway_item() {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let store = KeychainStore::new(&format!("sg.gov.grl.companion.prototype.model-key.test-{nanos}"), KEY_ACCOUNT);
+        assert_eq!(store.get(), Ok(None), "a missing item is 'no key', not an error");
+        let first = OwnKey::parse("openai", "https://example.invalid/x", "model-o", MARKER).unwrap();
+        store.put(&first.to_secret()).unwrap();
+        assert!(OwnKey::from_secret(&store.get().unwrap().unwrap()).unwrap().same_route(&first));
+        let second = OwnKey::parse("anthropic", "", "model-a", "marker-key-168-second").unwrap();
+        store.put(&second.to_secret()).unwrap(); // replaces, never a duplicate-item error
+        assert!(OwnKey::from_secret(&store.get().unwrap().unwrap()).unwrap().same_route(&second));
+        store.delete().unwrap();
+        assert_eq!(store.get(), Ok(None));
+        store.delete().unwrap(); // deleting nothing is a success
+    }
 }
