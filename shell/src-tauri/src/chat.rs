@@ -96,7 +96,7 @@ pub struct Proposal {
 
 /// Characters with no width or a direction effect (Unicode Cf and line/paragraph separators). `is_control`
 /// misses them, and a title with one can look blank, show reversed or slip past the duplicate check.
-fn is_invisible(c: char) -> bool {
+pub(crate) fn is_invisible(c: char) -> bool {
     matches!(c,
         '\u{AD}' | '\u{34F}' | '\u{600}'..='\u{605}' | '\u{61C}' | '\u{6DD}' | '\u{70F}' | '\u{890}'..='\u{891}' | '\u{8E2}'
         | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}'
