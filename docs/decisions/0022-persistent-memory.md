@@ -12,18 +12,18 @@ Public sources only. I read search results and vendor pages, not every paper in 
 
 | Product | What it remembers | Promote, correct, forget | Where it lives | What the user sees |
 |---|---|---|---|---|
-| **Mem0** ([paper, arXiv 2504.19413](https://arxiv.org/html/2504.19413v1)) | Facts extracted from conversation turns | The paper has an LLM pick ADD, UPDATE, DELETE or NOOP against similar stored memories. A third-party code review ([commonplace review](https://zby.github.io/commonplace/agent-memory-systems/reviews/mem0/)) says the current open-source `add()` is single-pass ADD-only, with update and delete as direct calls. I could not confirm the date of that change from a primary source | Vector store, with a history table of changes | Developer API. No end-user view |
-| **Letta / MemGPT** ([Letta docs](https://docs.letta.com/guides/agents/architectures/memgpt), [memory management](https://docs.letta.com/advanced/memory-management)) | Core memory: small blocks (for example "human" and "persona", about 2k characters each) always in context. Recall: the past conversation log. Archival: long-term store searched by tool | The agent edits its own core blocks with tools (append, replace, rethink) and inserts into archival | Database the Letta server runs | Developer tooling. The blocks can be read and edited |
-| **Zep / Graphiti** ([Zep paper, arXiv 2501.13956](https://arxiv.org/abs/2501.13956), [secondary review](https://zby.github.io/commonplace/agent-memory-systems/reviews/graphiti/)) | Entities and relationships as a temporal graph | A newer fact that contradicts an older one invalidates it with a timestamp. Nothing is deleted, so you can ask what was true then. Basic search does not filter by time for you | Graph database | Developer API |
+| **Mem0** ([paper, arXiv 2504.19413](https://arxiv.org/abs/2504.19413), [code](https://github.com/mem0ai/mem0), [Node SDK](https://docs.mem0.ai/open-source/node-quickstart)) | Facts extracted from conversation turns | The paper has an LLM pick ADD, UPDATE, DELETE or NOOP against similar stored memories. I did not check how the current library behaves against the paper | Vector store, with a history of changes (per the paper) | Developer API. No end-user view |
+| **Letta / MemGPT** ([MemGPT paper, arXiv 2310.08560](https://arxiv.org/abs/2310.08560), [agent memory](https://www.letta.com/blog/agent-memory), [memory blocks](https://www.letta.com/blog/memory-blocks)) | Core memory: in-context blocks, each with a label, a value and a character limit (the paper's chat case has "human" and "persona" blocks). Recall: the full conversation history, searchable. Archival: knowledge in an external database | The agent updates its own blocks with tools, and stores to archival explicitly | Database the Letta server runs | Developer tooling. The blocks can be read and edited through the API |
+| **Zep / Graphiti** ([Zep paper, arXiv 2501.13956](https://arxiv.org/abs/2501.13956), [Graphiti README](https://github.com/getzep/graphiti)) | Entities and relationships as a temporal graph | Graphiti says it tracks "what's true now and what was true before"; the paper describes a newer fact invalidating an older one with a timestamp, not deleting it | Graph database | Developer API |
 | **Muse** (Meta, Sept 2026; [Meta announcement](https://about.fb.com/news/2026/09/introducing-muse-personal/), [Tom's Guide](https://www.tomsguide.com/ai/meta-muse-can-keep-files-on-people-who-have-never-used-it-heres-what-i-found)) | The user's conversations and files; reporting says it can also build pages about people in the user's life | Automatic. The user can ask what it remembers, ask it to forget something, or wipe memory | A per-user cloud VM | Memory files such as `MEMORY.md`, and an audit log. Tom's Guide flags profiles of third parties who never used it |
-| **ChatGPT** ([Memory help article](https://help.openai.com/en/articles/8590148-memory-in-chatgpt)) | Two kinds: saved memories (asked for explicitly) and "reference chat history" (inferred) | Say "forget" in chat or use Manage memories. Deleting a saved memory does not delete the chat it came from, and the chat-derived part changes as the product sees fit. Deleted memory logs may be kept up to 30 days. Temporary chats neither use nor create memory | OpenAI's servers | A Manage memories list, a memory on/off switch |
-| **Claude** ([Anthropic announcement](https://www.anthropic.com/news/memory), [support article](https://support.claude.com/en/articles/11817273-use-claudes-chat-search-and-memory)) | Topics saved as the user chats, with a separate memory per project | Edit or delete a topic in Settings; pause (keeps it, stops use) or reset (deletes). Deleting a chat does not remove memories made from it. Incognito chats are not remembered | Anthropic's servers | A Memory page listing topics the user can read and edit |
+| **ChatGPT** ([Memory help article](https://help.openai.com/en/articles/8590148-memory-in-chatgpt)) | Two kinds: saved memories (asked for explicitly) and "reference chat history" (inferred) | Say "forget" in chat or use Manage memories. Deleting a saved memory does not delete the chat it came from, and the chat-derived part changes as the product sees fit. Deleted memory logs may be kept up to 30 days. A temporary chat does not create memory (the help article says it may still use it) | OpenAI's servers | A Manage memories list, a memory on/off switch |
+| **Claude** ([Anthropic announcement](https://www.anthropic.com/news/memory), [support article](https://support.claude.com/en/articles/11817273-use-claudes-chat-search-and-memory)) | Topics saved as the user chats, with a separate memory per project | Edit or delete a topic in Settings; pause (keeps it, stops use) or reset (deletes). In the current version, deleting a chat does not remove memories made from it (the same article says the legacy version differs). Incognito chats are not remembered | Anthropic's servers | A Memory page listing topics the user can read and edit |
 
 ### What this tells us
 
-1. The products with good manners let memory happen without approval but give the user a place to look and a way to forget. All four consumer products here do this. That matches Shin's call (10 Dec).
+1. The products with good manners let memory happen without approval but give the user a place to look and a way to forget. All three consumer products here (Muse, ChatGPT, Claude) do this. That matches Shin's call (10 Dec).
 2. Corrections are handled two ways: overwrite (Letta, Claude's edit) or keep the old fact with a validity window (Zep). Only Zep keeps history by design. For one officer's laptop, history is cheap and answers "when did that change".
-3. Deleting the source does not delete the memory, in ChatGPT and Claude. A user can reasonably expect it to. We tie each memory to a source and a chat account so it can be dropped with them.
+3. Deleting the source does not delete the memory, in ChatGPT and Claude. A user can reasonably expect it to. The spike's fact has no source or account field, so it cannot do this yet; the build slice adds both, and the adapter needs `forgetAll` and `dropAccount(account)` (see the swap list).
 4. Third-party profiles are the visible harm. Muse's is the one to avoid, and CLAUDE.md's Data rules already forbid it.
 5. Nobody here has a classification ceiling. That is our own rule (decision 0003), so we build it ourselves.
 6. Letta's split (a small block always in context, the rest fetched by relevance) is the retrieval shape to copy. Zep's validity window is the correction shape.
@@ -33,24 +33,25 @@ Public sources only. I read search results and vendor pages, not every paper in 
 ### 1. Adapter
 
 ```ts
-interface MemoryStore {
-  observe(c: { slot, value, correction }, classification, turn): Fact   // add or count another sighting
-  promote(id): void
-  supersede(oldId, newId): void
-  search(query, ceiling, limit): Fact[]
-  forget(slot): number
-  expire(turn, ttlTurns): number
-  list(): Fact[]
+interface MemoryStore {            // every method is async: a remote store is a network call
+  observe(c: { slot, value, correction }, classification, turn): Promise<Fact>   // add or count another sighting
+  promote(id): Promise<void>
+  supersede(oldId, newId): Promise<void>
+  search(query, ceiling, limit): Promise<Fact[]>
+  forget(slot): Promise<number>
+  expire(turn, ttlTurns): Promise<number>
+  list(): Promise<Fact[]>
+  // the build slice adds: forgetAll(), dropAccount(account)
 }
 ```
 
 The loop that decides what to extract, when to promote and what to recall is one piece of code above the adapter (`Memory` in the spike). A store holds facts and answers queries; it does not decide. The prototype store is a `memories` table in the existing encrypted SQLite store. Search is word match plus recency, with no embeddings, until a slice needs more.
 
-A fact has: slot (what it is about, such as "home"), text, classification, state (`candidate`, `active`, `superseded`, `forgotten`), times seen, created turn, and what superseded it.
+A fact has: slot (what it is about, such as "home"), text, classification, state (`candidate`, `active`, `superseded`, `forgotten`), times seen, created turn, and what superseded it. The build slice adds the source and account it came from.
 
 ### 2. Promote rule
 
-After each chat turn the model reads the user's own lines and returns candidate facts. A candidate becomes `active` when the user says it **a second time** (a different turn). An explicit correction ("I have moved to Tampines") is promoted at once, because the user has just confirmed it by stating it. A candidate not seen again within a set number of turns is deleted. The spike used 2 sightings and 5 turns; the real numbers are a tuning job for the build slice. A candidate is never fed to the model.
+After each chat turn the model reads the user's own lines and returns candidate facts. A candidate becomes `active` when the user says it **a second time** (a different turn). An explicit correction ("I have moved to Tampines") is promoted at once, because the user has just confirmed it by stating it. A candidate not seen again within a set number of turns is deleted. The spike counts turns in memory, so a new chat restarts the count; the build slice stores a counter or a date. The spike used 2 sightings and 5 turns; the real numbers are a tuning job for the build slice. A candidate is never fed to the model.
 
 "Confirmed by use" (the issue's second route) is not built in the spike. It needs a signal that a recalled fact helped, and that is not clear. Left open.
 
@@ -60,7 +61,7 @@ A new fact in the same slot marks the old one `superseded` and points at the new
 
 ### 4. Forget really forgets
 
-Forget (from the Memory list, or "forget that" in chat) blanks the text of **every** version of the slot, history included, and keeps no copy. The row can stay as a tombstone with no text. We keep no deleted-memory log (ChatGPT keeps one for 30 days; we have no reason to).
+Forget (from the Memory list, or "forget that" or "forget my address" in chat) blanks the text of **every** version of the slot, history included, and keeps no copy in the memory table. "That" means the fact last stored or, in a later chat, the best match last recalled. The `chat` table still holds the line the fact came from, so forget-all in the build slice must say so, or also offer to delete that chat. The row can stay as a tombstone with no text. We keep no deleted-memory log (ChatGPT keeps one for 30 days; we have no reason to).
 
 ### 5. Classification rule
 
@@ -68,7 +69,7 @@ A memory takes the classification of the chat it came from. It goes into a chat 
 
 ### 6. What is never remembered
 
-- Anything not typed by the user in chat: mail, calendar and connector content, dropped documents, replies (TD 2I). The spike drops by `source`.
+- Anything not typed by the user in chat: mail, calendar and connector content, dropped documents, replies (TD 2I). The spike drops by a `source` marker (only `typed` extracts). Today the canvas folds a dropped document into an ordinary user message and `chat_send` carries only `classification` and `messages`, so the build slice must add that marker from the canvas through `chat_send`, or skip extraction on any turn that carries a document. A prompt instruction alone is not enough.
 - Other people's personal data and profiles of third parties. The spike drops lines about "my wife", "she", and the like. A model extractor needs an explicit instruction and a test for this; a pattern is not enough.
 - Input values from runs, and recordings.
 - Memory from a disconnected account is dropped with it (not in the spike, because it has no accounts).
@@ -79,7 +80,7 @@ A Memory list in Settings (the sidebar in #252): active facts and their history,
 
 ### 8. Why Meko, Yugabyte, Mem0, Letta and Zep are references, not dependencies
 
-- **Mem0, Letta, Zep/Graphiti.** Each is a service or library with its own store and its own model calls. A dependency would send conversation text to a route we have not cleared, or add a second path to a model, which breaks "one adapter" (decision 0003, PRD P-1). Each also assumes server-side Python or a graph database, and we have one laptop and a Node sidecar. We take the ideas: Letta's small core plus retrieval, Zep's validity window, Mem0's extract-then-reconcile step.
+- **Mem0, Letta, Zep/Graphiti.** Each is a service or library with its own store and its own model calls. A dependency would send conversation text to a route we have not cleared, or add a second path to a model, which breaks "one adapter" (decision 0003, PRD P-1). Mem0 has a Node SDK that runs in process, so language is not the reason; the second path to a model is. Letta runs as a server with its own database, and Graphiti needs a graph database, which a laptop and a Node sidecar do not have. We take the ideas: Letta's small core plus retrieval, Zep's validity window, Mem0's extract-then-reconcile step.
 - **Meko.** As the issue describes it, a hosted agent-data service. Hosted means data leaves the device, which no officer data may do before the route is cleared (CLAUDE.md, no hosted server before M4). I did not research Meko in this spike; this follows the issue's description.
 - **YugabyteDB.** As the issue describes it, a distributed SQL database that solves multi-server scale. One laptop does not have that problem. M4's hosted store is Postgres, per the issue. Not researched further here.
 
@@ -89,9 +90,10 @@ Any of these can come back as an adapter implementation if its terms and route a
 
 Neither is reachable now, and PRD Section 13 has no answer on access or scope. What the adapter would need from them:
 
+0. **Async calls.** The spike's interface is async because a hosted or agency store is a network call. A store that returns plain values cannot be swapped in.
 1. **Write by slot with supersede.** If a backend cannot mark a fact as replaced and keep it, the adapter keeps its own history table next to it.
 2. **Per-fact classification, and a search that takes a ceiling.** If it cannot filter on classification, we filter after the fact, and the backend must not log or index above-ceiling facts we do not send. This is the main question to ask them.
-3. **Real forget.** Delete of text across all versions, with a statement on backups and logs. Muse and ChatGPT show how easily "deleted" gets fuzzy.
+3. **Real forget, forget-all and drop-by-account.** Delete of text across all versions, with a statement on backups and logs. Muse and ChatGPT show how easily "deleted" gets fuzzy.
 4. **Per-officer scope** (PRD M-3). Never shared across agencies by default.
 5. **Whether it covers human work or only agent memory.** PRD M-4 already says "if it covers human work".
 6. **A model route.** If their extraction runs a model, that route needs the same clearance as ours.
@@ -100,16 +102,16 @@ For M4's hosted Postgres, the same table with an owner column fits. It moves the
 
 ## What the spike proved, and did not
 
-`spike/memory/` (throwaway, not wired into `shell/` or `service/`, not in `scripts/test.sh`) has eight tests on made-up lines: extract, promote after repeat, expiry of a one-off, recall in a later chat, supersede with history, forget leaving no text, the classification ceiling, and the guardrails. I checked that breaking the ceiling filter and the forget statement each makes a test fail.
+`spike/memory/` (throwaway, not wired into `shell/` or `service/`, not in `scripts/test.sh`) has 13 tests on made-up lines: extract, promote after repeat, expiry of a one-off, recall in a later chat and its limit, supersede with history, forget leaving no text (in the same chat and in a later one, by "that" and by name, without touching other slots), the classification ceiling with two and three levels, the guardrails (a third party, mail, a connector, a document), and the whole loop over a store that answers asynchronously. I checked that removing the third-party rule, the source check, the recall limit, the ceiling comparison, the recall tracking for "forget that", and the slot filter on forget each makes a test fail.
 
-It did **not** prove: the model-based extractor. The spike uses a few patterns. How well a model extracts, avoids third parties, and copes with sarcasm, quoted text and pasted text is the main risk and needs its own measure in the build slice. Nor did it prove the relevance search beyond word overlap, the promote numbers, or any UI.
+It did **not** prove: the model-based extractor. The spike uses a few patterns. How well a model extracts, avoids third parties, and copes with sarcasm, quoted text and pasted text is the main risk and needs its own measure in the build slice. Account drop and forget-all are not built. Nor did it prove the relevance search beyond word overlap, the promote numbers, or any UI.
 
 ## First build slice (for Shin to agree)
 
 One `risk:high` issue (it changes what goes to the model adapter and stores personal data):
 
 1. `memories` table and a `MemoryStore` in the prototype build only, with the classification column and the tombstone forget.
-2. Extraction after a chat turn through the existing adapter, with the system prompt telling it to skip other people and quoted or pasted content, and tests with made-up transcripts.
+2. Extraction after a chat turn through the existing adapter, with a marker from the canvas through `chat_send` so a dropped or pasted document is never extracted, a system prompt telling it to skip other people, and tests with made-up transcripts. The store interface is async, with source, account, forget-all and drop-by-account.
 3. A `memory` field in the chat body, built in the shell with the ceiling filter, put in the system message after `SYSTEM`, capped.
 4. A read-only Memory list with forget and forget-all.
 5. An off switch.
@@ -118,6 +120,7 @@ The officer build stays on M-3 and M-4 until the Muninn question is answered.
 
 ## Amendments to make when accepted
 
+- Decision 0009 item 7 ("Chat only" in M1): background extraction is a second use of the own-key route, so amend it or extract on the same request path.
 - TD 3.4: new `memories` table. TD 8: replace "no retrieval or memory" for the prototype. TD 9: new data row. TD 14: add this record.
 - PRD 7.12: a prototype requirement next to M-1 to M-4. Regenerate `docs/prd.docx` and `docs/td.docx`.
 

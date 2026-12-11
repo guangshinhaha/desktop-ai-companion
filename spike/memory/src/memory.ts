@@ -26,18 +26,18 @@ export type Fact = {
 /** The adapter. A GovBrain, Muninn or hosted Postgres implementation replaces SqliteMemoryStore. */
 export interface MemoryStore {
   /** Record a sighting of slot=value. Same slot and value as a live fact: seen goes up. */
-  observe(c: Candidate, classification: string, turn: number): Fact;
+  observe(c: Candidate, classification: string, turn: number): Promise<Fact>;
   /** Candidate to active. */
-  promote(id: number): void;
+  promote(id: number): Promise<void>;
   /** The old fact stays as history with its text; the new fact becomes active. */
-  supersede(oldId: number, newId: number): void;
+  supersede(oldId: number, newId: number): Promise<void>;
   /** Active facts at or below the ceiling, best match first, capped. */
-  search(query: string, ceiling: string, limit: number): Fact[];
-  /** Drops the text of every version of the slot. Keeps no copy. */
-  forget(slot: string): number;
+  search(query: string, ceiling: string, limit: number): Promise<Fact[]>;
+  /** Drops the text of every version of the slot in this store. Returns rows changed. */
+  forget(slot: string): Promise<number>;
   /** Drops candidates not seen again within `ttlTurns`. */
-  expire(turn: number, ttlTurns: number): number;
-  list(): Fact[];
+  expire(turn: number, ttlTurns: number): Promise<number>;
+  list(): Promise<Fact[]>;
 }
 
 export class SqliteMemoryStore implements MemoryStore {
@@ -54,7 +54,7 @@ export class SqliteMemoryStore implements MemoryStore {
       state: r.state as Fact["state"], seen: r.seen as number, createdTurn: r.created_turn as number,
       supersededBy: (r.superseded_by as number | null) ?? null };
   }
-  observe(c: Candidate, classification: string, turn: number): Fact {
+  async observe(c: Candidate, classification: string, turn: number): Promise<Fact> {
     const text = `${c.slot}: ${c.value}`;
     const same = this.db.prepare("SELECT * FROM memories WHERE slot=? AND text=? AND state IN ('candidate','active')").get(c.slot, text);
     if (same) {
@@ -65,28 +65,28 @@ export class SqliteMemoryStore implements MemoryStore {
       .run(c.slot, text, classification, turn);
     return this.row(this.db.prepare("SELECT * FROM memories WHERE id=?").get(Number(r.lastInsertRowid))!);
   }
-  promote(id: number) { this.db.prepare("UPDATE memories SET state='active' WHERE id=? AND state='candidate'").run(id); }
-  supersede(oldId: number, newId: number) {
+  async promote(id: number): Promise<void> { this.db.prepare("UPDATE memories SET state='active' WHERE id=? AND state='candidate'").run(id); }
+  async supersede(oldId: number, newId: number): Promise<void> {
     this.db.prepare("UPDATE memories SET state='superseded', superseded_by=? WHERE id=?").run(newId, oldId);
-    this.promote(newId);
+    await this.promote(newId);
   }
-  search(query: string, ceiling: string, limit: number): Fact[] {
+  async search(query: string, ceiling: string, limit: number): Promise<Fact[]> {
     const cap = this.ladder.indexOf(ceiling);
     if (cap < 0) return []; // unknown ceiling: nothing, never a downgrade
     const words = new Set(query.toLowerCase().match(/[a-z0-9]+/g) ?? []);
-    const scored = this.list()
+    const scored = (await this.list())
       .filter((f) => f.state === "active" && this.ladder.indexOf(f.classification) >= 0 && this.ladder.indexOf(f.classification) <= cap)
       .map((f) => ({ f, score: (f.text.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((w) => words.has(w)).length }));
     // A small always-on core (score 0 still returns, after the relevant ones) plus facts fetched by relevance.
     return scored.sort((a, b) => b.score - a.score || a.f.id - b.f.id).slice(0, limit).map((s) => s.f);
   }
-  forget(slot: string): number {
+  async forget(slot: string): Promise<number> {
     return Number(this.db.prepare("UPDATE memories SET text='', state='forgotten' WHERE slot=? AND state<>'forgotten'").run(slot).changes);
   }
-  expire(turn: number, ttlTurns: number): number {
+  async expire(turn: number, ttlTurns: number): Promise<number> {
     return Number(this.db.prepare("DELETE FROM memories WHERE state='candidate' AND created_turn + ? < ?").run(ttlTurns, turn).changes);
   }
-  list(): Fact[] {
+  async list(): Promise<Fact[]> {
     return this.db.prepare("SELECT * FROM memories ORDER BY id").all().map((r) => this.row(r));
   }
 }
@@ -110,10 +110,17 @@ export const stubExtractor: Extractor = {
 
 // ---- The loop: automatic, no approval step ----
 
+/** Where a line came from. Only "typed" can become a memory. */
+export type Source = "typed" | "document" | "mail" | "connector";
+
+/** What a user might call a slot. */
+const SLOT_ALIASES: Record<string, string> = { address: "home", "home address": "home", "where i live": "home", "work schedule": "work days", "working days": "work days" };
+
 export type Options = { ladder: Ladder; promoteAfter: number; candidateTtlTurns: number; recallLimit: number };
 
 export class Memory {
   turn = 0;
+  /** The slot "forget that" means: the last one stored or, once a chat has recalled, the best-matching one recalled. */
   lastTouched: string | null = null;
   store: MemoryStore;
   extractor: Extractor;
@@ -124,36 +131,43 @@ export class Memory {
     this.opts = opts;
   }
 
-  /** Run after each chat turn. Returns nothing the user must act on. */
-  afterTurn(userLine: string, classification: string, source: "chat" | "mail" | "connector" = "chat"): void {
+  /**
+   * Run after each chat turn. Only a line the user typed in chat ("typed") can become a memory.
+   * Mail, calendar and connector content, and a dropped document, never do. The build slice has to carry this
+   * marker from the canvas to the shell (the canvas folds a document into an ordinary user message today).
+   */
+  async afterTurn(userLine: string, classification: string, source: Source = "typed"): Promise<void> {
     this.turn++;
-    this.store.expire(this.turn, this.opts.candidateTtlTurns);
-    if (source !== "chat") return; // mail, calendar and connector content never becomes a memory
+    await this.store.expire(this.turn, this.opts.candidateTtlTurns);
+    if (source !== "typed") return;
     const forgetMatch = userLine.match(/^forget (?:that|my ([a-z ]+))\b/i);
     if (forgetMatch) {
-      const slot = forgetMatch[1]?.trim() ?? this.lastTouched;
-      if (slot) this.store.forget(slot);
+      const named = forgetMatch[1]?.trim().toLowerCase();
+      const slot = named ? (SLOT_ALIASES[named] ?? named) : this.lastTouched;
+      if (slot) await this.store.forget(slot);
       return;
     }
     for (const c of this.extractor.extract(userLine)) {
-      const fact = this.store.observe(c, classification, this.turn);
+      const fact = await this.store.observe(c, classification, this.turn);
       this.lastTouched = c.slot;
-      const active = this.store.list().find((f) => f.slot === c.slot && f.state === "active" && f.id !== fact.id);
+      const facts = await this.store.list();
+      const active = facts.find((f) => f.slot === c.slot && f.state === "active" && f.id !== fact.id);
       const confirmed = fact.seen >= this.opts.promoteAfter || c.correction;
       if (!confirmed || fact.state === "active") continue;
-      if (active) this.store.supersede(active.id, fact.id);
-      else this.store.promote(fact.id);
+      if (active) await this.store.supersede(active.id, fact.id);
+      else await this.store.promote(fact.id);
     }
   }
 
   /** The block that rides on the next chat call, through the one model adapter. */
-  recall(query: string, ceiling: string): string {
-    const facts = this.store.search(query, ceiling, this.opts.recallLimit);
+  async recall(query: string, ceiling: string): Promise<string> {
+    const facts = await this.store.search(query, ceiling, this.opts.recallLimit);
+    if (facts.length) this.lastTouched = facts[0].slot;
     return facts.length ? "Things the user has told you:\n" + facts.map((f) => `- ${f.text}`).join("\n") : "";
   }
 
   /** Slot history, newest last, for the Memory list. Forgotten versions have no text. */
-  history(slot: string): Fact[] {
-    return this.store.list().filter((f) => f.slot === slot);
+  async history(slot: string): Promise<Fact[]> {
+    return (await this.store.list()).filter((f) => f.slot === slot);
   }
 }
