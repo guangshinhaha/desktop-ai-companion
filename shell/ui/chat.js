@@ -738,6 +738,27 @@
         if (sidebar) sidebar.showChat(); // so the officer sees what the drop did
         chat.drop(e.payload && e.payload.paths);
       });
+      // The quick-capture panel (#255) is the prototype's, so only the main page (the one with a sidebar) listens.
+      if (sidebar) {
+        // Rust announces a to-do written by another window. Idle sends nothing, and reading the list sends nothing.
+        tauri.event.listen("items-changed", () => today.refresh());
+        // A line the panel could not make a to-do of waits in Rust. It goes in the input, after anything already
+        // typed there, and is never sent: the officer reads it first.
+        const takeLine = async () => {
+          let line = null;
+          try {
+            line = await invoke("chat_line_take");
+          } catch (e) {
+            return;
+          }
+          if (typeof line !== "string" || !line) return;
+          sidebar.showChat();
+          ui.input.value = ui.input.value ? `${ui.input.value} ${line}` : line;
+        };
+        // Registered first, then asked, so a line that arrived before this page did is still taken.
+        await tauri.event.listen("chat-line", takeLine);
+        takeLine();
+      }
     });
   }
 })(typeof window !== "undefined" ? window : globalThis);

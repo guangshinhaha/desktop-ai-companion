@@ -3,103 +3,11 @@
 // scripts run in order in a node:vm context, with a fake Tauri and a fixed clock. Made-up data only.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
 
-const ui = (f) => path.join(__dirname, "..", f);
-const text = (f) => fs.readFileSync(ui(f), "utf8");
+const { all, settle, load, text } = require("./page.cjs");
 const NOW = new Date(2026, 11, 3, 10, 0); // a Thursday
 const at = (...a) => new Date(...a).getTime() / 1000;
 
-// ---- a small fake DOM ----------------------------------------------------------------------------------------
-
-const VOID = new Set(["meta", "link", "input", "br", "img", "hr"]);
-const camel = (k) => k.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-
-class Node {
-  constructor(tag, doc) {
-    this.tag = tag; this.doc = doc; this.children = []; this.parent = null; this.attrs = {}; this._text = ""; this.on = {};
-    this.value = ""; this.checked = false; this.scrollTop = 0; this.scrollHeight = 0;
-  }
-  setAttribute(k, v) { this.attrs[k] = String(v); if (k === "value") this.value = String(v); }
-  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
-  addEventListener(type, f) { (this.on[type] = this.on[type] || []).push(f); }
-  fire(type, event = {}) { return (this.on[type] || []).map((f) => f(event)); }
-  click() { return this.fire("click"); }
-  removeAttribute(k) { delete this.attrs[k]; }
-  replaceChildren(...k) { this.children = k; for (const c of k) c.parent = this; }
-  append(...k) { this.children.push(...k); for (const c of k) c.parent = this; }
-  focus() { this.doc.active = this; }
-  scrollIntoView() { this.doc.scrolled.push(this); }
-  get hidden() { return "hidden" in this.attrs; }
-  set hidden(v) { if (v) this.attrs.hidden = ""; else delete this.attrs.hidden; }
-  get dataset() { return Object.fromEntries(Object.entries(this.attrs).filter(([k]) => k.startsWith("data-")).map(([k, v]) => [camel(k.slice(5)), v])); }
-  set textContent(t) { this._text = String(t); this.children = []; }
-  get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
-  querySelectorAll(sel) { return query(this, sel); }
-  querySelector(sel) { return query(this, sel)[0] || null; }
-}
-const all = (n) => [n, ...n.children.flatMap(all)];
-
-/** A selector of descendant steps: tag, #id, .class and [attr] or [attr="value"] in any mix. */
-function matcher(compound) {
-  const parts = [...compound.matchAll(/([a-zA-Z][a-zA-Z0-9]*)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:="([^"]*)")?\]/g)];
-  return (n) => parts.every(([, tag, id, cls, attr, val]) => {
-    if (tag) return n.tag === tag;
-    if (id) return n.attrs.id === id;
-    if (cls) return (n.attrs.class || "").split(/\s+/).includes(cls);
-    return val === undefined ? attr in n.attrs : n.attrs[attr] === val;
-  });
-}
-function query(root, selector) {
-  const steps = selector.trim().split(/\s+/).map(matcher);
-  const hit = (n, i) => {
-    if (!steps[i](n)) return false;
-    if (i === 0) return true;
-    for (let p = n.parent; p; p = p.parent) if (hit(p, i - 1)) return true;
-    return false;
-  };
-  return all(root).filter((n) => n !== root && hit(n, steps.length - 1));
-}
-
-class Doc {
-  constructor(html) {
-    this.active = null; this.scrolled = [];
-    this.root = new Node("#root", this);
-    const stack = [this.root];
-    const token = /<!--[\s\S]*?-->|<!doctype[^>]*>|<\/([a-zA-Z0-9]+)\s*>|<([a-zA-Z][a-zA-Z0-9]*)((?:"[^"]*"|'[^']*'|[^>"'])*?)(\/?)>|([^<]+)/gi;
-    for (const m of html.matchAll(token)) {
-      const [, close, open, rawAttrs, , words] = m;
-      if (close) {
-        for (let i = stack.length - 1; i > 0; i--) if (stack[i].tag === close.toLowerCase()) { stack.length = i; break; }
-      } else if (open) {
-        const n = new Node(open.toLowerCase(), this);
-        for (const a of rawAttrs.matchAll(/([^\s=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) n.setAttribute(a[1], a[2] ?? a[3] ?? a[4] ?? "");
-        const top = stack[stack.length - 1];
-        n.parent = top; top.children.push(n);
-        if (!VOID.has(n.tag)) stack.push(n);
-      } else if (words !== undefined && words.trim()) {
-        const t = new Node("#text", this);
-        t._text = words.trim(); t.parent = stack[stack.length - 1]; stack[stack.length - 1].children.push(t);
-      }
-    }
-    this.body = this.root.querySelector("body");
-  }
-  addEventListener() {} // canvas.js (the popup's Escape) listens; nothing here presses a key on the document
-  createElement(tag) { return new Node(tag, this); }
-  getElementById(id) { return all(this.root).find((n) => n.attrs.id === id) || null; }
-  querySelector(sel) { return this.root.querySelector(sel); }
-  querySelectorAll(sel) { return this.root.querySelectorAll(sel); }
-}
-
-// ---- a page: the real html, its own scripts, a fake Tauri ---------------------------------------------------------
-
-class FixedDate extends Date {
-  constructor(...a) { if (a.length) super(...a); else super(NOW.getTime()); }
-  static now() { return NOW.getTime(); }
-}
-const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r)); };
 
 let next = 0;
 const row = (title, more = {}) => ({
@@ -122,18 +30,8 @@ const DUE_TODAY = 101;
 const UNDATED = 103;
 const MUTED = [{ rule: "r1", subject: "s1", title: "Weekly made-up report", every: "weekly" }];
 
-async function open(file, { hash = "", rows = ROWS(), attachOk = true, gate = null, chatFails = false, savedCard = null } = {}) {
-  const doc = new Doc(text(file));
-  const calls = [];
-  const listeners = {};
-  const sandbox = { Date: FixedDate, console };
-  sandbox.window = sandbox;
-  sandbox.document = doc;
-  sandbox.location = { hash };
-  sandbox.addEventListener = (type, f) => { listeners[type] = f; };
-  class Channel {}
+async function open(file, { hash = "", rows = ROWS(), attachOk = true, gate = null, chatFails = false, savedCard = null, takeLine = () => null } = {}) {
   const invoke = async (cmd, args) => {
-    calls.push([cmd, args]);
     switch (cmd) {
       case "profile_info": return { profile: "prototype", levels: ["synthetic", "personal"] };
       case "items_list": return rows;
@@ -142,6 +40,7 @@ async function open(file, { hash = "", rows = ROWS(), attachOk = true, gate = nu
       case "notify_status": return "on";
       case "task_catalog": return [];
       case "card_get": return savedCard;
+      case "chat_line_take": return takeLine();
       case "item_act": return { state: "done" };
       case "todo_add": return {};
       case "chat_send": if (gate) await gate; if (chatFails) throw { message: "The model could not be reached." }; args.onEvent.onmessage({ text: "Hello, " }); args.onEvent.onmessage({ text: "colleague." }); return { proposed: null };
@@ -149,19 +48,12 @@ async function open(file, { hash = "", rows = ROWS(), attachOk = true, gate = nu
       default: return null; // expand_canvas, card_set, todo_add
     }
   };
-  const events = {};
-  sandbox.__TAURI__ = { core: { invoke, Channel }, event: { listen: (name, f) => { events[name] = f; } } };
-  vm.createContext(sandbox);
-  const scripts = doc.querySelectorAll("script").map((s) => s.attrs.src);
-  for (const src of scripts) vm.runInContext(text(src), sandbox, { filename: src });
-  await listeners.DOMContentLoaded();
-  await settle();
-  const $ = (id) => doc.getElementById(id);
+  const loaded = await load(file, { invoke, now: NOW, hash });
+  const { doc, calls, scripts, emit, count, $, events } = loaded;
   const sidebar = () => doc.querySelectorAll("nav button");
   const page = {
-    doc, calls, scripts, $,
-    count: (cmd) => calls.filter((c) => c[0] === cmd).length,
-    emit: async (name, payload) => { await events[name]({ payload }); await settle(); },
+    doc, calls, scripts, $, count, emit, events,
+    rows,
     pressed: () => sidebar().filter((b) => b.attrs["aria-pressed"] === "true").map((b) => b.textContent),
     side: async (label) => { const b = sidebar().find((n) => n.textContent === label); assert.ok(b, `a ${label} button`); b.click(); await settle(); },
     tab: async (label) => { const b = all($("today")).find((n) => n.tag === "button" && n.textContent === label && n.parent.attrs.class === "tabs"); assert.ok(b, `a ${label} tab`); b.click(); await settle(); },
@@ -480,3 +372,80 @@ test("panel: a window rebuilt with a saved card shows it without an entrance ani
   assert.ok(all(p.$("log")).some((n) => n.tag === "button" && n.textContent === "Add"), "the card is back");
   assert.equal(panelOf(p).marked("data-enter").length, 0, "first paint animates nothing");
 });
+
+// ---- the quick panel's two messages to the main window (#255) ---------------------------------------------------------
+
+const todayRows = (p) => all(p.$("today")).filter((n) => n.tag === "li").map((n) => n.textContent);
+
+test("items-changed: a to-do added elsewhere shows in Today and Tasks with no button pressed", async () => {
+  const p = await open("main.html");
+  await p.side("Today");
+  const before = p.count("items_list");
+  assert.ok(!todayRows(p).some((t) => t.includes("a made-up errand from the panel")));
+  p.rows.push(row("a made-up errand from the panel", { due_at: at(2026, 11, 3, 15, 0) }));
+  await p.emit("items-changed");
+  assert.equal(p.count("items_list"), before + 1, "one more read of the list, no more");
+  assert.ok(todayRows(p).some((t) => t.includes("a made-up errand from the panel")), "it shows in Today");
+  await p.side("Tasks");
+  assert.ok(todayRows(p).some((t) => t.includes("a made-up errand from the panel")), "and in Tasks");
+});
+
+test("items-changed: heard while Chat is showing, the list is already fresh when it is opened", async () => {
+  const p = await open("main.html");
+  p.rows.push(row("added while chat was open", { due_at: at(2026, 11, 3, 16, 0) }));
+  await p.emit("items-changed");
+  await p.side("Today");
+  assert.ok(todayRows(p).some((t) => t.includes("added while chat was open")));
+});
+
+test("items-changed: only the prototype's main page listens; the officer page registers nothing of the kind", async () => {
+  const main = await open("main.html");
+  assert.equal(typeof main.events["items-changed"], "function");
+  const officer = await open("index.html");
+  assert.equal(officer.events["items-changed"], undefined);
+  assert.equal(officer.events["chat-line"], undefined);
+});
+
+test("items-changed: nothing fires an event at the list's own read, so there is no loop", async () => {
+  const p = await open("main.html");
+  const reads = p.count("items_list");
+  await p.emit("items-changed");
+  await p.emit("items-changed");
+  assert.equal(p.count("items_list"), reads + 2, "one read per notice");
+});
+
+test("chat-line: a line the panel handed over lands in the chat input, unsent", async () => {
+  const lines = ["what is due this week"];
+  const p = await openWithLines(lines);
+  assert.equal(p.count("chat_line_take"), 1, "the page asks once the listener is registered");
+  assert.equal(typeof p.events["chat-line"], "function", "registered before the first take");
+  assert.equal(p.$("ask").value, "what is due this week");
+  assert.equal(p.count("chat_send"), 0, "never sent");
+  assert.deepEqual(p.pressed(), ["Chat"]);
+});
+
+test("chat-line: it goes after what is already typed, and shows Chat", async () => {
+  const lines = [];
+  const p = await openWithLines(lines);
+  await p.side("Today");
+  p.$("ask").value = "half a thought";
+  lines.push("and the panel's line");
+  await p.emit("chat-line");
+  assert.equal(p.$("ask").value, "half a thought and the panel's line");
+  assert.deepEqual(p.pressed(), ["Chat"]);
+  assert.equal(p.count("chat_send"), 0);
+});
+
+test("chat-line: an event with nothing waiting changes nothing", async () => {
+  const p = await openWithLines([]);
+  p.$("ask").value = "keep me";
+  await p.emit("chat-line");
+  assert.equal(p.$("ask").value, "keep me");
+});
+
+/** The main page with `chat_line_take` answering from `lines`, as Rust's slot does: everything waiting, joined. */
+async function openWithLines(lines) {
+  const take = () => (lines.length ? lines.splice(0).join(" ") : null);
+  const base = await open("main.html", { takeLine: take });
+  return base;
+}
