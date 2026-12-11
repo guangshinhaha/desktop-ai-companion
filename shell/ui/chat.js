@@ -196,7 +196,7 @@
       turns.push({ role: "user", text: label }, { role: "assistant", text: "" });
       draw();
       const reply = turns[turns.length - 1];
-      nodes.get(reply).setAttribute("data-pending", ""); // the stylesheet shows "Thinking…" on it until text arrives
+      nodes.get(reply).setAttribute("data-pending", ""); // with no orb (other windows) the stylesheet shows "Thinking…" on the empty reply; the orb replaces those words
       const outgoing = [...messages, { role: "user", content }];
       // The orb sits in the empty reply while it is pending. It goes on the first text and on every way out of the turn.
       const orb = startOrb(nodes.get(reply));

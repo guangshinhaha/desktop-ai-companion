@@ -24,7 +24,7 @@ class Canvas {
 
 /** A window and a document that count every animation frame, timer and listener the orb asks for. */
 function world({ reduced = false, hidden = false } = {}) {
-  const w = { frames: new Map(), nextId: 1, requested: 0, cancelled: 0, timers: 0, clock: 1000, media: [] };
+  const w = { frames: new Map(), nextId: 1, requested: 0, cancelled: 0, timers: 0, clock: 1000, media: [], color: "rgb(143, 176, 169)" };
   const listeners = new Set();
   const doc = {
     visibilityState: hidden ? "hidden" : "visible",
@@ -38,6 +38,7 @@ function world({ reduced = false, hidden = false } = {}) {
     matchMedia: (q) => { w.media.push(q); return { matches: reduced && /reduced-motion/.test(q) }; },
     requestAnimationFrame: (f) => { const id = w.nextId++; w.frames.set(id, f); w.requested++; return id; },
     cancelAnimationFrame: (id) => { if (w.frames.delete(id)) w.cancelled++; },
+    getComputedStyle: () => ({ color: w.color }),
     setTimeout: () => { w.timers++; },
     setInterval: () => { w.timers++; },
   };
@@ -115,14 +116,18 @@ test("started, it runs one animation-frame loop; stopped, nothing is left", () =
   assert.equal(orb.el.draws, drawn, "stopping again does nothing");
 });
 
-test("ink is the canvas's own colour, and a dot's grey value is its opacity", () => {
-  const { doc, win } = world();
+test("ink is the canvas's computed colour, read again each frame, and a dot's grey value is its opacity", () => {
+  const { w, doc, win, step } = world();
   const orb = createOrb(doc, win, { state: "working", size: 64 });
   orb.start();
-  assert.deepEqual([...orb.el.fills], ["currentcolor"]);
+  assert.deepEqual([...orb.el.fills], ["rgb(143, 176, 169)"], "not the literal currentcolor, which WebKit resolves to black");
+  w.color = "rgb(79, 106, 101)"; // the theme changed while the reply was pending
+  step();
+  assert.ok(orb.el.fills.has("rgb(79, 106, 101)"), "the next frame follows the new colour");
   assert.ok([...orb.el.alphas].every((a) => a >= 0 && a <= 1));
   const src = fs.readFileSync(path.join(__dirname, "..", "orb.js"), "utf8").replace(/^\s*\/\/.*$/gm, "");
   assert.doesNotMatch(src, /rgba?\(|#[0-9a-fA-F]{3,8}\b/, "no colour is written in the file");
+  orb.stop();
 });
 
 test("reduced motion: one still frame, no animation frame, no listener", () => {

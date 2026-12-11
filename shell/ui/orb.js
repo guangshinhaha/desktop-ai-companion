@@ -3,8 +3,8 @@
 // Ported from thinking-orbs (https://github.com/Jakubantalik/thinking-orbs), commit
 // de85557ca220332586d070d8788c0e1d6e877a0d, src/engine/ and src/presets.ts. Only the five states this app maps are
 // ported (working, searching, connecting, composing, breathing) at the two shipped sizes (64 and 20). Types are
-// removed, and painting differs from upstream in one way: ink comes from the canvas's own CSS colour
-// ("currentcolor", which the stylesheet sets from a design token), and a dot's grey value is its opacity, so light and
+// removed, and painting differs from upstream in one way: ink is the canvas's computed CSS colour
+// (the stylesheet sets it from a design token), and a dot's grey value is its opacity, so light and
 // dark follow the tokens and no colour is written here. Geometry is upstream's, number for number.
 //
 // MIT License
@@ -405,15 +405,16 @@
 
   // ---- painting ----------------------------------------------------------------------------------------------------
 
-  // Upstream draws a dot in a grey value (0 darkest) and mirrors it on dark themes. Here the ink is the canvas's CSS
-  // colour and the grey value is opacity over the card behind it: 0 is full ink, 1 is none. Light and dark follow
+  // Upstream draws a dot in a grey value (0 darkest) and mirrors it on dark themes. Here the ink is the canvas's
+  // computed CSS colour (read each frame, so a theme change mid-reply is followed; WebKit's "currentcolor" in a
+  // canvas reads only the inline style, so it cannot be used) and the grey value is opacity over the card behind it: 0 is full ink, 1 is none. Light and dark follow
   // the token with no mirroring and no colour written in this file.
   const clamp01 = (x) => Math.min(1, Math.max(0, x));
   const alphaOf = (item) => clamp01(item.a === undefined ? 1 : item.a) * (1 - clamp01(item.white));
 
-  function paint(ctx, f) {
-    ctx.fillStyle = "currentcolor";
-    ctx.strokeStyle = "currentcolor";
+  function paint(ctx, f, ink) {
+    ctx.fillStyle = ink;
+    ctx.strokeStyle = ink;
     for (const l of f.lines) {
       ctx.globalAlpha = alphaOf(l);
       ctx.lineWidth = l.w;
@@ -459,11 +460,20 @@
     let started = false;
     let raf = null;
 
+    // The computed colour of the canvas while it is in the page; "currentcolor" is only the fallback (no style engine).
+    const inkOf = () => {
+      try {
+        return (win.getComputedStyle && win.getComputedStyle(el).color) || "currentcolor";
+      } catch (e) {
+        return "currentcolor";
+      }
+    };
+
     const draw = (t) => {
       if (!ctx) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, size, size);
-      paint(ctx, frame(state, size, t));
+      paint(ctx, frame(state, size, t), inkOf());
     };
     const reduced = () => !!(win.matchMedia && win.matchMedia("(prefers-reduced-motion: reduce)").matches);
     const visible = () => doc.visibilityState !== "hidden";

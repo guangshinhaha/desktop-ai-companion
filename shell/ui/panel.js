@@ -37,6 +37,7 @@
     if (makeOrb) {
       try {
         orb = makeOrb("working", 20, "Working");
+        orb.el.setAttribute("aria-hidden", "true"); // the status text beside it already says "Working"
       } catch (e) {
         orb = null; // the status is words first; no orb is not an error
       }
