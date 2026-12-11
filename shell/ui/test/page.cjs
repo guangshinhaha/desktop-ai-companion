@@ -28,6 +28,7 @@ class Node {
   replaceChildren(...k) { this.children = k; for (const c of k) c.parent = this; }
   append(...k) { this.children.push(...k); for (const c of k) c.parent = this; }
   focus() { this.doc.active = this; }
+  select() { this.allSelected = true; }
   scrollIntoView() { this.doc.scrolled.push(this); }
   get hidden() { return "hidden" in this.attrs; }
   set hidden(v) { if (v) this.attrs.hidden = ""; else delete this.attrs.hidden; }
@@ -101,7 +102,7 @@ const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((r) 
  * recorded in `calls`; `listeners[type]` is the window's own (DOMContentLoaded); `events[name]` is the last handler a
  * script registered with `event.listen`. `sandbox` is the page's global, for a test that needs to reach into it.
  */
-async function load(file, { invoke, now, hash = "" }) {
+async function load(file, { invoke, now, hash = "", ready = null }) {
   const doc = new Doc(text(file));
   const calls = [];
   const listeners = {};
@@ -116,15 +117,19 @@ async function load(file, { invoke, now, hash = "" }) {
   sandbox.addEventListener = (type, f) => { listeners[type] = f; };
   class Channel {}
   const events = {};
+  const targets = {}; // the `target` option each `event.listen` was given
   const recorded = async (cmd, args) => { calls.push([cmd, args]); return invoke(cmd, args); };
-  sandbox.__TAURI__ = { core: { invoke: recorded, Channel }, event: { listen: (name, f) => { events[name] = f; } } };
+  sandbox.__TAURI__ = { core: { invoke: recorded, Channel }, event: { listen: (name, f, opts) => { events[name] = f; targets[name] = opts && opts.target; } } };
   vm.createContext(sandbox);
   const scripts = doc.querySelectorAll("script").map((s) => s.attrs.src);
   for (const src of scripts) vm.runInContext(text(src), sandbox, { filename: src });
-  if (listeners.DOMContentLoaded) await listeners.DOMContentLoaded();
+  // `ready(doc)` runs before the page starts loading, so a test can act while a slow call is still pending.
+  const loading = listeners.DOMContentLoaded ? listeners.DOMContentLoaded() : null;
+  if (ready) await ready(doc);
+  await loading;
   await settle();
   return {
-    doc, calls, scripts, events, listeners, sandbox,
+    doc, calls, scripts, events, targets, listeners, sandbox,
     $: (id) => doc.getElementById(id),
     count: (cmd) => calls.filter((c) => c[0] === cmd).length,
     emit: async (name, payload) => { await events[name]({ payload }); await settle(); },

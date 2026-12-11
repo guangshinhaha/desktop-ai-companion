@@ -26,6 +26,7 @@
     let rows = [];
     let selected = 0;
     let approval = null;
+    let touched = false; // the officer has typed since the page opened: a saved draft must never replace it
 
     const secs = () => now().getTime() / 1000;
 
@@ -299,7 +300,15 @@
 
     /** The input's value changed. */
     function typed() {
+      touched = true;
+      const before = line;
       line = input.value;
+      // A pick belongs to the line it was made on. A line replaced rather than edited (nothing of the old one left at
+      // either end) is another to-do, and it does not inherit the date.
+      if (picked && !stillEdit(before, line)) {
+        picked = null;
+        pickedWins = false;
+      }
       frozen = null;
       added = null;
       duplicate = false;
@@ -316,6 +325,16 @@
       }
       save();
       draw();
+    }
+
+    /** True when `next` is `prev` edited: they share at least half of the shorter one at the start and end. */
+    function stillEdit(prev, next) {
+      if (!prev || !next) return true; // an emptied line is handled below
+      let a = 0;
+      while (a < prev.length && a < next.length && prev[a] === next[a]) a++;
+      let b = 0;
+      while (b < prev.length - a && b < next.length - a && prev[prev.length - 1 - b] === next[next.length - 1 - b]) b++;
+      return a + b >= Math.min(prev.length, next.length) / 2;
     }
 
     function key(e) {
@@ -350,7 +369,9 @@
       } catch (e) {
         draft = null;
       }
-      if (draft && typeof draft.line === "string") {
+      // Restore the draft, then focus and select it at once, before the slower calls below. Anything typed before the
+      // draft arrived is kept, and nothing typed after is selected over.
+      if (!touched && draft && typeof draft.line === "string") {
         line = draft.line;
         input.value = line;
         if (draft.from === "picked") {
@@ -361,6 +382,8 @@
           frozen = draft.due;
         }
       }
+      input.focus();
+      if (!touched && input.select) input.select();
       try {
         approval = (await invoke("approval_waiting")) || null;
       } catch (e) {
@@ -368,8 +391,6 @@
       }
       await refresh();
       draw();
-      input.focus();
-      if (input.select) input.select();
     }
 
     input.addEventListener("input", typed);

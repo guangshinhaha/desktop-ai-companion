@@ -109,8 +109,7 @@ impl LineSlot {
     }
 }
 
-/// The window that holds the officer's main page.
-const MAIN: &str = "main";
+use crate::window::MAIN;
 
 /// Whether the main window should be told its list changed: a new to-do was written (not a duplicate, not an
 /// error) by a window other than the main one. Main refreshes itself after its own add, and a refresh clears the
@@ -124,7 +123,9 @@ pub fn tell_main<R: Runtime>(app: &impl Emitter<R>) {
     let _ = app.emit_to(MAIN, "items-changed", ());
 }
 
-/// What the panel shows of a waiting approval card, and nothing else. `inputs` and `constants` stay in Rust.
+/// What the panel shows of a waiting approval card: the words the approval window shows, and no more. `inputs` and
+/// `constants` stay in Rust. `summary` is the card's own text and can carry a value the run enters, as the approval
+/// window's does.
 /// Every field is copied by name with its type checked, so an unknown field is dropped.
 pub fn approval_summary(card: &Value) -> Value {
     let mut out = Map::new();
