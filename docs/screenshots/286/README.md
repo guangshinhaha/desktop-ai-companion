@@ -1,0 +1,9 @@
+# Drop target, #286
+
+Shots of `shell/ui/main.html` in headless Chrome at 900 x 640 with a stubbed `__TAURI__` and made-up rows. They are
+not from the app bundle: macOS refused the window capture, and no permission was asked for. Dark mode is the same
+page with the dark token block applied unconditionally. At rest the target is hidden (`display: none`).
+
+- `rest-light.png`: no drag.
+- `chat-light.png`, `chat-dark.png`: a file dragged over, on Chat.
+- `today-light.png`, `today-dark.png`: a file dragged over, on Today.
