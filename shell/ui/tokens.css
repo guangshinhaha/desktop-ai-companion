@@ -1,0 +1,131 @@
+/* Design tokens for the prototype main window (#254, "Civic"). The one place a raw colour, radius, shadow, font
+   size, spacing step or duration is written. main.css uses only the second and third blocks; dark mode and reduced
+   motion remap names in the second block and nothing else. shell/ui/test/style.test.cjs parses this file by
+   position, so keep the four kinds of block in this order.
+   Not loaded by the approval, review, list-run, progress or task windows, or the officer popup. */
+
+/* 1. Primitives. Only this file reads them. */
+:root {
+  --radius-8: 8px;
+  --radius-12: 12px;
+  --radius-16: 16px;
+  --radius-22: 22px;
+  --radius-pill: 999px;
+  --space-4: 4px;
+  --space-8: 8px;
+  --space-12: 12px;
+  --space-16: 16px;
+  --space-24: 24px;
+  --type-11: 11px;
+  --type-13: 13px;
+  --type-15: 15px;
+  --type-17: 17px;
+  --type-22: 22px;
+  --weight-400: 400;
+  --weight-500: 500;
+  --weight-600: 600;
+  --weight-700: 700;
+  --ms-120: 120ms;
+  --ms-200: 200ms;
+  --ms-280: 280ms;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --font-system: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  /* Memo's own palette; the same in light and dark. The SVGs in character/ are the source (decision 0019). */
+  --sticky: #f4cf45;
+  --sticky-fold: #d9a91c;
+  --sticky-ink: #1c1a17;
+}
+
+/* 2. Semantic. Components use these. Light first. */
+:root {
+  color-scheme: light dark;
+  --bg: #f4f8f7;
+  --sidebar: #e9f1ef;
+  --raised: #ffffff;
+  --text: #17302c;
+  --text-secondary: #4f6a65;
+  --text-tertiary: #5a7570;
+  --line: #d6e4e1;
+  --accent: #0f766e;
+  --on-accent: #ffffff;
+  --bubble-user: #0f766e;
+  --chip: #dcece9;
+  --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
+  --row-focus: linear-gradient(var(--accent-soft), var(--accent-soft));
+  --overdue: #b42318;
+  --due-soon: #9a5b00;
+  --done: #1b7a46;
+  --shadow-card: 0 0 0 1px rgb(23 48 44 / 0.06), 0 1px 2px rgb(23 48 44 / 0.06), 0 4px 12px rgb(23 48 44 / 0.05);
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);
+
+  --radius-window: var(--radius-22);
+  --radius-card: var(--radius-16);
+  --radius-control: var(--radius-12);
+  --radius-item: var(--radius-12);
+  --radius-chip: calc(var(--radius-16) - 6px);
+  --radius-round: var(--radius-pill);
+  --gap-xs: var(--space-4);
+  --gap-s: var(--space-8);
+  --gap-m: var(--space-12);
+  --gap-l: var(--space-16);
+  --gap-xl: var(--space-24);
+  --size-caption: var(--type-11);
+  --size-body: var(--type-13);
+  --size-message: var(--type-15);
+  --size-heading: var(--type-17);
+  --size-title: var(--type-22);
+  --weight-body: var(--weight-400);
+  --weight-label: var(--weight-500);
+  --weight-strong: var(--weight-600);
+  --weight-title: var(--weight-700);
+  --font: var(--font-system);
+  --press-time: var(--ms-120);
+  --ui-time: var(--ms-200);
+  --panel-time: var(--ms-280);
+  --hold-time: 1500ms;
+  --chip-delay: 100ms;
+  --ease: var(--ease-out);
+  --press-scale: 0.96;
+  --rise: 6px;
+  --drop: -8px;
+  --select-arrow: linear-gradient(45deg, transparent 50%, var(--text-secondary) 50%), linear-gradient(135deg, var(--text-secondary) 50%, transparent 50%);
+  --hit: 40px;
+}
+
+/* 3. Component sizes. */
+:root {
+  --sidebar-width: 172px;
+  --panel-width: 190px;
+  --chat-measure: 68ch;
+}
+
+/* 4. Remaps. Names from block 2 only. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1a18;
+    --sidebar: #0b1412;
+    --raised: #16231f;
+    --text: #e6f2ef;
+    --text-secondary: #8fb0a9;
+    --text-tertiary: #7a9b94;
+    --line: #22332f;
+    --accent: #2bb3a6;
+    --on-accent: #04201d;
+    --bubble-user: #1f978c;
+    --chip: #1d302b;
+    --accent-soft: color-mix(in srgb, var(--accent) 15%, transparent);
+    --overdue: #ff8a80;
+    --due-soon: #f0b429;
+    --done: #4cc68a;
+    --shadow-card: 0 0 0 1px rgb(255 255 255 / 0.06);
+    --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 40%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --press-scale: 1;
+    --rise: 0px;
+    --drop: 0px;
+  }
+}

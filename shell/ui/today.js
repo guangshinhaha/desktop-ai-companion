@@ -40,6 +40,15 @@
     ];
   }
 
+  /** Today's progress line: how many of the items due today are done. Overdue ones from earlier days are not counted,
+   *  because the list gives no closing time and the count would go backwards. */
+  function progress(rows, now) {
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() / 1000;
+    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() / 1000;
+    const today = rows.filter((r) => r.due_at !== null && r.due_at >= start && r.due_at < end && (r.state === "open" || r.state === "done"));
+    return { done: today.filter((r) => r.state === "done").length, total: today.length };
+  }
+
   /** The item a clicked notification names: `#item=42` in the page's address. Anything else is nobody. */
   function focusFromHash(hash) {
     const m = /^#item=([1-9][0-9]{0,15})$/.exec(String(hash || ""));
@@ -69,7 +78,7 @@
   }
 
   function createToday(doc, api, ui) {
-    // ui: { root, now, focus, scrollTo, onView } (focus: the item a clicked notification names)
+    // ui: { root, now, focus, scrollTo, onView, onRows } (focus: the item a clicked notification names)
     const now = ui.now || (() => new Date());
     let focus = ui.focus || null;
     let focusPending = focus !== null; // the view moves to the item once, then the officer is on their own
@@ -287,6 +296,13 @@
       const controls = el("div", "", { class: "steps" });
       controls.replaceChildren(...steps);
       const li = el("li", "", { "data-state": state });
+      // The main window's stylesheet draws a dot and the word "Overdue" from this; the popup's has no rule for it.
+      if (state === "open" && r.due_at !== null && r.kind !== "unfinished" && r.kind !== "needs_check") {
+        const t = now();
+        const end = new Date(t.getFullYear(), t.getMonth(), t.getDate() + 1).getTime() / 1000;
+        if (r.due_at < t.getTime() / 1000) li.setAttribute("data-due", "overdue");
+        else if (r.due_at < end) li.setAttribute("data-due", "today");
+      }
       if (r.id === focus) li.setAttribute("data-focus", "true");
       li.replaceChildren(words, controls);
       return li;
@@ -315,6 +331,11 @@
         const row = el("div", "", { class: "tabs" });
         row.replaceChildren(tab("today", "Today"), tab("tasks", "Tasks"), tab("settings", "Settings"));
         tabs.push(row);
+      }
+      // With `ui.onRows` (the main window's panel) the rows are handed over as the list shows them.
+      if (ui.onRows && rows !== null) {
+        const shown = rows.map((r) => (acted.has(r.id) ? { ...r, state: acted.get(r.id).state } : r));
+        ui.onRows(shown, progress(shown, now()));
       }
       const body = [];
       if (problem) body.push(el("p", problem, { class: "problem", role: "alert" }));
@@ -345,7 +366,7 @@
     };
   }
 
-  const out = { createToday, todayApi, groups, sections, focusFromHash, toTime, fromTime };
+  const out = { createToday, todayApi, groups, sections, progress, focusFromHash, toTime, fromTime };
   if (typeof module !== "undefined" && module.exports) module.exports = out;
   else root.CompanionToday = out;
 })(typeof window !== "undefined" ? window : globalThis);

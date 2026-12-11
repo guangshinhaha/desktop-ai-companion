@@ -1,9 +1,172 @@
-/* The prototype main window (#258): a sidebar column and a content pane. Layout only; the look is #254. */
+/* The prototype main window (#254, "Civic"): a sidebar, the chat in the centre with the assistant's panel beside
+   it, and one column for Today, Tasks and Settings. Semantic and component tokens only (tokens.css); the test in
+   test/style.test.cjs scans this file. The officer popup does not load it. */
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: var(--size-body);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
 .app { display: flex; height: 100%; }
-nav { box-sizing: border-box; flex: none; width: 140px; display: flex; flex-direction: column; gap: 4px; padding: 16px 12px; border-right: 1px solid GrayText; }
-nav button { text-align: left; padding: 8px 10px; }
-nav button[aria-pressed="true"] { border-color: Highlight; font-weight: 600; }
-.app main { flex: 1 1 0; min-width: 0; justify-content: flex-start; }
-#notice { flex: none; padding: 12px 0 4px; }
-[data-pane="chat"] { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; }
+[hidden] { display: none; }
+
+/* Controls: every one is at least --hit square; shadows, not borders. */
+button, select, input, textarea, label[for] { min-height: var(--hit); min-width: var(--hit); box-sizing: border-box; }
+button, select, input, textarea { font: inherit; font-size: var(--size-body); color: var(--text); border: 0; outline: none; }
+button {
+  padding: 0 var(--gap-m);
+  background: transparent;
+  border-radius: var(--radius-control);
+  font-weight: var(--weight-label);
+  cursor: default;
+  transition: background-color var(--press-time) var(--ease), color var(--press-time) var(--ease), transform var(--press-time) var(--ease);
+}
+button:active { transform: scale(var(--press-scale)); }
+button:focus-visible { box-shadow: var(--focus-ring); }
+button[disabled] { color: var(--text-tertiary); }
+@media (hover: hover) {
+  button:hover { background: var(--accent-soft); }
+}
+input, select, textarea { padding: 0 var(--gap-m); background: var(--raised); border-radius: var(--radius-control); box-shadow: var(--shadow-card); }
+input:focus-visible, select:focus-visible, textarea:focus-visible { box-shadow: var(--focus-ring); }
+/* A native menulist ignores min-height in WebKit (it drew 19 px), so the select is drawn by us: no native look, an arrow from a token. */
+select { max-width: 170px; -webkit-appearance: none; appearance: none; padding-right: var(--gap-xl); background-color: var(--chip); background-image: var(--select-arrow); background-repeat: no-repeat; background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%; background-size: 5px 5px, 5px 5px; box-shadow: none; }
+label[for] { display: inline-flex; align-items: center; }
+
+/* Sidebar. */
+nav {
+  box-sizing: border-box;
+  flex: none;
+  width: var(--sidebar-width);
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-xs);
+  padding: var(--gap-l) var(--gap-m);
+  background: var(--sidebar);
+}
+nav button { text-align: left; color: var(--text-secondary); font-size: var(--size-message); }
+nav button[aria-pressed="true"] { background: var(--raised); color: var(--text); box-shadow: var(--shadow-card); }
+nav button[aria-pressed="true"]:focus-visible { box-shadow: var(--shadow-card), var(--focus-ring); }
+
+/* The content column. */
+.app main { box-sizing: border-box; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: flex-start; padding: 0 var(--gap-xl); }
+#notice { flex: none; align-self: flex-start; margin: var(--gap-m) 0 0; padding: var(--gap-s) var(--gap-m); border-radius: var(--radius-control); background: var(--accent-soft); color: var(--text); font-weight: var(--weight-strong); }
+[data-pane="chat"] { flex: 1 1 0; min-height: 0; display: flex; gap: var(--gap-l); }
 [data-pane="chat"][hidden], #today[hidden] { display: none; }
+[data-thread] { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; padding-bottom: var(--gap-l); }
+
+/* Chat: the visual centre. Replies sit on raised cards, the officer's words on solid accent. */
+#log { flex: 1 1 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--gap-m); margin: 0 calc(-1 * var(--gap-m)); padding: var(--gap-l) var(--gap-m); }
+#log:empty { display: none; }
+#log p {
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--gap-m) var(--gap-l);
+  max-width: min(var(--chat-measure), 88%);
+  border-radius: var(--radius-card);
+  font-size: var(--size-message);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+#log p[data-role="assistant"] { position: relative; align-self: flex-start; margin-left: 40px; background: var(--raised); box-shadow: var(--shadow-card); }
+#log p[data-role="assistant"]::before { content: ""; position: absolute; top: 0; left: -40px; width: 28px; height: 28px; background-image: url("character/memo-idle.svg"); background-repeat: no-repeat; background-size: contain; }
+#log p[data-role="user"] { align-self: flex-end; background: var(--bubble-user); color: var(--on-accent); }
+#log p[data-pending]:empty::after { content: "Thinking…"; color: var(--text-secondary); }
+#status { margin: 0; padding: var(--gap-s) 0 0; color: var(--text-secondary); }
+#status:empty { display: none; }
+#status[role="alert"] { color: var(--overdue); }
+
+/* The to-do card: a raised card with chips inside. Card 16, chip 10 inside a 6 px gap. */
+.card { display: flex; flex-wrap: wrap; gap: var(--gap-s); align-items: center; align-self: flex-start; padding: 6px; background: var(--raised); border-radius: var(--radius-card); box-shadow: var(--shadow-card); }
+.card input { flex: 1 0 100%; box-shadow: none; background: var(--chip); border-radius: var(--radius-chip); }
+.card input:focus-visible { box-shadow: var(--focus-ring); }
+.card select { border-radius: var(--radius-chip); }
+.card button { background: var(--chip); color: var(--text); border-radius: var(--radius-chip); }
+
+/* The composer: card 16 around a 12 px input and Send. */
+.row { flex: none; display: flex; gap: var(--gap-xs); align-items: center; margin-top: var(--gap-s); padding: var(--gap-xs); background: var(--raised); border-radius: var(--radius-card); box-shadow: var(--shadow-card); }
+.row:focus-within { box-shadow: var(--focus-ring); }
+.row input { flex: 1; min-width: 0; background: transparent; box-shadow: none; font-size: var(--size-message); }
+.row select { flex: none; }
+[data-send] { flex: none; padding: 0 var(--gap-l); background: var(--accent); color: var(--on-accent); font-weight: var(--weight-strong); }
+@media (hover: hover) {
+  [data-send]:hover { background: var(--accent); }
+}
+[data-send][disabled] { background: var(--chip); color: var(--text-secondary); }
+
+/* The assistant's panel: Memo, its status and Today with a progress line. */
+[data-panel] { box-sizing: border-box; flex: none; width: var(--panel-width); align-self: flex-start; max-height: 100%; overflow-y: auto; margin-top: var(--gap-l); padding: var(--gap-l); background: var(--sidebar); border-radius: var(--radius-card); text-align: center; }
+@media (max-width: 760px) {
+  [data-panel] { display: none; }
+}
+.avatar { display: block; flex: none; margin: 0 auto; background-repeat: no-repeat; background-position: center; background-size: contain; }
+.avatar[data-size="28"] { width: 28px; height: 28px; }
+.avatar[data-size="46"] { width: 46px; height: 46px; }
+.avatar[data-size="92"] { width: 92px; height: 92px; }
+.avatar[data-mood="idle"] { background-image: url("character/memo-idle.svg"); }
+.avatar[data-mood="think"] { background-image: url("character/memo-working.svg"); }
+.avatar[data-mood="happy"] { background-image: url("character/memo-done.svg"); animation: hold var(--hold-time) var(--ease) both; }
+.avatar[data-mood="error"] { background-image: url("character/memo-error.svg"); }
+[data-panel-name] { margin: var(--gap-s) 0 0; font-size: var(--size-heading); font-weight: var(--weight-title); letter-spacing: -0.025em; }
+[data-panel-status] { display: flex; gap: var(--gap-s); align-items: center; justify-content: center; margin: var(--gap-xs) 0 var(--gap-l); color: var(--text-secondary); }
+[data-panel-status]::before { content: ""; width: 8px; height: 8px; border-radius: var(--radius-round); background: var(--done); }
+[data-panel-status][data-state="working"]::before { background: var(--due-soon); }
+[data-panel] h2 { margin: 0 0 var(--gap-s); font-size: var(--size-caption); font-weight: var(--weight-strong); letter-spacing: 0.04em; text-align: left; text-transform: uppercase; color: var(--text-secondary); }
+[data-panel-progress] { display: block; width: 100%; height: 6px; margin: 0; -webkit-appearance: none; appearance: none; border: 0; border-radius: var(--radius-round); overflow: hidden; background: var(--chip); }
+[data-panel-progress]::-webkit-progress-bar { background: var(--chip); }
+[data-panel-progress]::-webkit-progress-value { background: var(--accent); }
+[data-panel-count] { margin: var(--gap-s) 0 var(--gap-m); text-align: left; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+[data-panel-list] { list-style: none; margin: 0; padding: 0; text-align: left; }
+[data-panel-list] li { display: flex; gap: var(--gap-s); align-items: baseline; padding: var(--gap-xs) 0; overflow-wrap: anywhere; }
+[data-panel-list] li::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: var(--radius-round); background: var(--text-tertiary); }
+[data-panel-list] li[data-due="today"]::before { background: var(--due-soon); }
+[data-panel-list] li[data-due="overdue"]::before { background: var(--overdue); }
+[data-panel-list] li[data-new]::before { background: var(--accent); }
+[data-panel-list] li[data-due="overdue"] span::before { content: "Overdue · "; color: var(--overdue); font-weight: var(--weight-strong); }
+
+/* Motion: a new message rises 6 px and fades in, its card 100 ms later; a new row drops into Today. */
+@keyframes enter { from { opacity: 0; transform: translateY(var(--rise)); } to { opacity: 1; transform: none; } }
+@keyframes drop { from { opacity: 0; transform: translateY(var(--drop)); } to { opacity: 1; transform: none; } }
+@keyframes hold { from { opacity: 1; } to { opacity: 1; } }
+#log [data-enter] { animation: enter var(--ui-time) var(--ease) both; }
+#log .card[data-enter] { animation-delay: var(--chip-delay); }
+[data-panel-list] li[data-new] { animation: drop var(--panel-time) var(--ease) both; }
+
+/* Today, Tasks and Settings: one column of raised cards. */
+#today { flex: 1 1 0; min-height: 0; overflow-y: auto; margin: 0 calc(-1 * var(--gap-m)); padding: var(--gap-l) var(--gap-m) var(--gap-xl); }
+#today h2 { margin: var(--gap-xl) 0 var(--gap-s); font-size: var(--size-body); font-weight: var(--weight-strong); color: var(--text-tertiary); text-wrap: balance; }
+#today h2:first-child { margin-top: 0; }
+#today ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--gap-s); }
+#today li { display: flex; flex-wrap: wrap; gap: var(--gap-m); align-items: flex-start; padding: var(--gap-m) var(--gap-l); background: var(--raised); border-radius: var(--radius-card); box-shadow: var(--shadow-card); }
+#today li[data-due]::before { content: ""; flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: var(--radius-round); background: var(--due-soon); }
+#today li[data-due="overdue"]::before { background: var(--overdue); }
+#today li[data-due="overdue"] .facts::before { content: "Overdue · "; color: var(--overdue); font-weight: var(--weight-strong); }
+#today .words { flex: 1 1 24ch; min-width: 0; }
+#today p { margin: 0; overflow-wrap: anywhere; }
+#today .title { font-size: var(--size-message); font-weight: var(--weight-label); text-wrap: balance; }
+#today .facts, #today .empty { color: var(--text-secondary); }
+#today .facts { margin-top: var(--gap-xs); font-variant-numeric: tabular-nums; }
+#today .empty { margin-top: var(--gap-xl); font-size: var(--size-message); }
+#today .problem { margin-top: var(--gap-s); color: var(--overdue); }
+#today .steps { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--gap-xs); flex: none; }
+#today .steps button { color: var(--accent); }
+#today select { max-width: 130px; }
+#today li[data-state="done"] .title, #today li[data-state="dismissed"] .title { color: var(--text-tertiary); }
+#today li[data-focus="true"] { background-image: var(--row-focus); box-shadow: var(--focus-ring); }
+#today .muted-line { display: flex; gap: var(--gap-m); align-items: center; padding: var(--gap-xs) 0; }
+#today .muted-line p { flex: 1; min-width: 0; color: var(--text-secondary); }
+#today .setting { display: flex; gap: var(--gap-s); align-items: center; flex-wrap: wrap; padding: var(--gap-xs) 0; font-size: var(--size-message); }
+#today .setting input[type="time"] { padding: 0 var(--gap-m); font-variant-numeric: tabular-nums; }
+
+/* The Settings switch: a 40 px hit area with the track and thumb drawn inside it. */
+#today .setting input[type="checkbox"] { position: relative; flex: none; margin: 0; -webkit-appearance: none; appearance: none; background: transparent; box-shadow: none; }
+#today .setting input[type="checkbox"]::before { content: ""; position: absolute; top: 50%; left: 2px; width: 36px; height: 22px; transform: translateY(-50%); border-radius: var(--radius-round); background: var(--chip); transition: background-color var(--ui-time) var(--ease); }
+#today .setting input[type="checkbox"]::after { content: ""; position: absolute; top: 50%; left: 5px; width: 16px; height: 16px; transform: translate(0, -50%); border-radius: var(--radius-round); background: var(--raised); box-shadow: var(--shadow-card); transition: transform var(--ui-time) var(--ease); }
+#today .setting input[type="checkbox"]:checked::before { background: var(--accent); }
+#today .setting input[type="checkbox"]:checked::after { transform: translate(14px, -50%); }
+#today .setting input[type="checkbox"]:focus-visible { box-shadow: none; }
+#today .setting input[type="checkbox"]:focus-visible::before { box-shadow: var(--focus-ring); }

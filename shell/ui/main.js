@@ -27,12 +27,21 @@
       list.hidden = !onList;
     }
 
+    // A pane that is hidden never fires `animationend`, and showing it again restarts every keyframe in it. So the
+    // chat's one-off markers are cleared on the way out and on the way in, and a happy Memo goes back to idle.
+    function settle() {
+      for (const name of ["data-enter", "data-new"]) for (const n of doc.querySelectorAll(`[${name}]`)) n.removeAttribute(name);
+      for (const n of doc.querySelectorAll('[data-mood="happy"]')) n.setAttribute("data-mood", "idle");
+    }
+
     function showList() {
+      settle();
       onList = true;
       paint();
     }
 
     function showChat() {
+      settle();
       onList = false;
       paint();
       // A hidden log cannot scroll, and hiding the pane drops the focus.

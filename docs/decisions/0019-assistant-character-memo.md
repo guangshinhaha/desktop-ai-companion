@@ -8,7 +8,7 @@ Status: accepted by Shin, 11 Dec 2026 (look settled for now; the live check in #
 - **Not a copy:** it is our own design. It uses no Meta artwork and does not copy Muse's mascot.
 - **Expressions:** five static faces on the same body: idle, listening, working, done, error. Only the eyes and mouth change between them.
 - **Motion:** none while idle. The only moving thing is the thinking orb (#269), and only while a reply is pending. The app swaps the face; it does not animate it.
-- **Colour:** the sticky yellow (`#f4cf45`), its fold (`#d9a91c`) and the ink (`#1c1a17`) are the one warm colour in the UI and are the same in light and dark. They stay in the SVG files as Memo's own palette, outside the design tokens in #254.
+- **Colour:** the sticky yellow (`#f4cf45`), its fold (`#d9a91c`) and the ink (`#1c1a17`) are the one warm colour in the UI and are the same in light and dark. They stay in the SVG files as Memo's own palette. The SVGs are the source; `shell/ui/tokens.css` holds a copy (`--sticky`, `--sticky-fold`, `--sticky-ink`) that a test checks against `memo-idle.svg` (#254).
 
 ## Where the art is
 
