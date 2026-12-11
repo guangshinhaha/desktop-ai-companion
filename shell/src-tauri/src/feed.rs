@@ -355,3 +355,212 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed, FeedError> {
     let title = Some(clean(&feed_title, TITLE_CHARS)).filter(|t| !t.is_empty());
     Ok(Parsed { title, entries })
 }
+
+// ---- Fetching only public https addresses (#181) ----
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::time::Duration;
+
+/// Redirects followed by hand. A fourth is refused.
+pub const MAX_REDIRECTS: usize = 3;
+/// The most a feed may be, in bytes.
+pub const MAX_BODY: u64 = 2 * 1024 * 1024;
+/// The whole request, connect to last byte.
+pub const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// A fetch that did not give a feed. The words never name an address, title or body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FetchError {
+    /// The address is not one this app will fetch.
+    NotAllowed,
+    /// Nothing answered, or it answered too slowly.
+    Unreachable,
+    TooBig,
+    TooManyRedirects,
+    /// The site answered with something other than a feed.
+    BadStatus,
+}
+
+impl FetchError {
+    pub fn plain(self) -> &'static str {
+        match self {
+            FetchError::NotAllowed => "That address is not one this app will fetch. Use a public https address.",
+            FetchError::Unreachable => "That address did not answer in time.",
+            FetchError::TooBig => "That feed is too big to read.",
+            FetchError::TooManyRedirects => "That address sent the app around too many times.",
+            FetchError::BadStatus => "That address did not give a feed.",
+        }
+    }
+}
+
+/// What a getter brings back for one request. It never follows a redirect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Response {
+    pub status: u16,
+    pub location: Option<String>,
+    pub body: Vec<u8>,
+}
+
+/// Whether an IPv4 address is one anybody on the internet could own: not loopback, private, link-local,
+/// 100.64.0.0/10, unspecified, multicast, broadcast, reserved or documentation.
+fn public_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    !(ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || a == 0
+        || (a == 100 && (64..128).contains(&b))
+        || a >= 240
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 198 && (b == 18 || b == 19)))
+}
+
+/// Whether an IPv6 address is public, including one that carries an IPv4 address (mapped, compatible,
+/// NAT64 and 6to4), which must be public too.
+fn public_v6(ip: Ipv6Addr) -> bool {
+    let s = ip.segments();
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return public_v4(v4);
+    }
+    let embedded = |hi: u16, lo: u16| Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8);
+    if s[..6] == [0, 0, 0, 0, 0, 0] {
+        // `::` and `::1`, and the old IPv4-compatible form.
+        return false;
+    }
+    if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        return public_v4(embedded(s[6], s[7]));
+    }
+    if s[0] == 0x2002 {
+        return public_v4(embedded(s[1], s[2]));
+    }
+    !(ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (s[0] & 0xfe00) == 0xfc00 // unique local
+        || (s[0] & 0xffc0) == 0xfe80 // link-local
+        || (s[0] & 0xffc0) == 0xfec0 // old site-local
+        || (s[0] == 0x2001 && s[1] == 0x0db8) // documentation
+        || (s[0] == 0x2001 && s[1] == 0) // Teredo
+        || s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0) // discard-only
+}
+
+/// Whether anybody on the internet could own `ip`.
+pub fn public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => public_v4(v4),
+        IpAddr::V6(v6) => public_v6(v6),
+    }
+}
+
+/// The checks made before every request, redirects included: https, no user name or password, and a host
+/// that is a name with a dot in it, not an IP address, `localhost`, `.local` or `.internal`. Whether the name
+/// resolves to a public address is checked inside the connection (see [`http_get`]).
+pub fn check_url(url: &Url) -> Result<(), FetchError> {
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return Err(FetchError::NotAllowed);
+    }
+    let Some(url::Host::Domain(host)) = url.host() else { return Err(FetchError::NotAllowed) };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let reserved = host == "localhost"
+        || [".localhost", ".local", ".internal", ".localdomain", ".home.arpa"].iter().any(|s| host.ends_with(s));
+    if !host.contains('.') || reserved || host.starts_with('.') || host.contains("..") {
+        return Err(FetchError::NotAllowed);
+    }
+    Ok(())
+}
+
+/// Fetches `url` through `get`, which does one request and never follows a redirect. Every address,
+/// including each redirect's, is checked first. Returns the body of the first 2xx answer.
+pub fn fetch(url: &str, get: &dyn Fn(&Url) -> Result<Response, FetchError>) -> Result<Vec<u8>, FetchError> {
+    let mut current = Url::parse(url.trim()).map_err(|_| FetchError::NotAllowed)?;
+    for hop in 0..=MAX_REDIRECTS {
+        check_url(&current)?;
+        let response = get(&current)?;
+        match response.status {
+            200..=299 => return Ok(response.body),
+            301 | 302 | 303 | 307 | 308 => {
+                if hop == MAX_REDIRECTS {
+                    return Err(FetchError::TooManyRedirects);
+                }
+                let location = response.location.ok_or(FetchError::BadStatus)?;
+                current = current.join(&location).map_err(|_| FetchError::NotAllowed)?;
+            }
+            _ => return Err(FetchError::BadStatus),
+        }
+    }
+    Err(FetchError::TooManyRedirects)
+}
+
+/// What the real getter may do. The shell uses [`GetterConfig::default`]; a test points it at a server on
+/// this machine by turning the two checks off.
+#[derive(Debug, Clone, Copy)]
+pub struct GetterConfig {
+    pub https_only: bool,
+    /// Fail the connection unless every address the name resolves to is public.
+    pub public_only: bool,
+    pub timeout: Duration,
+    pub max_body: u64,
+}
+
+impl Default for GetterConfig {
+    fn default() -> Self {
+        GetterConfig { https_only: true, public_only: true, timeout: TIMEOUT, max_body: MAX_BODY }
+    }
+}
+
+/// A resolver that does the system's lookup and then, if asked, refuses any answer that holds an address
+/// that is not public. The check sits inside the connection, so a name cannot resolve to one address for
+/// the check and another for the request.
+#[derive(Debug)]
+struct PublicResolver {
+    public_only: bool,
+}
+
+impl ureq::unversioned::resolver::Resolver for PublicResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let found = ureq::unversioned::resolver::DefaultResolver::default().resolve(uri, config, timeout)?;
+        if self.public_only && found.iter().any(|a| !public_ip(a.ip())) {
+            return Err(ureq::Error::Io(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "not a public address")));
+        }
+        Ok(found)
+    }
+}
+
+/// The real getter: one `GET`, no redirect followed, no proxy, no cookies, the library's own user agent, a
+/// body cap and a total timeout.
+pub fn http_get(cfg: GetterConfig) -> impl Fn(&Url) -> Result<Response, FetchError> {
+    let config = ureq::config::Config::builder()
+        .https_only(cfg.https_only)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .proxy(None)
+        .timeout_global(Some(cfg.timeout))
+        .build();
+    let agent = ureq::Agent::with_parts(
+        config,
+        ureq::unversioned::transport::DefaultConnector::default(),
+        PublicResolver { public_only: cfg.public_only },
+    );
+    move |url: &Url| {
+        let mut resp = agent.get(url.as_str()).call().map_err(|_| FetchError::Unreachable)?;
+        let status = resp.status().as_u16();
+        let location = resp.headers().get("location").and_then(|v| v.to_str().ok()).map(str::to_string);
+        if !(200..=299).contains(&status) {
+            return Ok(Response { status, location, body: Vec::new() });
+        }
+        let body = resp.body_mut().with_config().limit(cfg.max_body).read_to_vec().map_err(|e| match e {
+            ureq::Error::BodyExceedsLimit(_) => FetchError::TooBig,
+            _ => FetchError::Unreachable,
+        })?;
+        Ok(Response { status, location, body })
+    }
+}
