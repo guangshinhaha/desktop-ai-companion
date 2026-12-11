@@ -476,3 +476,238 @@ fn injection_a_100_kb_title_is_cut() {
     let items = through_the_store("big", &rss(&format!("<item><title>{big}</title><link>https://n.example/1</link></item>")));
     assert_eq!(items[0].title.chars().count(), 200);
 }
+
+// ---- fetch_: only public https addresses ----
+
+use companion_shell::feed::{check_url, fetch, http_get, public_ip, FetchError, GetterConfig, Response};
+use std::cell::RefCell;
+use std::net::IpAddr;
+use std::time::{Duration, Instant};
+use url::Url;
+
+fn ok(body: &str) -> Response {
+    Response { status: 200, location: None, body: body.as_bytes().to_vec() }
+}
+
+fn redirect(to: &str) -> Response {
+    Response { status: 302, location: Some(to.into()), body: Vec::new() }
+}
+
+/// A getter that must never be called.
+fn never(_: &Url) -> std::result::Result<Response, FetchError> {
+    panic!("a request was made");
+}
+
+#[test]
+fn fetch_refuses_each_unsafe_address_before_any_request() {
+    for bad in [
+        "http://news.example/rss",
+        "https://user:pw@news.example/rss",
+        "https://user@news.example/rss",
+        "https://127.0.0.1/rss",
+        "https://[::1]/rss",
+        "https://10.0.0.5/rss",
+        "https://8.8.8.8/rss",
+        "https://2130706433/rss",
+        "https://0x7f.0.0.1/rss",
+        "https://localhost/rss",
+        "https://LOCALHOST./rss",
+        "https://intranet/rss",
+        "https://printer.local/rss",
+        "https://wiki.internal/rss",
+        "https://app.localhost/rss",
+        "file:///etc/passwd",
+        "ftp://news.example/rss",
+        "javascript:alert(1)",
+        "not a url",
+    ] {
+        assert_eq!(fetch(bad, &never), Err(FetchError::NotAllowed), "{bad}");
+    }
+    assert!(check_url(&Url::parse("https://news.example/rss").unwrap()).is_ok());
+    assert!(check_url(&Url::parse("https://news.example:8443/rss").unwrap()).is_ok());
+}
+
+#[test]
+fn fetch_public_addresses_only() {
+    let no = [
+        "127.0.0.1", "127.8.8.8", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254",
+        "100.64.0.1", "100.127.255.255", "0.0.0.0", "224.0.0.1", "255.255.255.255", "240.0.0.1", "192.0.2.1",
+        "198.51.100.7", "203.0.113.9", "192.0.0.8", "198.18.0.1", "::", "::1", "fe80::1", "fc00::1", "fd12::1",
+        "ff02::1", "2001:db8::1", "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.169.254",
+        "64:ff9b::7f00:1", "2002:7f00:1::1", "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+    ];
+    for ip in no {
+        assert!(!public_ip(ip.parse::<IpAddr>().unwrap()), "{ip}");
+    }
+    for ip in ["8.8.8.8", "1.1.1.1", "140.82.112.3", "100.63.255.255", "100.128.0.1", "172.32.0.1", "2606:4700::1111", "::ffff:8.8.8.8"] {
+        assert!(public_ip(ip.parse::<IpAddr>().unwrap()), "{ip}");
+    }
+}
+
+#[test]
+fn fetch_returns_the_body_of_a_good_answer() {
+    let get = |u: &Url| {
+        assert_eq!(u.as_str(), "https://news.example/rss");
+        Ok(ok("<rss/>"))
+    };
+    assert_eq!(fetch("https://news.example/rss", &get).unwrap(), b"<rss/>");
+}
+
+#[test]
+fn fetch_follows_up_to_three_redirects_by_hand() {
+    let seen = RefCell::new(Vec::new());
+    let get = |u: &Url| {
+        seen.borrow_mut().push(u.to_string());
+        Ok(match u.path() {
+            "/a" => redirect("/b"),
+            "/b" => redirect("https://other.example/c"),
+            "/c" => redirect("/d"),
+            _ => ok("done"),
+        })
+    };
+    assert_eq!(fetch("https://news.example/a", &get).unwrap(), b"done");
+    assert_eq!(seen.borrow().len(), 4);
+    assert_eq!(seen.borrow()[2], "https://other.example/c");
+}
+
+#[test]
+fn fetch_a_fourth_redirect_is_refused() {
+    let calls = RefCell::new(0);
+    let get = |_: &Url| {
+        *calls.borrow_mut() += 1;
+        Ok(redirect("/next"))
+    };
+    assert_eq!(fetch("https://news.example/a", &get), Err(FetchError::TooManyRedirects));
+    assert_eq!(*calls.borrow(), 4, "the fourth answer is not followed");
+}
+
+#[test]
+fn fetch_a_redirect_to_a_private_or_plain_address_is_refused() {
+    for target in ["https://127.0.0.1/x", "http://news.example/x", "https://localhost/x", "https://u:p@news.example/x", "file:///etc/passwd", "https://[::1]/x", "https://wiki.internal/x"] {
+        let calls = RefCell::new(0);
+        let get = |_: &Url| {
+            *calls.borrow_mut() += 1;
+            Ok(redirect(target))
+        };
+        assert_eq!(fetch("https://news.example/a", &get), Err(FetchError::NotAllowed), "{target}");
+        assert_eq!(*calls.borrow(), 1, "{target}: nothing was requested at the new address");
+    }
+}
+
+#[test]
+fn fetch_a_bad_status_or_a_redirect_with_no_place_is_refused() {
+    for status in [199u16, 304, 400, 403, 404, 500] {
+        let get = move |_: &Url| Ok(Response { status, location: None, body: b"x".to_vec() });
+        assert_eq!(fetch("https://news.example/a", &get), Err(FetchError::BadStatus), "{status}");
+    }
+    let get = |_: &Url| Ok(Response { status: 302, location: None, body: Vec::new() });
+    assert_eq!(fetch("https://news.example/a", &get), Err(FetchError::BadStatus));
+}
+
+#[test]
+fn fetch_an_error_names_no_address_title_or_body() {
+    for e in [FetchError::NotAllowed, FetchError::Unreachable, FetchError::TooBig, FetchError::TooManyRedirects, FetchError::BadStatus] {
+        let words = e.plain();
+        assert!(!words.contains("://") && !words.contains("127.") && !words.contains("example"), "{words}");
+    }
+}
+
+// The real getter, against a server on this machine: the checks that would refuse it are turned off in turn.
+
+fn local() -> GetterConfig {
+    GetterConfig { https_only: false, public_only: false, timeout: Duration::from_secs(2), max_body: 1024 }
+}
+
+/// A one-answer-per-request server on 127.0.0.1. `answer` sees the path and returns a response.
+fn serve(answer: impl Fn(&str) -> tiny_http::Response<Box<dyn std::io::Read + Send>> + Send + 'static) -> (String, std::thread::JoinHandle<()>) {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", server.server_addr().to_ip().unwrap().port());
+    let handle = std::thread::spawn(move || {
+        if let Ok(Some(req)) = server.recv_timeout(Duration::from_secs(5)) {
+            let r = answer(req.url());
+            let _ = req.respond(r);
+        }
+    });
+    (base, handle)
+}
+
+fn bytes(body: Vec<u8>, status: u16) -> tiny_http::Response<Box<dyn std::io::Read + Send>> {
+    let len = body.len();
+    let r: Box<dyn std::io::Read + Send> = Box::new(std::io::Cursor::new(body));
+    tiny_http::Response::new(tiny_http::StatusCode(status), vec![], r, Some(len), None)
+}
+
+#[test]
+fn fetch_the_real_getter_reads_a_small_body() {
+    let (base, h) = serve(|_| bytes(b"<rss/>".to_vec(), 200));
+    let got = http_get(local())(&Url::parse(&format!("{base}/rss")).unwrap()).unwrap();
+    assert_eq!((got.status, got.body.as_slice()), (200, b"<rss/>".as_slice()));
+    h.join().unwrap();
+}
+
+#[test]
+fn fetch_the_real_getter_does_not_follow_a_redirect() {
+    let (base, h) = serve(|_| {
+        let r: Box<dyn std::io::Read + Send> = Box::new(std::io::Cursor::new(Vec::new()));
+        let location = tiny_http::Header::from_bytes("Location", "https://other.example/x").unwrap();
+        tiny_http::Response::new(tiny_http::StatusCode(302), vec![location], r, Some(0), None)
+    });
+    let got = http_get(local())(&Url::parse(&format!("{base}/rss")).unwrap()).unwrap();
+    assert_eq!((got.status, got.location.as_deref()), (302, Some("https://other.example/x")));
+    h.join().unwrap();
+}
+
+#[test]
+fn fetch_the_real_getter_refuses_an_oversize_body() {
+    let (base, h) = serve(|_| bytes(vec![b'x'; 5000], 200));
+    assert_eq!(http_get(local())(&Url::parse(&format!("{base}/rss")).unwrap()), Err(FetchError::TooBig));
+    h.join().unwrap();
+}
+
+struct Stall(u8);
+impl std::io::Read for Stall {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.0 == 0 {
+            self.0 = 1;
+            buf[0] = b'<';
+            return Ok(1);
+        }
+        std::thread::sleep(Duration::from_secs(8));
+        Ok(0)
+    }
+}
+
+#[test]
+fn fetch_the_real_getter_refuses_a_stalled_body_in_time() {
+    let (base, h) = serve(|_| {
+        let r: Box<dyn std::io::Read + Send> = Box::new(Stall(0));
+        tiny_http::Response::new(tiny_http::StatusCode(200), vec![], r, None, None)
+    });
+    let started = Instant::now();
+    let got = http_get(GetterConfig { timeout: Duration::from_secs(1), ..local() })(&Url::parse(&format!("{base}/rss")).unwrap());
+    assert_eq!(got, Err(FetchError::Unreachable));
+    assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+    drop(h);
+}
+
+#[test]
+fn fetch_the_real_getter_refuses_plain_http_and_a_private_resolution() {
+    let (base, h) = serve(|_| bytes(b"x".to_vec(), 200));
+    let url = Url::parse(&format!("{base}/rss")).unwrap();
+    // The real settings: https only, public addresses only.
+    assert_eq!(http_get(GetterConfig::default())(&url), Err(FetchError::Unreachable), "plain http");
+    // https is not the point here: with it off, the resolver alone refuses 127.0.0.1.
+    let resolver_only = GetterConfig { https_only: false, public_only: true, ..GetterConfig::default() };
+    assert_eq!(http_get(resolver_only)(&url), Err(FetchError::Unreachable), "loopback");
+    drop(h);
+}
+
+#[test]
+#[ignore = "needs the network"]
+fn live_a_real_atom_feed_is_fetched_and_parsed() {
+    let get = http_get(GetterConfig::default());
+    let body = fetch("https://github.com/tauri-apps/tauri/releases.atom", &get).expect("fetch");
+    let parsed = companion_shell::feed::parse(&body).expect("parse");
+    println!("parsed {} entries", parsed.entries.len());
+    assert!(!parsed.entries.is_empty());
+}
