@@ -11,6 +11,7 @@ pub mod executor;
 pub mod extract;
 pub mod listrun;
 pub mod progress;
+pub mod quick;
 pub mod recording;
 pub mod notes;
 pub mod reuse;
@@ -87,12 +88,12 @@ fn toggle_canvas(app: &AppHandle) {
     }
 }
 
-/// The shortcut and the tray click: the officer popup toggles; the prototype shows its main window.
+/// The shortcut and the tray click: the officer popup toggles; the prototype toggles its quick-capture panel (#255).
 fn open_from_shortcut_or_tray(app: &AppHandle) {
     #[cfg(not(feature = "prototype"))]
     toggle_canvas(app);
     #[cfg(feature = "prototype")]
-    show_main(app, None);
+    toggle_quick(app);
 }
 
 /// A clicked notification: the officer popup opens on the item; the prototype shows its main window on it.
@@ -137,6 +138,134 @@ fn show_main(app: &AppHandle, item: Option<i64>) {
             }
         });
     }
+}
+
+/// The prototype's quick-capture panel (#255): closed if it is open, else built. It closes on blur, so its web view
+/// is destroyed whenever the officer clicks away, and what was typed lives in `Session.quick`.
+#[cfg(feature = "prototype")]
+fn toggle_quick(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(window::QUICK) {
+        let _ = w.close();
+        return;
+    }
+    let spec = &window::QUICK_SPEC;
+    let built = WebviewWindowBuilder::new(app, window::QUICK, WebviewUrl::App("quick.html".into()))
+        .title("Companion")
+        .inner_size(spec.width, spec.height)
+        .decorations(spec.decorations)
+        .resizable(spec.resizable)
+        .always_on_top(spec.always_on_top)
+        .skip_taskbar(spec.skip_taskbar)
+        .transparent(true)
+        .shadow(true)
+        .center()
+        .build();
+    if let Ok(w) = built {
+        // The native material under the page's own glass, with the same corner radius as `--radius-window`.
+        let _ = w.set_effects(
+            tauri::window::EffectsBuilder::new().effect(tauri::window::Effect::Popover).radius(22.0).build(),
+        );
+        let handle = w.clone();
+        w.on_window_event(move |e| {
+            if let WindowEvent::Focused(false) = e {
+                let _ = handle.close();
+            }
+        });
+        let _ = w.set_focus();
+    }
+}
+
+/// The panel's draft, for a panel that was closed by a click away. Only the panel may ask.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+fn quick_get(session: tauri::State<Session>, window: tauri::WebviewWindow) -> Result<Option<serde_json::Value>, String> {
+    only_quick(&window)?;
+    Ok(session.quick.get().map(|d| d.to_json()))
+}
+
+/// Keeps the draft on every keystroke, or clears it with an empty line. A refused draft leaves the slot as it was.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+fn quick_set(session: tauri::State<Session>, window: tauri::WebviewWindow, draft: serde_json::Value) -> Result<(), String> {
+    only_quick(&window)?;
+    session.quick.set(quick::QuickDraft::from_json(&draft)?);
+    Ok(())
+}
+
+#[cfg(feature = "prototype")]
+fn only_quick(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() == window::QUICK {
+        Ok(())
+    } else {
+        Err("only the quick panel may do that".into())
+    }
+}
+
+/// Escape: closes the panel. The draft stays.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+fn quick_close(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    only_quick(&window)?;
+    let _ = app.get_webview_window(window::QUICK).map(|w| w.close());
+    Ok(())
+}
+
+/// Return on a row: the main window comes forward on that item.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+fn quick_open_item(app: AppHandle, window: tauri::WebviewWindow, id: i64) -> Result<(), String> {
+    only_quick(&window)?;
+    show_main(&app, Some(id));
+    let _ = app.get_webview_window(window::QUICK).map(|w| w.close());
+    Ok(())
+}
+
+/// The line was not a to-do. In one step: the line goes to the main window's chat slot, the draft is cleared, the
+/// main window comes forward and is told. It is never sent: the officer reads it in the chat input first.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+fn quick_to_chat(app: AppHandle, session: tauri::State<Session>, window: tauri::WebviewWindow, line: String) -> Result<(), String> {
+    only_quick(&window)?;
+    if line.chars().count() > quick::MAX_LINE {
+        return Err("the line is too long".into());
+    }
+    session.chat_line.push(&line);
+    session.quick.set(None);
+    show_main(&app, None);
+    let _ = app.emit_to(window::MAIN, "chat-line", ());
+    let _ = app.get_webview_window(window::QUICK).map(|w| w.close());
+    Ok(())
+}
+
+/// The lines the panel handed to chat that the main page has not taken. Only the main window may take them.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+fn chat_line_take(session: tauri::State<Session>, window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    if window.label() != window::MAIN {
+        return Err("only the main window may take that".into());
+    }
+    Ok(session.chat_line.take())
+}
+
+/// What the panel shows of a waiting approval card: a summary, never the values the run enters. It answers
+/// nothing, takes nothing and changes nothing. Only the panel may ask.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+fn approval_waiting(session: tauri::State<Session>, window: tauri::WebviewWindow) -> Result<Option<serde_json::Value>, String> {
+    only_quick(&window)?;
+    Ok(session.approval.lock().ok().and_then(|p| p.as_ref().map(|p| quick::approval_summary(&p.card))))
+}
+
+/// Brings the window that holds the waiting card forward. The answer is still given there. Only the panel may ask.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+fn approval_show(app: AppHandle, session: tauri::State<Session>, window: tauri::WebviewWindow) -> Result<(), String> {
+    only_quick(&window)?;
+    let label = session.approval.lock().ok().and_then(|p| p.as_ref().map(|p| p.label.clone()));
+    if let Some(w) = label.and_then(|l| app.get_webview_window(&l)) {
+        let _ = w.set_focus();
+    }
+    Ok(())
 }
 
 /// The pending card, for a rebuilt main window (decision 0018). Prototype build only.
@@ -245,8 +374,21 @@ async fn items_list() -> Result<Vec<serde_json::Value>, String> {
 
 /// Adds a to-do the officer typed and confirmed. No model and no network.
 #[tauri::command]
-async fn todo_add(title: String, due_at: Option<i64>, classification: String, allow_duplicate: bool) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+#[cfg_attr(not(feature = "prototype"), allow(unused_variables))]
+async fn todo_add(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    title: String,
+    due_at: Option<i64>,
+    classification: String,
+    allow_duplicate: bool,
+) -> Result<serde_json::Value, String> {
+    // The panel's draft as it was when the add started, so only that draft is cleared by it (#255).
+    #[cfg(feature = "prototype")]
+    let from_quick = window.label() == window::QUICK;
+    #[cfg(feature = "prototype")]
+    let draft = if from_quick { app.state::<Session>().quick.get() } else { None };
+    let added = tauri::async_runtime::spawn_blocking(move || {
         // A key of its own each time, so "add anyway" makes a second item.
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -257,7 +399,21 @@ async fn todo_add(title: String, due_at: Option<i64>, classification: String, al
         added
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    // Prototype only: a to-do written from another window is announced to the main window, which re-reads the list.
+    #[cfg(feature = "prototype")]
+    {
+        if quick::should_tell_main(window.label(), &added) {
+            quick::tell_main(&app);
+        }
+        // Rust clears the panel's draft, and only on success: the page can vanish on blur at any moment.
+        if let (true, Some(d), Ok(v)) = (from_quick, draft.as_ref(), added.as_ref()) {
+            if v.get("added").is_some() {
+                app.state::<Session>().quick.clear_if(d);
+            }
+        }
+    }
+    added
 }
 
 /// The officer's one step on an item: done, snooze, dismiss, accept or undo.
@@ -388,6 +544,11 @@ struct Session {
     /// The pending to-do card of the prototype's main window. Memory only (decision 0018).
     #[cfg(feature = "prototype")]
     card: card::CardSlot,
+    /// The quick-capture panel's draft, and the lines it handed to the main window's chat. Memory only (#255).
+    #[cfg(feature = "prototype")]
+    quick: quick::DraftSlot,
+    #[cfg(feature = "prototype")]
+    chat_line: quick::LineSlot,
 }
 
 /// A list run going on a background thread. The stop flag is read between rows.
@@ -1160,7 +1321,23 @@ pub fn run() {
             #[cfg(feature = "prototype")]
             card_get,
             #[cfg(feature = "prototype")]
-            card_set
+            card_set,
+            #[cfg(feature = "prototype")]
+            quick_get,
+            #[cfg(feature = "prototype")]
+            quick_set,
+            #[cfg(feature = "prototype")]
+            quick_close,
+            #[cfg(feature = "prototype")]
+            quick_open_item,
+            #[cfg(feature = "prototype")]
+            quick_to_chat,
+            #[cfg(feature = "prototype")]
+            chat_line_take,
+            #[cfg(feature = "prototype")]
+            approval_waiting,
+            #[cfg(feature = "prototype")]
+            approval_show
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -1220,7 +1397,7 @@ pub fn run() {
                 .build(app)?;
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("build app");
 
     app.run(|app, event| match event {
@@ -1231,6 +1408,12 @@ pub fn run() {
         RunEvent::Reopen { .. } => show_main(app, None),
         _ => on_run_event(&event, &app.state::<Session>().recording),
     });
+}
+
+/// The app's own config and permissions, generic over the runtime so a test can run them under the mock one (#255).
+/// `tauri::generate_context!()` is called here once and nowhere else.
+pub fn context<R: tauri::Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
 }
 
 /// What the app does when the run loop reports an event, apart from keeping the app alive (which

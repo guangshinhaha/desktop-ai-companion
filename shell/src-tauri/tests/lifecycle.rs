@@ -44,7 +44,7 @@ fn the_openers_go_through_the_cfg_switched_routers() {
     assert!(shortcut.contains("set_click_handler(move |item| open_on_item(&handle, item))"), "notification click");
     assert!(body("open_on_item").contains("show_main(app, Some(item))"));
     assert!(body("open_on_item").contains("open_canvas_at(app, Some(item))"));
-    assert!(body("open_from_shortcut_or_tray").contains("show_main(app, None)"));
+    assert!(body("open_from_shortcut_or_tray").contains("toggle_quick(app)"));
     assert!(body("open_from_shortcut_or_tray").contains("toggle_canvas(app)"));
 }
 
@@ -88,5 +88,104 @@ fn the_officer_canvas_functions_are_not_reshaped() {
     for name in ["open_canvas_at", "toggle_canvas", "close_canvas", "expand_canvas"] {
         let b = body(name);
         assert!(!b.contains("window::MAIN") && !b.contains("show_main"), "{name}");
+    }
+}
+
+// ---- the quick-capture panel (#255) --------------------------------------------------------------------------------
+
+/// Every line that begins an attribute before `fn name(`, going back until a line that is not one.
+fn attrs_of(name: &str) -> String {
+    let at = LIB.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("fn {name} not found"));
+    let mut out = Vec::new();
+    for l in LIB[..at].lines().rev() {
+        let t = l.trim();
+        if t.starts_with("#[") || t.starts_with("///") || t.starts_with("//") {
+            out.push(t.to_string());
+        } else {
+            break;
+        }
+    }
+    out.join("\n")
+}
+
+const PANEL_COMMANDS: [&str; 9] =
+    ["quick_get", "quick_set", "quick_close", "quick_open_item", "quick_to_chat", "chat_line_take", "approval_waiting", "approval_show", "toggle_quick"];
+
+#[test]
+fn the_panel_exists_only_in_the_prototype_build() {
+    for name in PANEL_COMMANDS {
+        assert!(attrs_of(name).contains("cfg(feature = \"prototype\")"), "{name} must be cfg-gated");
+    }
+    for name in &PANEL_COMMANDS[..8] {
+        assert!(LIB.contains(&format!("#[cfg(feature = \"prototype\")]\n            {name}")), "{name} must be registered under the feature");
+    }
+    // The officer branch still opens its canvas, and the canvas functions know nothing of the panel.
+    assert!(body("open_from_shortcut_or_tray").contains("#[cfg(not(feature = \"prototype\"))]\n    toggle_canvas(app);"));
+    for name in ["open_canvas_at", "toggle_canvas", "close_canvas", "expand_canvas"] {
+        let b = body(name);
+        assert!(!b.contains("QUICK") && !b.to_lowercase().contains("quick"), "{name} mentions the panel");
+    }
+}
+
+#[test]
+fn the_panel_closes_on_blur() {
+    let b = body("toggle_quick");
+    assert!(b.contains("Focused(false)") && b.contains(".close()"));
+    for want in ["QUICK_SPEC", "quick.html", ".transparent(true)", ".shadow(true)", "Popover", "set_focus"] {
+        assert!(b.contains(want), "toggle_quick lacks {want}");
+    }
+}
+
+#[test]
+fn the_draft_commands_touch_only_the_draft() {
+    for name in ["quick_get", "quick_set"] {
+        let b = body(name);
+        assert!(b.contains("session.quick") && b.contains("only_quick"), "{name}");
+        for banned in ["open_store", "store::", "std::fs", "chat::", "usage::", "emit"] {
+            assert!(!b.contains(banned), "{name} mentions {banned}");
+        }
+    }
+}
+
+#[test]
+fn only_the_panel_may_use_its_commands() {
+    for name in ["quick_get", "quick_set", "quick_close", "quick_open_item", "quick_to_chat", "approval_waiting", "approval_show"] {
+        assert!(body(name).contains("only_quick(&window)?"), "{name} must refuse any other window");
+    }
+    assert!(body("chat_line_take").contains("window::MAIN"));
+}
+
+#[test]
+fn todo_add_announces_after_the_rules_and_clears_only_on_an_add() {
+    let b = body("todo_add");
+    let run_now = b.find("rules::run_now()").expect("run_now");
+    let tell = b.find("quick::tell_main(&app)").expect("tell_main");
+    assert!(run_now < tell, "the notice goes out after the rules have run");
+    assert!(b.contains("quick::should_tell_main(window.label(), &added)"));
+    assert!(b.contains("clear_if(d)") && b.contains("v.get(\"added\").is_some()"), "the draft is cleared by Rust, only on an add");
+    assert!(b.contains("#[cfg(feature = \"prototype\")]"), "the notice and the clear are prototype only");
+}
+
+#[test]
+fn only_answer_approval_sends_an_answer() {
+    assert_eq!(LIB.matches("answer.send(").count(), 1, "one place sends an answer");
+    assert!(body("answer_approval").contains("answer.send("));
+    assert!(body("approval_answer").contains("Some(window.label())"), "an answer counts only from the window holding the card");
+    for name in ["approval_waiting", "approval_show"] {
+        let b = body(name);
+        for banned in ["answer_approval", ".take()", ".send(", "approval_answer"] {
+            assert!(!b.contains(banned), "{name} mentions {banned}");
+        }
+    }
+}
+
+#[test]
+fn a_line_for_chat_moves_in_one_step_and_is_never_sent() {
+    let b = body("quick_to_chat");
+    for want in ["chat_line.push", "quick.set(None)", "show_main(", "\"chat-line\""] {
+        assert!(b.contains(want), "quick_to_chat lacks {want}");
+    }
+    for banned in ["chat::", "chat_send", "usage::"] {
+        assert!(!b.contains(banned), "quick_to_chat mentions {banned}");
     }
 }

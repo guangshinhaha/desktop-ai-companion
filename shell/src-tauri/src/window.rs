@@ -42,6 +42,19 @@ pub const MAIN_SPEC: MainSpec = MainSpec {
     skip_taskbar: false,
 };
 
+/// The prototype's quick-capture panel's label (#255). Its page is `quick.html`.
+pub const QUICK: &str = "quick";
+
+/// The panel: one centred glass panel. No frame, no resizing, so nothing moves it.
+pub const QUICK_SPEC: MainSpec = MainSpec {
+    width: 560.0,
+    height: 440.0,
+    decorations: false,
+    resizable: false,
+    always_on_top: true,
+    skip_taskbar: true,
+};
+
 /// The page the main window loads. A notification click adds the item in the hash, which `today.js` reads.
 pub fn main_page(item: Option<i64>) -> String {
     match item {
