@@ -305,5 +305,6 @@ pub fn run_now() {
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     let _ = store.task_due_pass(&LocalZone, now);
+    let _ = store.expire_updates(now);
     crate::notify::reconcile_now(&mut store, now);
 }
