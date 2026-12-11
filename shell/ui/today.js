@@ -91,7 +91,8 @@
     let problem = "";
     let feed = null; // { sources, today, limit, excerpts }, read while the Feed shows
     let addressField = null; // the typed feed address, kept across redraws
-    let checking = false; // the Feed is fetching its sources
+    let checking = 0; // fetches of the Feed's sources that are waiting or running
+    let fetching = null; // the shell's fetch of the sources, while one is running
     const acted = new Map(); // id -> what was just done, kept on its row until the next read
     const busy = new Set();
     let reads = 0;
@@ -120,7 +121,9 @@
       if (mine !== reads) return; // a later read is on its way
       rows = read;
       if (mutedRead !== null) muted = mutedRead;
-      acted.clear();
+      // In the Feed a card's result and its Undo outlast a background read, so a fetch that ends, or a read that
+      // began before the press, cannot take them back. They go when the view changes or on Undo.
+      if (view !== "feed") acted.clear();
       if (!keepProblem) problem = "";
       if (read === null) problem = "Could not read your list. Close the canvas and open it again.";
       draw();
@@ -202,7 +205,10 @@
         const result = await api.act(r.id, action, until);
         problem = "";
         // Undo and accept move the row elsewhere. The others stay put, so Undo is where the press was.
-        if (action === "undo" || action === "accept") await refresh();
+        if (action === "undo" || action === "accept") {
+          acted.delete(r.id);
+          await refresh();
+        }
         else {
           acted.set(r.id, { state: result.state, until });
           // A dismissal can be the second in a row. The list is not read again, so ask on its own,
@@ -365,6 +371,8 @@
         problem = "";
         if (addressField) addressField.value = "";
         await refresh();
+        // Adding checks the address: a feed that cannot be read is said so now, not when the Feed is next opened.
+        await check();
       } catch (e) {
         // The shell's reason is plain words about the address, never about anything read.
         problem = typeof e === "string" && e ? e : "Could not add that address.";
@@ -405,10 +413,11 @@
         li.replaceChildren(words, steps);
         return li;
       }));
-      const typed = addressField ? addressField.value : "";
-      addressField = el("input", "", { type: "text", "aria-label": "Feed address", placeholder: "https://example.com/feed.xml", autocomplete: "off", spellcheck: "false" });
-      addressField.value = typed;
-      addressField.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) addSource(); });
+      // One field for the page's life: a redraw moves it, so what was typed and the caret stay (draw restores focus).
+      if (!addressField) {
+        addressField = el("input", "", { type: "text", "aria-label": "Feed address", placeholder: "https://example.com/feed.xml", autocomplete: "off", spellcheck: "false" });
+        addressField.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) addSource(); });
+      }
       const form = el("div", "", { class: "source-add" });
       form.replaceChildren(addressField, button("Add", addSource));
       return [
@@ -423,11 +432,11 @@
       const body = [];
       body.push(...muted.map(mutedLine));
       body.push(...groups(rows, now()).flatMap(group));
-      const cards = rows.filter((r) => r.kind === "update" && (r.state === "open" || r.state === "proposed")).sort((a, b) => b.id - a.id);
+      const cards = rows.filter((r) => r.kind === "update" && (acted.has(r.id) || r.state === "open" || r.state === "proposed")).sort((a, b) => b.id - a.id);
       const list = el("ul");
       list.replaceChildren(...cards.map(updateCard));
       body.push(el("h2", "Updates"));
-      if (checking && !cards.length) body.push(el("p", "Checking your sources…", { class: "empty", role: "status" }));
+      if (checking > 0 && !cards.length) body.push(el("p", "Checking your sources…", { class: "empty", role: "status" }));
       else if (!cards.length) body.push(el("p", "Nothing new from your sources.", { class: "empty" }));
       else body.push(list);
       body.push(...sourcesBlock());
@@ -443,27 +452,43 @@
     /** Switch to a view: draw it now, then read the list again. What a tab press does. */
     function show(name) {
       view = name;
+      acted.clear();
       draw();
       if (name === "feed") openFeed();
       else refresh();
     }
 
     /**
-     * The Feed was opened (#181): draw what is stored, ask the shell to fetch the sources not read today (once
-     * per opening, never on a timer), then read again. A failure leaves what is stored on the screen.
+     * Asks the shell to fetch the sources not read today, then reads the list again. Never on a timer. The shell
+     * runs one fetch at a time, and the page is its only caller, so a check that finds the page's own fetch still
+     * going waits for it to end and then fetches again: a source added meanwhile is still fetched. If the shell
+     * says it is busy anyway, nothing ran, and that is said.
      */
-    async function openFeed() {
-      await refresh();
-      if (view !== "feed") return;
-      checking = true;
+    async function check() {
+      checking += 1;
       draw();
       try {
-        await api.feedRefresh();
+        while (fetching) await fetching.catch(() => {});
+        const mine = api.feedRefresh();
+        fetching = mine;
+        let result;
+        try {
+          result = await mine;
+        } finally {
+          if (fetching === mine) fetching = null;
+        }
+        if (result && result.busy) problem = "Could not check your sources just now. Try again in a moment.";
       } catch (e) {
         problem = "Could not check your sources. What is stored is shown.";
       }
-      checking = false;
+      checking -= 1;
       if (view === "feed") await refresh(!!problem);
+    }
+
+    /** The Feed was opened (#181): draw what is stored, then check. A failure leaves what is stored on screen. */
+    async function openFeed() {
+      await refresh();
+      if (view === "feed") await check();
     }
 
     function draw() {
@@ -488,7 +513,13 @@
         if (view === "today" && !shown.length) body.push(el("p", EMPTY, { class: "empty" }));
         body.push(...shown.flatMap(group));
       }
+      // Taking the address field out of the page drops its focus, so put the focus and caret back.
+      const field = addressField && doc.activeElement === addressField ? { from: addressField.selectionStart, to: addressField.selectionEnd } : null;
       ui.root.replaceChildren(...tabs, ...body);
+      if (field && view === "feed") {
+        addressField.focus();
+        try { addressField.setSelectionRange(field.from, field.to); } catch (e) { /* a field type without a caret */ }
+      }
       if (arrived && ui.scrollTo) ui.scrollTo(focus);
     }
 

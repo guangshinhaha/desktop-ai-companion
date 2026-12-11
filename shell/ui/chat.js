@@ -751,7 +751,10 @@
       // The Feed's Discuss button (#181) reaches the chat once it exists. Only the prototype's main window has a Feed.
       const hooks = { discuss: null };
       const onDiscuss = (card) => {
-        if (hooks.discuss && hooks.discuss(card) && sidebar) sidebar.showChat();
+        // Chat is shown whether or not the discussion started, so a refusal ("Finish or cancel the question above
+        // first.") is where the officer can read it, not in a hidden pane.
+        if (hooks.discuss) hooks.discuss(card);
+        if (sidebar) sidebar.showChat();
       };
       const today = root.CompanionToday.createToday(d, root.CompanionToday.todayApi(invoke), { root: d.getElementById("today"), focus, scrollTo, onDiscuss, ...(sidebar ? { onView: sidebar.onView } : {}) });
       if (sidebar) sidebar.attach(today.show);

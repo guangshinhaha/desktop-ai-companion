@@ -412,13 +412,13 @@ const update = (title, more = {}) => row(title, {
 });
 
 /** `setup`, with the feed's own calls added to the fake backend. */
-async function feedSetup(rows, { feed, refresh, add, remove, open, onDiscuss, act } = {}) {
+async function feedSetup(rows, { feed, refresh, add, remove, open, onDiscuss, act, list } = {}) {
   const box = new Node("section");
   const calls = { order: [], act: [], open: [], add: [], remove: [], discuss: [] };
   const info = feed || { sources: [{ id: 1, url: "https://feed.example/rss", name: "A Made-up Feed", problem: null }], today: 2, limit: 5, excerpts: {} };
   const api = {
     expand() {},
-    list: async () => { calls.order.push("list"); return rows; },
+    list: async () => { calls.order.push("list"); return list ? list() : rows; },
     muted: async () => [],
     notifyGet: async () => ({ hide_names: false, quiet_from: null, quiet_to: null }),
     notifyStatus: async () => "on",
@@ -578,4 +578,104 @@ test("feed: focusItem from the Feed leaves it, so a clicked reminder is shown", 
 test("feed: today.js has no timers", () => {
   const src = fs.readFileSync(path.join(__dirname, "..", "today.js"), "utf8");
   for (const timer of ["setInterval", "setTimeout", "requestAnimationFrame", "localStorage", "sessionStorage"]) assert.ok(!src.includes(timer), timer);
+});
+
+const gate = () => { let go; const wait = new Promise((r) => { go = r; }); return { wait, go }; };
+
+test("feed: Add fetches the new address and says what it found, not only that nothing is new", async () => {
+  const problem = { sources: [{ id: 3, url: "https://c.example/rss", name: "c.example", problem: null }], today: 0, limit: 5, excerpts: {} };
+  const f = await feedSetup([], { feed: problem, refresh: async () => { problem.sources[0].problem = "That address did not give a feed."; return { fetched: 0 }; } });
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  const before = f.calls.order.filter((x) => x === "feedRefresh").length;
+  f.field().value = "https://c.example/rss";
+  await f.press(f.box, "Add");
+  await tick(); await tick();
+  assert.deepEqual(f.calls.add, ["https://c.example/rss"]);
+  assert.equal(f.calls.order.filter((x) => x === "feedRefresh").length, before + 1, "Add asks the shell to fetch");
+  assert.ok(f.calls.order.lastIndexOf("feedRefresh") > f.calls.order.indexOf("feedRefresh"), "after the first check");
+  assert.match(f.box.textContent, /That address did not give a feed\./);
+});
+
+test("feed: Add while a fetch is running waits for it, then fetches again", async () => {
+  const hold = gate();
+  let calls = 0;
+  const f = await feedSetup([], { refresh: async () => { calls += 1; if (calls === 1) await hold.wait; return { fetched: 1 }; } });
+  f.today.show("feed");
+  await tick(); await tick();
+  assert.equal(calls, 1, "the Feed's own fetch is running");
+  f.field().value = "https://c.example/rss";
+  await f.press(f.box, "Add");
+  await tick(); await tick();
+  assert.equal(calls, 1, "the second fetch does not start while the first runs");
+  hold.go();
+  await tick(); await tick(); await tick(); await tick();
+  assert.equal(calls, 2, "then the new address is fetched");
+});
+
+test("feed: a fetch that ends does not replace the address field or its focus", async () => {
+  const hold = gate();
+  const f = await feedSetup([], { refresh: async () => { await hold.wait; return { fetched: 1 }; } });
+  f.today.show("feed");
+  await tick(); await tick();
+  const typing = f.field();
+  typing.value = "https://half-typed.example";
+  hold.go();
+  await tick(); await tick(); await tick();
+  assert.equal(f.field(), typing, "the same field, so focus and caret stay");
+  assert.equal(f.field().value, "https://half-typed.example");
+});
+
+test("feed: dismissing during the fetch keeps the card's result and its Undo after the fetch ends", async () => {
+  const hold = gate();
+  const rows = [update("kept news")];
+  const f = await feedSetup(rows, {
+    refresh: async () => { await hold.wait; return { fetched: 1 }; },
+    act: (id, action) => { rows[0].state = action === "dismiss" ? "dismissed" : "open"; return { state: rows[0].state }; },
+  });
+  f.today.show("feed");
+  await tick(); await tick();
+  await f.press(f.card("kept news"), "Dismiss");
+  assert.match(f.card("kept news").textContent, /Dismissed/);
+  hold.go();
+  await tick(); await tick(); await tick();
+  assert.match(f.card("kept news").textContent, /Dismissed/, "the result stays");
+  const undo = all(f.card("kept news")).find((n) => n.tag === "button" && n.textContent === "Undo");
+  assert.ok(undo, "with its Undo");
+  rows[0].state = "open";
+  undo.click();
+  await tick(); await tick();
+  assert.deepEqual(all(f.card("kept news")).filter((n) => n.tag === "button").map((n) => n.textContent), ["Open", "Snooze", "Dismiss", "Discuss"]);
+});
+
+test("feed: a read that began before a dismissal does not draw the card live again", async () => {
+  const hold = gate();
+  const rows = [update("stale news")];
+  let reads = 0;
+  const f = await feedSetup(rows, {
+    list: async () => { reads += 1; if (reads === 2) { await hold.wait; return [{ ...rows[0], state: "proposed" }]; } return rows; },
+    refresh: async () => ({ fetched: 0 }),
+    act: () => ({ state: "dismissed" }),
+  });
+  f.today.show("feed");
+  await tick(); await tick();
+  assert.equal(reads, 2, "a read is in flight");
+  await f.press(f.card("stale news"), "Dismiss");
+  hold.go();
+  await tick(); await tick(); await tick();
+  assert.match(f.card("stale news").textContent, /Dismissed/);
+  assert.ok(!all(f.card("stale news")).some((n) => n.tag === "button" && n.textContent === "Discuss"), "not live again");
+});
+
+test("feed: leaving the Feed drops a card's result, so it is not shown again on return", async () => {
+  const rows = [update("gone news")];
+  const f = await feedSetup(rows, { act: () => { rows[0].state = "dismissed"; return { state: "dismissed" }; } });
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  await f.press(f.card("gone news"), "Dismiss");
+  f.today.show("tasks");
+  await tick(); await tick();
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  assert.equal(f.card("gone news"), undefined);
 });

@@ -420,3 +420,16 @@ test("feed: a clicked reminder while the Feed shows lands on the item", async ()
   assert.deepEqual(p.pressed(), ["Today"]);
   assert.equal(p.focused().length, 1);
 });
+
+test("feed: Discuss while a chat question waits shows Chat with the reason, not a hidden pane", async () => {
+  const p = await open("main.html", { rows: withNews(), handlers: feedHandlers() });
+  p.$("classification").value = "synthetic";
+  await p.say("remind me Friday to send the return");
+  await p.side("Feed");
+  all(p.$("today")).find((n) => n.tag === "button" && n.textContent === "Discuss").click();
+  await settle();
+  assert.deepEqual(p.pressed(), ["Chat"]);
+  assert.equal(p.chatPane().hidden, false);
+  assert.match(p.$("status").textContent, /Finish or cancel the question above first\./);
+  assert.equal(p.count("chat_discuss"), 0);
+});
