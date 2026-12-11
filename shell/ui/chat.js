@@ -87,6 +87,7 @@
     let officer = null; // who approves steps in a run; asked once, kept in memory only
     let lastRequest = null; // which path the latest request took, for "what did you do?"
     let proposedTitle = null; // the to-do the latest chat reply suggested, if any (#170)
+    let discussing = null; // { id, title }: a talk about one feed card (#181), its own conversation
     let lastSent; // the card JSON last handed to opts.card.set, so streamed redraws do not repeat it
     const nodes = new WeakMap(); // a turn -> its node, so a streamed chunk updates the text and nothing is rebuilt
     let settled = false; // true once createChat has returned: a node drawn after that enters with an animation (main window only)
@@ -152,6 +153,7 @@
         wanted.push(card(flow));
         if (fresh) enters(flow.element);
       }
+      if (discussing) wanted.push(discussBanner());
       // Rebuilding every node on each streamed chunk would restart an entrance animation, so a log that only grew is appended to.
       const have = Array.from(ui.log.children);
       if (have.length <= wanted.length && have.every((n, i) => n === wanted[i])) ui.log.append(...wanted.slice(have.length));
@@ -225,6 +227,15 @@
       return true;
     }
 
+    /** "Discussing: TITLE" and the way out. The title is the card's, drawn as text. */
+    function discussBanner() {
+      const box = el("div", "", { class: "card", "data-discuss": "true" });
+      const stop = el("button", "Stop discussing", { type: "button" });
+      stop.addEventListener("click", () => stopDiscussion());
+      box.replaceChildren(el("p", `Discussing: ${discussing.title}`), stop);
+      return box;
+    }
+
     function say(text, alert) {
       ui.status.textContent = text;
       ui.status.setAttribute("role", alert ? "alert" : "status");
@@ -283,7 +294,8 @@
     // One turn. `label` is what the officer sees for their side; `content` is what is sent.
     async function turn(content, label) {
       if (busy) return false;
-      if (!classification()) {
+      // A discussion has no classification to choose: the shell takes the card's own from its store.
+      if (!discussing && !classification()) {
         say("Choose a classification for this chat first. Nothing was sent.", true);
         return false;
       }
@@ -299,13 +311,15 @@
       const outgoing = [...messages, { role: "user", content }];
       // The orb sits in the empty reply while it is pending. It goes on the first text and on every way out of the turn.
       const orb = startOrb(nodes.get(reply));
+      const into = discussing; // a Stop pressed mid-reply does nothing, but the turn still ends where it began
       let r;
       try {
-        r = await api.send(classification(), outgoing, (chunk) => {
+        const onChunk = (chunk) => {
           reply.text += chunk;
           if (reply.text) stopOrb(orb);
           draw();
-        });
+        };
+        r = into ? await api.discuss(into.id, outgoing, onChunk) : await api.send(classification(), outgoing, onChunk);
       } catch (e) {
         r = { ok: false, error: { message: "Could not send that. Your text is still here. Try again." } };
       } finally {
@@ -325,6 +339,7 @@
       settleNote();
       messages = [...outgoing, { role: "assistant", content: reply.text }];
       flushBriefing();
+      if (into) return true; // a discussion never suggests a to-do
       // The reply suggested a to-do (#170). It is already in the list as a proposal; the officer accepts it
       // there. Nothing here adds it, accepts it or starts anything. The title is shown as text only.
       const p = r.proposed;
@@ -356,6 +371,39 @@
     async function chatAndResume(text) {
       const ok = await chatPath(text);
       await resumeDoc(ok);
+      return ok;
+    }
+
+    // A discussion about one feed card (#181). Its messages are its own: it starts with none, and stopping
+    // clears them, so article text never reaches an ordinary chat that can suggest a to-do. Both buttons do
+    // nothing while a turn is in flight, because `turn` writes `messages` when the reply arrives.
+    function startDiscussion(card) {
+      if (busy || !card || !Number.isInteger(card.id) || typeof card.title !== "string") return false;
+      if (flow) {
+        say("Finish or cancel the question above first.", true);
+        return false;
+      }
+      pendingDoc = null; // a document still waiting for a classification is dropped, never sent to a discussion
+      messages = [];
+      discussing = { id: card.id, title: card.title };
+      lastRequest = { path: "discuss", sent: false };
+      say("");
+      draw();
+      return true;
+    }
+
+    function stopDiscussion() {
+      if (busy || !discussing) return false;
+      discussing = null;
+      messages = [];
+      say("");
+      draw();
+      return true;
+    }
+
+    async function discussPath(text) {
+      const ok = await turn(text, text);
+      lastRequest = { path: "discuss", sent: ok };
       return ok;
     }
 
@@ -697,6 +745,7 @@
         if (r.state === "added") return `I took the to-do path: I added it ${r.date ? `for ${r.date}` : "with no date"}. Nothing went to chat.`;
         return `I took the to-do path, but ${r.state === "waiting" ? "I have not added it yet" : "I did not add it"}. Nothing went to chat.`;
       }
+      if (r.path === "discuss") return r.sent ? "I took the discuss path: your question went to chat about the article, with no tools and no suggestions. Nothing was started." : "I took the discuss path, but it was not sent.";
       if (r.path === "chat") return r.sent ? `I took the chat path: your request went to chat.${r.proposed ? " It suggested a to-do, which is in your list for you to accept. I did not start anything." : ""}` : "I took the chat path, but it was not sent.";
       if (r.path === "task") {
         const how = r.outcome === "did not finish" ? `started it, but it did not finish. ${CHECK_APP.slice(0, -1)}` : r.started ? `ran it (${r.outcome})` : r.outcome ? `${r.outcome}, so it did not run` : "offered it, and it has not run";
@@ -711,8 +760,14 @@
       if (!text || busy) return false;
       const clear = () => { if (given === undefined) ui.input.value = ""; };
       say("");
-      if (flow) { clear(); return flow.kind.startsWith("todo_") ? continueTodo(text) : continueFlow(text); }
       if (R.isWhatDidYouDo(text)) { clear(); local(text, whatDidYouDo()); return true; }
+      // In a discussion every line goes to it, with no routing to tasks or to-dos, until it is stopped.
+      if (discussing) {
+        const ok = await discussPath(text);
+        if (ok) clear();
+        return ok;
+      }
+      if (flow) { clear(); return flow.kind.startsWith("todo_") ? continueTodo(text) : continueFlow(text); }
       let tasks = [];
       try { tasks = (await api.tasks()) || []; } catch (e) { tasks = []; }
       if (busy) { refuse(WAIT_ASK); return false; } // a file was dropped while the lookup ran; the typed text stays
@@ -739,7 +794,7 @@
     }
 
     async function sendDoc() {
-      if (!pendingDoc) return false;
+      if (!pendingDoc || discussing) return false;
       const d = pendingDoc;
       sendingDoc = true;
       let ok;
@@ -782,6 +837,8 @@
         if (busy) { refuse(WAIT_DROP); return false; }
         if (!paths || !paths.length) { say(NO_PATHS, true); return false; }
         if (paths.length > 1) { say(ONE_AT_A_TIME, true); return false; }
+        // A document is a different conversation: it ends the discussion, so the two never share messages.
+        if (discussing) { discussing = null; messages = []; draw(); }
         pendingDoc = null; // a new drop replaces a document still waiting for a level
         levelDeferred = false;
         const name = String(paths[0]).split(/[\\/]/).filter(Boolean).pop() || "the file";
@@ -807,6 +864,8 @@
         settleNote();
         return ok;
       },
+      startDiscussion,
+      stopDiscussion,
       /** The classification changed. A waiting document goes now. While a read or a reply runs, nothing changes on screen. */
       async classificationChanged() {
         if (busy) {
@@ -823,7 +882,7 @@
         if (pendingDoc && classification()) return sendDoc();
         return false;
       },
-      state: () => ({ flow: flow && flow.kind, lastRequest: lastRequest && { ...lastRequest }, messages, turns: turns.map((t) => ({ ...t })), pendingDoc: !!pendingDoc, busy }),
+      state: () => ({ flow: flow && flow.kind, lastRequest: lastRequest && { ...lastRequest }, messages, turns: turns.map((t) => ({ ...t })), pendingDoc: !!pendingDoc, busy, discussing: discussing && discussing.id }),
     };
   }
 
@@ -850,6 +909,17 @@
           // A suggested to-do, if the reply made a new one: { id, title }, else null.
           const p = r && r.proposed;
           return { ok: true, proposed: p && typeof p === "object" ? p : null };
+        } catch (e) {
+          return { ok: false, error: e && typeof e === "object" ? e : { message: String(e) } };
+        }
+      },
+      /** A turn of a discussion about a feed card (#181): the card's id and the talk so far, nothing else. */
+      async discuss(item, messages, onChunk) {
+        const ch = new Channel();
+        ch.onmessage = (m) => m && typeof m.text === "string" && onChunk(m.text);
+        try {
+          await invoke("chat_discuss", { item, messages, onEvent: ch });
+          return { ok: true, proposed: null };
         } catch (e) {
           return { ok: false, error: e && typeof e === "object" ? e : { message: String(e) } };
         }
@@ -925,7 +995,12 @@
       // orb.js is loaded by the main window only; without it nothing here changes (#269).
       const orb = root.CompanionOrb ? (state, size, label) => root.CompanionOrb.createOrb(d, root, { state, size, label }) : undefined;
       const panel = root.CompanionPanel ? root.CompanionPanel.createPanel(d, undefined, orb) : null;
-      const today = root.CompanionToday.createToday(d, root.CompanionToday.todayApi(invoke), { root: d.getElementById("today"), focus, scrollTo, ...(sidebar ? { onView: sidebar.onView } : {}), ...(panel ? { onRows: panel.rows } : {}) });
+      // The Feed's Discuss button (#181) reaches the chat once it exists. Only the prototype's main window has a Feed.
+      const hooks = { discuss: null };
+      const onDiscuss = (card) => {
+        if (hooks.discuss && hooks.discuss(card) && sidebar) sidebar.showChat();
+      };
+      const today = root.CompanionToday.createToday(d, root.CompanionToday.todayApi(invoke), { root: d.getElementById("today"), focus, scrollTo, onDiscuss, ...(sidebar ? { onView: sidebar.onView } : {}), ...(panel ? { onRows: panel.rows } : {}) });
       if (sidebar) sidebar.attach(today.show);
       const boot = await bootOpts(d, invoke);
       const chat = createChat(d, tauriApi(invoke, tauri.core.Channel), ui, {
@@ -934,6 +1009,7 @@
         ...(orb ? { orb } : {}),
         ...boot,
       });
+      hooks.discuss = (card) => chat.startDiscussion(card);
       const send = d.querySelector("[data-send]");
       if (send) send.addEventListener("click", () => chat.ask());
       ui.input.addEventListener("keydown", (e) => {
