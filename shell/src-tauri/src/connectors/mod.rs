@@ -272,20 +272,40 @@ pub fn sign_in(
         store.record_refusal("google", "unverified", now).map_err(|_| ConnectError::Store)?;
         return Err(ConnectError::Unverified);
     };
-    let user_list = store.blocked_domains().map_err(|_| ConnectError::Store)?;
+    let user_list = match store.blocked_domains() {
+        Ok(l) => l,
+        Err(_) => {
+            end_grant();
+            return Err(ConnectError::Store);
+        }
+    };
     if blocked(&address, &user_list) {
         end_grant();
         store.record_refusal("google", "blocked_domain", now).map_err(|_| ConnectError::Store)?;
         return Err(ConnectError::BlockedDomain);
     }
-    if store.connection_exists("google", &address).map_err(|_| ConnectError::Store)? {
+    let exists = match store.connection_exists("google", &address) {
+        Ok(e) => e,
+        Err(_) => {
+            end_grant();
+            return Err(ConnectError::Store);
+        }
+    };
+    if exists {
         store.record_refusal("google", "already_connected", now).map_err(|_| ConnectError::Store)?;
         return Err(ConnectError::AlreadyConnected);
     }
 
-    let id = new_connection_id()?;
+    let Ok(id) = new_connection_id() else {
+        end_grant();
+        return Err(ConnectError::Store);
+    };
     let secret = Secret { refresh_token: refresh, client_id: client.id.clone(), client_secret: client.secret.clone(), scopes: scopes.clone() };
-    vault.add(&id, &secret).map_err(|_| ConnectError::Vault)?;
+    if vault.add(&id, &secret).is_err() {
+        // The refresh token is dropped on return, so this is the last chance to end the grant.
+        end_grant();
+        return Err(ConnectError::Vault);
+    }
     if store.add_connection(&id, "google", &address, label, &scopes, now).is_err() {
         let _ = vault.delete(&id);
         end_grant();

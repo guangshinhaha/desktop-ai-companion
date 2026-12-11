@@ -80,19 +80,27 @@ fn reply(stream: &mut TcpStream, status: &str, text: &str) {
     let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
 }
 
+fn headers_end(buf: &[u8]) -> bool {
+    buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.windows(2).any(|w| w == b"\n\n")
+}
+
 /// The request line of one connection, within the window. None for an idle or broken one.
 fn request_line(stream: &mut TcpStream) -> Option<String> {
     stream.set_nonblocking(false).ok()?;
     let start = Instant::now();
     let mut buf = Vec::new();
     let mut chunk = [0u8; 512];
-    while buf.len() < 8192 && !buf.contains(&b'\n') {
+    // Read through the end of the headers, so closing the socket never leaves unread bytes (macOS then sends a reset).
+    while buf.len() < 16384 && !headers_end(&buf) {
         let left = REQUEST_WINDOW.checked_sub(start.elapsed())?;
         stream.set_read_timeout(Some(left.max(Duration::from_millis(1)))).ok()?;
         match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => return None,
+            Ok(0) | Err(_) => break,
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
         }
+    }
+    if !buf.contains(&b'\n') {
+        return None;
     }
     let line = buf.split(|b| *b == b'\n').next()?;
     String::from_utf8(line.to_vec()).ok().map(|l| l.trim_end().to_string())

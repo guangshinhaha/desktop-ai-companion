@@ -179,6 +179,7 @@
       busy.add(c.id);
       confirming = null;
       removeNote = "";
+      draw();
       try {
         const done = await api.disconnect(c.id);
         if (done && done.revoked === false) removeNote = "Could not reach Google. Remove access at myaccount.google.com/connections";
@@ -320,7 +321,9 @@
       const words = el("div", "", { class: "words" });
       words.replaceChildren(el("p", c.address, { class: "title" }), el("p", facts.join(" · "), { class: "facts" }));
       const steps = el("div", "", { class: "steps" });
-      if (confirming === c.id) {
+      if (busy.has(c.id)) {
+        steps.replaceChildren(el("span", "Disconnecting and deleting what came from this account…", { class: "facts", role: "status" }));
+      } else if (confirming === c.id) {
         steps.replaceChildren(
           el("span", "Disconnect and delete what came from this account?", { class: "facts", role: "status" }),
           button("Disconnect and delete", () => disconnect(c), { "aria-label": `Disconnect and delete: ${c.address}` }),
