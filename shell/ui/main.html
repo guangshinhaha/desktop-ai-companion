@@ -5,24 +5,36 @@
 <title>Companion</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="main.css">
 </head>
 <body data-window="main">
-<main>
-  <section id="today" aria-label="Today"></section>
-  <div id="log" role="log" aria-live="polite" aria-label="Conversation"></div>
-  <p id="status" role="status"></p>
-  <p id="notice" hidden></p>
-  <div class="row">
-    <input id="ask" type="text" autofocus autocomplete="off" spellcheck="false"
-           placeholder="Ask, add a reminder, or drop a document" aria-label="Ask the companion">
-    <select id="classification" aria-label="Classification of this chat">
-      <option value="" selected>Classification</option>
-    </select>
-  </div>
-</main>
+<div class="app">
+  <nav aria-label="Views">
+    <button type="button" data-view="chat" aria-pressed="true">Chat</button>
+    <button type="button" data-view="today" aria-pressed="false">Today</button>
+    <button type="button" data-view="tasks" aria-pressed="false">Tasks</button>
+    <button type="button" data-view="settings" aria-pressed="false">Settings</button>
+  </nav>
+  <main>
+    <p id="notice" hidden></p>
+    <section id="today" aria-label="Today" hidden></section>
+    <section data-pane="chat" aria-label="Chat">
+      <div id="log" role="log" aria-live="polite" aria-label="Conversation"></div>
+      <p id="status" role="status"></p>
+      <div class="row">
+        <input id="ask" type="text" autofocus autocomplete="off" spellcheck="false"
+               placeholder="Ask, add a reminder, or drop a document" aria-label="Ask the companion">
+        <select id="classification" aria-label="Classification of this chat">
+          <option value="" selected>Classification</option>
+        </select>
+      </div>
+    </section>
+  </main>
+</div>
 <script src="dates.js"></script>
 <script src="router.js"></script>
 <script src="today.js"></script>
+<script src="main.js"></script>
 <script src="chat.js"></script>
 </body>
 </html>

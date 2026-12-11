@@ -69,7 +69,7 @@
   }
 
   function createToday(doc, api, ui) {
-    // ui: { root, now, focus } (focus: the item a clicked notification names)
+    // ui: { root, now, focus, scrollTo, onView } (focus: the item a clicked notification names)
     const now = ui.now || (() => new Date());
     let focus = ui.focus || null;
     let focusPending = focus !== null; // the view moves to the item once, then the officer is on their own
@@ -298,11 +298,24 @@
       return [el("h2", g.title), list];
     }
 
+    /** Switch to a view: draw it now, then read the list again. What a tab press does. */
+    function show(name) {
+      view = name;
+      draw();
+      refresh();
+    }
+
     function draw() {
       const arrived = showFocus();
-      const tab = (name, label) => button(label, () => { view = name; draw(); refresh(); }, { "aria-pressed": String(view === name) });
-      const tabs = el("div", "", { class: "tabs" });
-      tabs.replaceChildren(tab("today", "Today"), tab("tasks", "Tasks"), tab("settings", "Settings"));
+      // With `ui.onView` (the prototype's sidebar, #258) the page keeps the views and this draws no tab row.
+      if (ui.onView) ui.onView(view);
+      const tab = (name, label) => button(label, () => show(name), { "aria-pressed": String(view === name) });
+      const tabs = [];
+      if (!ui.onView) {
+        const row = el("div", "", { class: "tabs" });
+        row.replaceChildren(tab("today", "Today"), tab("tasks", "Tasks"), tab("settings", "Settings"));
+        tabs.push(row);
+      }
       const body = [];
       if (problem) body.push(el("p", problem, { class: "problem", role: "alert" }));
       if (view === "settings") body.push(...settings());
@@ -312,7 +325,7 @@
         if (view === "today" && !shown.length) body.push(el("p", EMPTY, { class: "empty" }));
         body.push(...shown.flatMap(group));
       }
-      ui.root.replaceChildren(tabs, ...body);
+      ui.root.replaceChildren(...tabs, ...body);
       if (arrived && ui.scrollTo) ui.scrollTo(focus);
     }
 
@@ -321,6 +334,7 @@
     refresh();
     return {
       refresh: () => refresh(),
+      show,
       /** A notification was clicked while the canvas was open. */
       focusItem: async (id) => {
         focus = id;

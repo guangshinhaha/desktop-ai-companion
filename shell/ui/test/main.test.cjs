@@ -28,7 +28,7 @@ test("the main page has every element of the officer page and says it is the mai
 
 test("the main page does not load canvas.js, so Escape cannot call close_canvas", () => {
   assert.ok(!scripts(text("main.html")).includes("canvas.js"));
-  assert.deepEqual(scripts(text("main.html")), ["dates.js", "router.js", "today.js", "chat.js"]);
+  assert.deepEqual(scripts(text("main.html")), ["dates.js", "router.js", "today.js", "main.js", "chat.js"]);
 });
 
 {

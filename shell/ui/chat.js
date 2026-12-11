@@ -674,15 +674,27 @@
         const li = d.querySelector(`#today li[data-focus="true"]`);
         if (li && li.scrollIntoView) li.scrollIntoView({ block: "nearest" });
       };
-      const today = root.CompanionToday.createToday(d, root.CompanionToday.todayApi(invoke), { root: d.getElementById("today"), focus: root.CompanionToday.focusFromHash(root.location.hash), scrollTo });
+      const focus = root.CompanionToday.focusFromHash(root.location.hash);
+      // The prototype's main window loads main.js (#258); the officer page does not, so it has no sidebar.
+      // With one, a clicked notification's item must start in a visible list, and Today, Tasks and Settings are its buttons.
+      const sidebar = root.CompanionMain ? root.CompanionMain.createSidebar(d, { onList: focus !== null }) : null;
+      const today = root.CompanionToday.createToday(d, root.CompanionToday.todayApi(invoke), { root: d.getElementById("today"), focus, scrollTo, ...(sidebar ? { onView: sidebar.onView } : {}) });
+      if (sidebar) sidebar.attach(today.show);
       const boot = await bootOpts(d, invoke);
       const chat = createChat(d, tauriApi(invoke, tauri.core.Channel), ui, { onTodoAdded: () => today.refresh(), ...boot });
       ui.input.addEventListener("keydown", (e) => {
         if (e.key === "Enter" && !e.isComposing) chat.ask();
       });
       ui.select.addEventListener("change", () => chat.classificationChanged());
-      tauri.event.listen("focus-item", (e) => { if (Number.isInteger(e.payload) && e.payload > 0) today.focusItem(e.payload); });
-      tauri.event.listen("tauri://drag-drop", (e) => chat.drop(e.payload && e.payload.paths));
+      tauri.event.listen("focus-item", (e) => {
+        if (!Number.isInteger(e.payload) || e.payload <= 0) return;
+        if (sidebar) sidebar.showList();
+        today.focusItem(e.payload);
+      });
+      tauri.event.listen("tauri://drag-drop", (e) => {
+        if (sidebar) sidebar.showChat(); // so the officer sees what the drop did
+        chat.drop(e.payload && e.payload.paths);
+      });
     });
   }
 })(typeof window !== "undefined" ? window : globalThis);
