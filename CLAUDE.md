@@ -39,7 +39,7 @@ Companion rules:
 7. No Codex or external review. Claude only.
 8. Finish with a comment on the issue: the PR link and one line on what you learned. Friction in this repo goes in a new issue here; friction in shinstack goes to the shinstack repo (router: Friction).
 9. Blocked on a product call while Shin is away: use `/shinstack:consult-shin`, log the pick on the issue, keep going. A PR that carries the pick merges on the normal gate for its tier; it does not wait for Shin to review the pick. Merge, deploy, credentials, irreversible actions, and anything in PRD Section 13 (open questions for 7 Dec) never go through it.
-10. Each PRD milestone (Section 11: M1 to M4) is a GitHub milestone. A milestone ends with `/shinstack:uat` after its issues merge. It is not done until that has run. Issues whose Done when ends in a Live check stay open until it passes. When such an issue's PR merges, add `live-check`.
+10. Each PRD milestone (Section 11: M1 to M4) is a GitHub milestone. A milestone ends with `/shinstack:uat` after its issues merge. It is not done until that has run. Issues whose Done when ends in a Live check stay open until it passes. A PR for such an issue uses `Refs #N`, never `Closes` or `Fixes`, as in rule 13. When such an issue's PR merges, add `live-check`.
 11. A milestone's exit is a continue / narrow / stop call (PRD Sections 10 and 11). That call is Shin's: report the evidence and stop.
 12. A milestone's order (in its description) wins over oldest-first.
 13. Only Shin can finish a `hands-on` issue (live check, real accounts or config, a decision). Unattended runs skip it, and a PR for it uses `Refs #N`, never `Closes`.
