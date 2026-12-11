@@ -260,3 +260,15 @@ fn a_propose_frame_with_another_id_fails_the_reply_and_gives_no_item() {
     assert_eq!(r, Err(SendError::ReplyFailed));
     assert!(items(&dir).is_empty());
 }
+
+#[test]
+fn discuss_a_real_service_process_answers_in_discuss_mode() {
+    let svc = StdioService::prototype();
+    let mut got = String::new();
+    let body = json!({ "classification": "personal", "discuss": true, "messages": convo("Quoted.\n\nWhy?") });
+    let proposal = svc.chat(&body, &mut |t| got.push_str(t)).unwrap();
+    assert_eq!((got.as_str(), proposal), (MOCK, None));
+    // Anything but true is refused by the process.
+    let bad = json!({ "classification": "personal", "discuss": "yes", "messages": convo("x") });
+    assert_eq!(svc.chat(&bad, &mut |_| {}), Err(SendError::BadMessages));
+}

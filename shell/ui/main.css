@@ -170,3 +170,14 @@ nav button[aria-pressed="true"]:focus-visible { box-shadow: var(--shadow-card), 
 #today .setting input[type="checkbox"]:checked::after { transform: translate(14px, -50%); }
 #today .setting input[type="checkbox"]:focus-visible { box-shadow: none; }
 #today .setting input[type="checkbox"]:focus-visible::before { box-shadow: var(--focus-ring); }
+
+/* The Feed (#181): update cards, sources and the Discuss banner, on the same tokens as Today. */
+#today .excerpt { margin-top: var(--gap-xs); font-size: var(--size-body); color: var(--text-secondary); overflow-wrap: anywhere; }
+#today .link { margin-top: var(--gap-xs); font-size: var(--size-caption); color: var(--text-tertiary); overflow-wrap: anywhere; word-break: break-all; }
+#today li[data-kind="update"] .steps { max-width: 210px; }
+#today li[data-kind="update"][data-state="done"] .title, #today li[data-kind="update"][data-state="dismissed"] .title { color: var(--text-tertiary); }
+#today .source-add { display: flex; gap: var(--gap-s); align-items: center; padding: var(--gap-xs) 0; }
+#today .source-add input { flex: 1; min-width: 0; }
+#today .empty[role="status"] { margin-top: var(--gap-s); }
+#log .card[data-discuss] { align-self: stretch; }
+#log .card[data-discuss] p { flex: 1; min-width: 0; margin: 0; padding: 0 var(--gap-s); background: none; box-shadow: none; max-width: none; }

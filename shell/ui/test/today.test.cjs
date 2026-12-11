@@ -403,3 +403,297 @@ test("the time helpers round-trip and refuse anything that is not HH:MM", () => 
   assert.equal(T.fromTime("08:05"), 485);
   for (const bad of ["", "8:05", "24:00", "12:60", "ab:cd", null]) assert.equal(T.fromTime(bad), null, String(bad));
 });
+
+
+// ---- the Feed (#181) ----
+
+const update = (title, more = {}) => row(title, {
+  kind: "update", why: "From A Made-up Feed", state: "proposed", link: `https://news.example/${title.length}`, ...more,
+});
+
+/** `setup`, with the feed's own calls added to the fake backend. */
+async function feedSetup(rows, { feed, refresh, add, remove, open, onDiscuss, act, list } = {}) {
+  const box = new Node("section");
+  const calls = { order: [], act: [], open: [], add: [], remove: [], discuss: [] };
+  const info = feed || { sources: [{ id: 1, url: "https://feed.example/rss", name: "A Made-up Feed", problem: null }], today: 2, limit: 5, excerpts: {} };
+  const api = {
+    expand() {},
+    list: async () => { calls.order.push("list"); return list ? list() : rows; },
+    muted: async () => [],
+    notifyGet: async () => ({ hide_names: false, quiet_from: null, quiet_to: null }),
+    notifyStatus: async () => "on",
+    act: async (id, action, until) => { calls.act.push([id, action, until]); return act ? act(id, action) : { state: { done: "done", snooze: "snoozed", dismiss: "dismissed", undo: "open" }[action] }; },
+    feedGet: async () => { calls.order.push("feedGet"); return info; },
+    feedRefresh: async () => { calls.order.push("feedRefresh"); if (refresh) return refresh(); return { fetched: 1 }; },
+    feedAdd: async (url) => { calls.add.push(url); if (add) return add(url); return { added: 2 }; },
+    feedRemove: async (id) => { calls.remove.push(id); if (remove) return remove(id); return { removed: id }; },
+    open: async (id) => { calls.open.push(id); if (open) return open(id); return { state: "done" }; },
+  };
+  const today = T.createToday({ createElement: (t) => new Node(t) }, api, {
+    root: box, now: () => NOW, onView: () => {}, onDiscuss: (c) => calls.discuss.push(c),
+  });
+  await tick();
+  const nodes = () => all(box);
+  const headings = () => nodes().filter((n) => n.tag === "h2").map((n) => n.textContent);
+  const card = (title) => nodes().find((n) => n.tag === "li" && n.attrs["data-kind"] === "update" && n.textContent.includes(title));
+  const press = async (where, label) => { const b = all(where).find((n) => n.tag === "button" && n.textContent === label); assert.ok(b, `${label}`); b.click(); await tick(); };
+  const field = () => nodes().find((n) => n.tag === "input");
+  return { today, box, calls, nodes, headings, card, press, field };
+}
+
+test("feed: an update is in neither Today nor the live Tasks, but a closed one is under Closed", () => {
+  const rows = [update("proposed news"), update("open news", { state: "open" }), update("done news", { state: "done" }), row("a to-do", { due_at: at(2026, 11, 3, 17, 0) })];
+  assert.deepEqual(T.groups(rows, NOW).flatMap((g) => g.rows.map((r) => r.title)), ["a to-do"]);
+  const s = T.sections(rows);
+  assert.deepEqual(s.map((x) => [x.title, x.rows.map((r) => r.title)]), [["Yours", ["a to-do"]], ["The assistant's", []], ["Closed", ["done news"]]]);
+});
+
+test("feed: opening it draws what is stored, fetches once, then reads again", async () => {
+  const f = await feedSetup([update("first news")]);
+  assert.equal(f.card("first news"), undefined, "the list view is not the Feed yet");
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  assert.deepEqual(f.calls.order.filter((c) => c !== "feedGet"), ["list", "list", "feedRefresh", "list"], "the page read once on creation, then stored, fetch, read");
+  assert.equal(f.calls.order.filter((c) => c === "feedRefresh").length, 1, "one fetch per opening");
+  const refreshAt = f.calls.order.indexOf("feedRefresh");
+  assert.ok(f.calls.order.slice(0, refreshAt).includes("list") && f.calls.order.slice(refreshAt).includes("list"), f.calls.order.join());
+  assert.ok(f.card("first news"));
+});
+
+test("feed: the layout is Today's groups, then Updates, then Sources", async () => {
+  const f = await feedSetup([row("due later today", { due_at: at(2026, 11, 3, 17, 0) }), update("first news")]);
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  assert.deepEqual(f.headings(), ["Due today", "Updates", "Sources"]);
+});
+
+test("feed: updates are newest first, and snoozed ones are not shown", async () => {
+  const f = await feedSetup([update("older news"), update("newer news"), update("snoozed news", { state: "snoozed", snooze_until: at(2026, 12, 9, 9, 0) }), update("woken news", { state: "open", woke: true })]);
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  const titles = f.nodes().filter((n) => n.attrs["data-kind"] === "update").map((n) => all(n).find((x) => x.attrs.class === "title").textContent);
+  assert.deepEqual(titles, ["woken news", "newer news", "older news"]);
+});
+
+test("feed: a card shows title, source, excerpt and the full link as text", async () => {
+  const r = update("a news item", { link: "https://news.example/a/very/long/path?id=7&x=1" });
+  const f = await feedSetup([r], { feed: { sources: [], today: 1, limit: 5, excerpts: { [r.id]: "About a made-up thing." } } });
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  const text = f.card("a news item").textContent;
+  for (const part of ["a news item", "From A Made-up Feed", "About a made-up thing.", "https://news.example/a/very/long/path?id=7&x=1"]) assert.ok(text.includes(part), part);
+});
+
+test("feed: a card's four buttons call the right command with only an id", async () => {
+  const r = update("press news");
+  const f = await feedSetup([r, update("other news")]);
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  assert.deepEqual(all(f.card("press news")).filter((n) => n.tag === "button").map((n) => n.textContent), ["Open", "Snooze", "Dismiss", "Discuss"]);
+  await f.press(f.card("press news"), "Open");
+  assert.deepEqual(f.calls.open, [r.id], "Open sends the id and no address");
+  assert.equal(f.card("press news").textContent.includes("Opened"), true);
+  await f.press(f.card("press news"), "Undo");
+  assert.deepEqual(f.calls.act.at(-1), [r.id, "undo", null]);
+  await f.press(f.card("press news"), "Snooze");
+  assert.equal(f.calls.act.at(-1)[0], r.id);
+  assert.equal(f.calls.act.at(-1)[1], "snooze");
+  assert.ok(f.calls.act.at(-1)[2] > NOW.getTime() / 1000, "tomorrow at nine");
+  await f.press(f.card("press news"), "Undo");
+  await f.press(f.card("press news"), "Dismiss");
+  assert.deepEqual(f.calls.act.at(-1), [r.id, "dismiss", null]);
+  await f.press(f.card("other news"), "Discuss");
+  assert.deepEqual(f.calls.discuss, [{ id: f.calls.discuss[0].id, title: "other news" }]);
+  assert.deepEqual(Object.keys(f.calls.discuss[0]).sort(), ["id", "title"]);
+});
+
+test("feed: markup in a title, source, excerpt, link or source name is drawn as text", async () => {
+  const bad = "<img src=x onerror=alert(1)>";
+  const r = update(bad, { why: `From ${bad}`, link: `https://news.example/?q=${bad}` });
+  const f = await feedSetup([r], { feed: { sources: [{ id: 3, url: bad, name: bad, problem: bad }], today: 1, limit: 5, excerpts: { [r.id]: bad } } });
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  assert.ok(f.card(bad).textContent.includes(bad));
+  const tags = new Set(f.nodes().map((n) => n.tag));
+  assert.ok(!tags.has("img") && !tags.has("script"), [...tags].join());
+  assert.ok(!fs.readFileSync(path.join(__dirname, "..", "today.js"), "utf8").includes("innerHTML"));
+});
+
+test("feed: sources are listed with their problem and limit, and can be added and removed", async () => {
+  const f = await feedSetup([], { feed: { sources: [
+    { id: 1, url: "https://a.example/rss", name: "Feed A", problem: null },
+    { id: 2, url: "https://b.example/rss", name: "Feed B", problem: "That address did not answer in time." },
+  ], today: 0, limit: 5, excerpts: {} } });
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  const text = f.box.textContent;
+  for (const part of ["Feed A", "https://b.example/rss", "That address did not answer in time.", "5 a day", "Nothing new from your sources."]) assert.ok(text.includes(part), part);
+  f.field().value = "  https://c.example/rss ";
+  await f.press(f.box, "Add");
+  assert.deepEqual(f.calls.add, ["https://c.example/rss"]);
+  const feedB = f.nodes().find((n) => n.tag === "li" && n.attrs["data-kind"] === "source" && n.textContent.includes("Feed B"));
+  await f.press(feedB, "Remove");
+  assert.deepEqual(f.calls.remove, [2]);
+});
+
+test("feed: an address the shell refuses shows its plain words and keeps what was typed", async () => {
+  const f = await feedSetup([], { add: async () => { throw "a feed address must start with https://"; } });
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  f.field().value = "http://c.example/rss";
+  await f.press(f.box, "Add");
+  assert.match(f.box.textContent, /must start with https/);
+  assert.equal(f.field().value, "http://c.example/rss");
+});
+
+test("feed: a fetch that fails leaves what is stored on screen, with a plain line", async () => {
+  const f = await feedSetup([update("kept news")], { refresh: async () => { throw new Error("boom"); } });
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  assert.ok(f.card("kept news"));
+  assert.match(f.box.textContent, /Could not check your sources/);
+});
+
+test("feed: a failed Open says so and leaves the card where it was", async () => {
+  const f = await feedSetup([update("stuck news")], { open: async () => { throw "The link could not be opened."; } });
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  await f.press(f.card("stuck news"), "Open");
+  assert.match(f.box.textContent, /Could not open that link/);
+  assert.deepEqual(all(f.card("stuck news")).filter((n) => n.tag === "button").map((n) => n.textContent), ["Open", "Snooze", "Dismiss", "Discuss"]);
+});
+
+test("feed: focusItem from the Feed leaves it, so a clicked reminder is shown", async () => {
+  const todo = row("a reminder", { due_at: at(2026, 11, 3, 17, 0) });
+  const f = await feedSetup([todo, update("some news")]);
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  await f.today.focusItem(todo.id);
+  const focused = f.nodes().filter((n) => n.tag === "li" && n.attrs["data-focus"] === "true").map((n) => n.textContent);
+  assert.equal(focused.length, 1);
+  assert.match(focused[0], /a reminder/);
+  assert.ok(!f.headings().includes("Updates"), "the Feed is no longer showing");
+});
+
+test("feed: today.js has no timers", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "today.js"), "utf8");
+  for (const timer of ["setInterval", "setTimeout", "requestAnimationFrame", "localStorage", "sessionStorage"]) assert.ok(!src.includes(timer), timer);
+});
+
+const gate = () => { let go; const wait = new Promise((r) => { go = r; }); return { wait, go }; };
+
+test("feed: Add fetches the new address and says what it found, not only that nothing is new", async () => {
+  const problem = { sources: [{ id: 3, url: "https://c.example/rss", name: "c.example", problem: null }], today: 0, limit: 5, excerpts: {} };
+  const f = await feedSetup([], { feed: problem, refresh: async () => { problem.sources[0].problem = "That address did not give a feed."; return { fetched: 0 }; } });
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  const before = f.calls.order.filter((x) => x === "feedRefresh").length;
+  f.field().value = "https://c.example/rss";
+  await f.press(f.box, "Add");
+  await tick(); await tick();
+  assert.deepEqual(f.calls.add, ["https://c.example/rss"]);
+  assert.equal(f.calls.order.filter((x) => x === "feedRefresh").length, before + 1, "Add asks the shell to fetch");
+  assert.ok(f.calls.order.lastIndexOf("feedRefresh") > f.calls.order.indexOf("feedRefresh"), "after the first check");
+  assert.match(f.box.textContent, /That address did not give a feed\./);
+});
+
+test("feed: Add while a fetch is running waits for it, then fetches again", async () => {
+  const hold = gate();
+  let calls = 0;
+  const f = await feedSetup([], { refresh: async () => { calls += 1; if (calls === 1) await hold.wait; return { fetched: 1 }; } });
+  f.today.show("feed");
+  await tick(); await tick();
+  assert.equal(calls, 1, "the Feed's own fetch is running");
+  f.field().value = "https://c.example/rss";
+  await f.press(f.box, "Add");
+  await tick(); await tick();
+  assert.equal(calls, 1, "the second fetch does not start while the first runs");
+  hold.go();
+  await tick(); await tick(); await tick(); await tick();
+  assert.equal(calls, 2, "then the new address is fetched");
+});
+
+test("feed: a second Add while the first one's fetch runs is taken", async () => {
+  const hold = gate();
+  let calls = 0;
+  const f = await feedSetup([], { refresh: async () => { calls += 1; if (calls === 2) await hold.wait; return { fetched: 1 }; } });
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  f.field().value = "https://a.example/rss";
+  await f.press(f.box, "Add");
+  await tick(); await tick();
+  f.field().value = "https://b.example/rss";
+  await f.press(f.box, "Add");
+  await tick(); await tick();
+  assert.deepEqual(f.calls.add, ["https://a.example/rss", "https://b.example/rss"], "the second address was added while the first was being checked");
+  hold.go();
+  for (let i = 0; i < 6; i++) await tick();
+  assert.ok(calls >= 3, "and it is fetched too");
+});
+
+test("feed: a fetch that ends does not replace the address field or its focus", async () => {
+  const hold = gate();
+  const f = await feedSetup([], { refresh: async () => { await hold.wait; return { fetched: 1 }; } });
+  f.today.show("feed");
+  await tick(); await tick();
+  const typing = f.field();
+  typing.value = "https://half-typed.example";
+  hold.go();
+  await tick(); await tick(); await tick();
+  assert.equal(f.field(), typing, "the same field, so focus and caret stay");
+  assert.equal(f.field().value, "https://half-typed.example");
+});
+
+test("feed: dismissing during the fetch keeps the card's result and its Undo after the fetch ends", async () => {
+  const hold = gate();
+  const rows = [update("kept news")];
+  const f = await feedSetup(rows, {
+    refresh: async () => { await hold.wait; return { fetched: 1 }; },
+    act: (id, action) => { rows[0].state = action === "dismiss" ? "dismissed" : "open"; return { state: rows[0].state }; },
+  });
+  f.today.show("feed");
+  await tick(); await tick();
+  await f.press(f.card("kept news"), "Dismiss");
+  assert.match(f.card("kept news").textContent, /Dismissed/);
+  hold.go();
+  await tick(); await tick(); await tick();
+  assert.match(f.card("kept news").textContent, /Dismissed/, "the result stays");
+  const undo = all(f.card("kept news")).find((n) => n.tag === "button" && n.textContent === "Undo");
+  assert.ok(undo, "with its Undo");
+  rows[0].state = "open";
+  undo.click();
+  await tick(); await tick();
+  assert.deepEqual(all(f.card("kept news")).filter((n) => n.tag === "button").map((n) => n.textContent), ["Open", "Snooze", "Dismiss", "Discuss"]);
+});
+
+test("feed: a read that began before a dismissal does not draw the card live again", async () => {
+  const hold = gate();
+  const rows = [update("stale news")];
+  let reads = 0;
+  const f = await feedSetup(rows, {
+    list: async () => { reads += 1; if (reads === 2) { await hold.wait; return [{ ...rows[0], state: "proposed" }]; } return rows; },
+    refresh: async () => ({ fetched: 0 }),
+    act: () => ({ state: "dismissed" }),
+  });
+  f.today.show("feed");
+  await tick(); await tick();
+  assert.equal(reads, 2, "a read is in flight");
+  await f.press(f.card("stale news"), "Dismiss");
+  hold.go();
+  await tick(); await tick(); await tick();
+  assert.match(f.card("stale news").textContent, /Dismissed/);
+  assert.ok(!all(f.card("stale news")).some((n) => n.tag === "button" && n.textContent === "Discuss"), "not live again");
+});
+
+test("feed: leaving the Feed drops a card's result, so it is not shown again on return", async () => {
+  const rows = [update("gone news")];
+  const f = await feedSetup(rows, { act: () => { rows[0].state = "dismissed"; return { state: "dismissed" }; } });
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  await f.press(f.card("gone news"), "Dismiss");
+  f.today.show("tasks");
+  await tick(); await tick();
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  assert.equal(f.card("gone news"), undefined);
+});

@@ -80,8 +80,9 @@ fn set_by_officer(item: &PlanItem) -> bool {
     item.owner == Owner::Me && matches!(item.kind, Kind::Todo | Kind::TaskDue)
 }
 
+/// An update (#181) never notifies, however it is dated or snoozed: the feed is read, not chased.
 fn notifiable(item: &PlanItem) -> bool {
-    matches!(item.state, State::Open | State::Snoozed)
+    item.kind != Kind::Update && matches!(item.state, State::Open | State::Snoozed)
 }
 
 /// When this item alone would notify, and whether the officer set that time. Never a time at or before

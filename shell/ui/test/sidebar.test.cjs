@@ -122,7 +122,7 @@ const DUE_TODAY = 101;
 const UNDATED = 103;
 const MUTED = [{ rule: "r1", subject: "s1", title: "Weekly made-up report", every: "weekly" }];
 
-async function open(file, { hash = "", rows = ROWS(), attachOk = true, gate = null, chatFails = false, savedCard = null } = {}) {
+async function open(file, { hash = "", rows = ROWS(), attachOk = true, gate = null, chatFails = false, savedCard = null, handlers = {} } = {}) {
   const doc = new Doc(text(file));
   const calls = [];
   const listeners = {};
@@ -134,6 +134,7 @@ async function open(file, { hash = "", rows = ROWS(), attachOk = true, gate = nu
   class Channel {}
   const invoke = async (cmd, args) => {
     calls.push([cmd, args]);
+    if (handlers[cmd]) return handlers[cmd](args);
     switch (cmd) {
       case "profile_info": return { profile: "prototype", levels: ["synthetic", "personal"] };
       case "items_list": return rows;
@@ -183,7 +184,7 @@ const $kids = (n) => n.children.filter((c) => c.attrs.class !== "tabs");
 
 test("sidebar: opens on Chat, with the list hidden", async () => {
   const p = await open("main.html");
-  assert.deepEqual(p.doc.querySelectorAll("nav button").map((b) => b.textContent), ["Chat", "Today", "Tasks", "Settings"]);
+  assert.deepEqual(p.doc.querySelectorAll("nav button").map((b) => b.textContent), ["Chat", "Today", "Feed", "Tasks", "Settings"]);
   assert.deepEqual(p.pressed(), ["Chat"]);
   assert.equal(p.chatPane().hidden, false);
   assert.equal(p.$("today").hidden, true);
@@ -479,4 +480,98 @@ test("panel: a window rebuilt with a saved card shows it without an entrance ani
   assert.match(p.$("log").textContent, /Add this to-do/);
   assert.ok(all(p.$("log")).some((n) => n.tag === "button" && n.textContent === "Add"), "the card is back");
   assert.equal(panelOf(p).marked("data-enter").length, 0, "first paint animates nothing");
+});
+
+// ---- the Feed (#181) ------------------------------------------------------------------------------------------------
+
+const NEWS = (id, title) => ({
+  id, kind: "update", title, why: "From A Made-up Feed", owner: "me", work: null, state: "proposed", due_at: null, snooze_until: null,
+  close_reason: null, closed_why: null, woke: false, link: `https://news.example/${id}`,
+});
+const FEED = { sources: [{ id: 1, url: "https://feed.example/rss", name: "A Made-up Feed", problem: null }], today: 1, limit: 5, excerpts: { 500: "About a made-up thing." } };
+const withNews = () => [...ROWS(), NEWS(500, "A made-up article")];
+const feedHandlers = (more = {}) => ({ feed_get: () => FEED, feed_refresh: () => ({ fetched: 1 }), item_open: () => ({ state: "done" }), chat_discuss: (a) => { a.onEvent.onmessage({ text: "It is about a made-up thing." }); return { proposed: null }; }, ...more });
+
+test("feed: the sidebar has a Feed button between Today and Tasks, and it shows the Feed", async () => {
+  const p = await open("main.html", { rows: withNews(), handlers: feedHandlers() });
+  assert.deepEqual(p.doc.querySelectorAll("nav button").map((b) => b.textContent), ["Chat", "Today", "Feed", "Tasks", "Settings"]);
+  await p.side("Feed");
+  assert.deepEqual(p.pressed(), ["Feed"]);
+  assert.equal(p.$("today").hidden, false);
+  assert.equal(p.chatPane().hidden, true);
+  assert.deepEqual(p.headings(), ["Overdue", "Due today", "Proposals", "Updates", "Sources"]);
+  assert.match(p.$("today").textContent, /A made-up article/);
+  assert.equal(p.count("feed_refresh"), 1, "opening it fetched once");
+  assert.ok(p.count("feed_get") >= 2, "and read before and after");
+});
+
+test("feed: nothing fetches until the Feed is opened", async () => {
+  const p = await open("main.html", { rows: withNews(), handlers: feedHandlers() });
+  await p.side("Today"); await p.side("Tasks"); await p.side("Settings"); await p.side("Chat");
+  assert.equal(p.count("feed_refresh"), 0);
+  assert.equal(p.count("feed_get"), 0);
+});
+
+test("feed: the update is in neither Today nor Tasks", async () => {
+  const p = await open("main.html", { rows: withNews(), handlers: feedHandlers() });
+  await p.side("Today");
+  assert.doesNotMatch(p.$("today").textContent, /A made-up article/);
+  await p.side("Tasks");
+  assert.doesNotMatch(p.$("today").textContent, /A made-up article/);
+});
+
+test("feed: the officer page never shows it and holds no Feed button", async () => {
+  const popup = await open("index.html", { rows: withNews(), handlers: feedHandlers() });
+  assert.equal(popup.doc.querySelectorAll("nav button").length, 0);
+  assert.deepEqual(popup.doc.querySelectorAll("button").filter((b) => b.textContent === "Feed"), []);
+  assert.equal(popup.count("feed_get") + popup.count("feed_refresh"), 0);
+  assert.doesNotMatch(popup.$("today").textContent, /A made-up article/);
+});
+
+test("feed: Open sends the card's id alone to item_open", async () => {
+  const p = await open("main.html", { rows: withNews(), handlers: feedHandlers() });
+  await p.side("Feed");
+  const open500 = all(p.$("today")).find((n) => n.tag === "button" && n.textContent === "Open");
+  open500.click();
+  await settle();
+  const calls = JSON.parse(JSON.stringify(p.calls.filter((c) => c[0] === "item_open")));
+  assert.deepEqual(calls, [["item_open", { id: 500 }]]);
+});
+
+test("feed: Discuss shows Chat with the title and a way out, and the next question goes to chat_discuss by id", async () => {
+  const p = await open("main.html", { rows: withNews(), handlers: feedHandlers() });
+  await p.side("Feed");
+  const discuss = all(p.$("today")).find((n) => n.tag === "button" && n.textContent === "Discuss");
+  discuss.click();
+  await settle();
+  assert.deepEqual(p.pressed(), ["Chat"]);
+  assert.equal(p.chatPane().hidden, false);
+  assert.match(p.$("log").textContent, /Discussing: A made-up article/);
+  assert.match(p.$("log").textContent, /Stop discussing/);
+  assert.equal(p.count("chat_discuss") + p.count("chat_send"), 0, "nothing is sent until a question is asked");
+  await p.say("What is this about?");
+  assert.deepEqual(JSON.parse(JSON.stringify(p.calls.filter((c) => c[0] === "chat_discuss").map((c) => [c[1].item, c[1].messages]))), [[500, [{ role: "user", content: "What is this about?" }]]]);
+  assert.equal(p.count("chat_send"), 0);
+  assert.match(p.$("log").textContent, /It is about a made-up thing\./);
+});
+
+test("feed: a clicked reminder while the Feed shows lands on the item", async () => {
+  const p = await open("main.html", { rows: withNews(), handlers: feedHandlers() });
+  await p.side("Feed");
+  await p.emit("focus-item", DUE_TODAY);
+  assert.deepEqual(p.pressed(), ["Today"]);
+  assert.equal(p.focused().length, 1);
+});
+
+test("feed: Discuss while a chat question waits shows Chat with the reason, not a hidden pane", async () => {
+  const p = await open("main.html", { rows: withNews(), handlers: feedHandlers() });
+  p.$("classification").value = "synthetic";
+  await p.say("remind me Friday to send the return");
+  await p.side("Feed");
+  all(p.$("today")).find((n) => n.tag === "button" && n.textContent === "Discuss").click();
+  await settle();
+  assert.deepEqual(p.pressed(), ["Chat"]);
+  assert.equal(p.chatPane().hidden, false);
+  assert.match(p.$("status").textContent, /Finish or cancel the question above first\./);
+  assert.equal(p.count("chat_discuss"), 0);
 });
