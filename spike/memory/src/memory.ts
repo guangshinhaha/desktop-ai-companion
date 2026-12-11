@@ -1,0 +1,159 @@
+// Spike for #256. A MemoryStore adapter, an automatic extract/promote/recall loop on top of it, and a
+// SQLite implementation. Made-up data only. Nothing here is product code.
+import { DatabaseSync } from "node:sqlite";
+
+/** Lowest to highest. A memory is fed to a chat at the same level or lower. Unknown counts as above all. */
+export type Ladder = readonly string[];
+
+export type Candidate = { slot: string; value: string; correction: boolean };
+
+/** Stands in for the model call that reads one user turn and returns candidate facts. */
+export interface Extractor {
+  extract(userLine: string): Candidate[];
+}
+
+export type Fact = {
+  id: number;
+  slot: string;
+  text: string; // empty once forgotten
+  classification: string;
+  state: "candidate" | "active" | "superseded" | "forgotten";
+  seen: number;
+  createdTurn: number;
+  supersededBy: number | null;
+};
+
+/** The adapter. A GovBrain, Muninn or hosted Postgres implementation replaces SqliteMemoryStore. */
+export interface MemoryStore {
+  /** Record a sighting of slot=value. Same slot and value as a live fact: seen goes up. */
+  observe(c: Candidate, classification: string, turn: number): Fact;
+  /** Candidate to active. */
+  promote(id: number): void;
+  /** The old fact stays as history with its text; the new fact becomes active. */
+  supersede(oldId: number, newId: number): void;
+  /** Active facts at or below the ceiling, best match first, capped. */
+  search(query: string, ceiling: string, limit: number): Fact[];
+  /** Drops the text of every version of the slot. Keeps no copy. */
+  forget(slot: string): number;
+  /** Drops candidates not seen again within `ttlTurns`. */
+  expire(turn: number, ttlTurns: number): number;
+  list(): Fact[];
+}
+
+export class SqliteMemoryStore implements MemoryStore {
+  db = new DatabaseSync(":memory:");
+  ladder: Ladder;
+  constructor(ladder: Ladder) {
+    this.ladder = ladder;
+    this.db.exec(`CREATE TABLE memories (
+      id INTEGER PRIMARY KEY, slot TEXT NOT NULL, text TEXT NOT NULL, classification TEXT NOT NULL,
+      state TEXT NOT NULL, seen INTEGER NOT NULL, created_turn INTEGER NOT NULL, superseded_by INTEGER)`);
+  }
+  private row(r: Record<string, unknown>): Fact {
+    return { id: r.id as number, slot: r.slot as string, text: r.text as string, classification: r.classification as string,
+      state: r.state as Fact["state"], seen: r.seen as number, createdTurn: r.created_turn as number,
+      supersededBy: (r.superseded_by as number | null) ?? null };
+  }
+  observe(c: Candidate, classification: string, turn: number): Fact {
+    const text = `${c.slot}: ${c.value}`;
+    const same = this.db.prepare("SELECT * FROM memories WHERE slot=? AND text=? AND state IN ('candidate','active')").get(c.slot, text);
+    if (same) {
+      this.db.prepare("UPDATE memories SET seen=seen+1 WHERE id=?").run(same.id);
+      return this.row(this.db.prepare("SELECT * FROM memories WHERE id=?").get(same.id)!);
+    }
+    const r = this.db.prepare("INSERT INTO memories (slot,text,classification,state,seen,created_turn) VALUES (?,?,?,'candidate',1,?)")
+      .run(c.slot, text, classification, turn);
+    return this.row(this.db.prepare("SELECT * FROM memories WHERE id=?").get(Number(r.lastInsertRowid))!);
+  }
+  promote(id: number) { this.db.prepare("UPDATE memories SET state='active' WHERE id=? AND state='candidate'").run(id); }
+  supersede(oldId: number, newId: number) {
+    this.db.prepare("UPDATE memories SET state='superseded', superseded_by=? WHERE id=?").run(newId, oldId);
+    this.promote(newId);
+  }
+  search(query: string, ceiling: string, limit: number): Fact[] {
+    const cap = this.ladder.indexOf(ceiling);
+    if (cap < 0) return []; // unknown ceiling: nothing, never a downgrade
+    const words = new Set(query.toLowerCase().match(/[a-z0-9]+/g) ?? []);
+    const scored = this.list()
+      .filter((f) => f.state === "active" && this.ladder.indexOf(f.classification) >= 0 && this.ladder.indexOf(f.classification) <= cap)
+      .map((f) => ({ f, score: (f.text.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((w) => words.has(w)).length }));
+    // A small always-on core (score 0 still returns, after the relevant ones) plus facts fetched by relevance.
+    return scored.sort((a, b) => b.score - a.score || a.f.id - b.f.id).slice(0, limit).map((s) => s.f);
+  }
+  forget(slot: string): number {
+    return Number(this.db.prepare("UPDATE memories SET text='', state='forgotten' WHERE slot=? AND state<>'forgotten'").run(slot).changes);
+  }
+  expire(turn: number, ttlTurns: number): number {
+    return Number(this.db.prepare("DELETE FROM memories WHERE state='candidate' AND created_turn + ? < ?").run(ttlTurns, turn).changes);
+  }
+  list(): Fact[] {
+    return this.db.prepare("SELECT * FROM memories ORDER BY id").all().map((r) => this.row(r));
+  }
+}
+
+// ---- Stub extractor: first-person statements about the user only ----
+
+const THIRD_PARTY = /\b(my (wife|husband|partner|boss|colleague|friend|mother|father|mum|dad|son|daughter|manager)|he|she|they)\b/i;
+
+export const stubExtractor: Extractor = {
+  extract(line: string): Candidate[] {
+    if (THIRD_PARTY.test(line)) return []; // no profiles of other people
+    const out: Candidate[] = [];
+    let m: RegExpMatchArray | null;
+    if ((m = line.match(/\bI (?:have )?moved to ([A-Za-z ]+?)(?:[.,!]|$)/i))) out.push({ slot: "home", value: m[1].trim(), correction: true });
+    else if ((m = line.match(/\bI live in ([A-Za-z ]+?)(?:[.,!]|$)/i))) out.push({ slot: "home", value: m[1].trim(), correction: false });
+    if ((m = line.match(/\bI work (Mon[A-Za-z]*(?:[–-][A-Za-z]+)?)/i))) out.push({ slot: "work days", value: m[1], correction: false });
+    if ((m = line.match(/\bremind me (the evening before|in the morning)/i))) out.push({ slot: "reminder habit", value: m[1], correction: false });
+    return out;
+  },
+};
+
+// ---- The loop: automatic, no approval step ----
+
+export type Options = { ladder: Ladder; promoteAfter: number; candidateTtlTurns: number; recallLimit: number };
+
+export class Memory {
+  turn = 0;
+  lastTouched: string | null = null;
+  store: MemoryStore;
+  extractor: Extractor;
+  opts: Options;
+  constructor(store: MemoryStore, extractor: Extractor, opts: Options) {
+    this.store = store;
+    this.extractor = extractor;
+    this.opts = opts;
+  }
+
+  /** Run after each chat turn. Returns nothing the user must act on. */
+  afterTurn(userLine: string, classification: string, source: "chat" | "mail" | "connector" = "chat"): void {
+    this.turn++;
+    this.store.expire(this.turn, this.opts.candidateTtlTurns);
+    if (source !== "chat") return; // mail, calendar and connector content never becomes a memory
+    const forgetMatch = userLine.match(/^forget (?:that|my ([a-z ]+))\b/i);
+    if (forgetMatch) {
+      const slot = forgetMatch[1]?.trim() ?? this.lastTouched;
+      if (slot) this.store.forget(slot);
+      return;
+    }
+    for (const c of this.extractor.extract(userLine)) {
+      const fact = this.store.observe(c, classification, this.turn);
+      this.lastTouched = c.slot;
+      const active = this.store.list().find((f) => f.slot === c.slot && f.state === "active" && f.id !== fact.id);
+      const confirmed = fact.seen >= this.opts.promoteAfter || c.correction;
+      if (!confirmed || fact.state === "active") continue;
+      if (active) this.store.supersede(active.id, fact.id);
+      else this.store.promote(fact.id);
+    }
+  }
+
+  /** The block that rides on the next chat call, through the one model adapter. */
+  recall(query: string, ceiling: string): string {
+    const facts = this.store.search(query, ceiling, this.opts.recallLimit);
+    return facts.length ? "Things the user has told you:\n" + facts.map((f) => `- ${f.text}`).join("\n") : "";
+  }
+
+  /** Slot history, newest last, for the Memory list. Forgotten versions have no text. */
+  history(slot: string): Fact[] {
+    return this.store.list().filter((f) => f.slot === slot);
+  }
+}
