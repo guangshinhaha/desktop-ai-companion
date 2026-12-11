@@ -70,7 +70,6 @@ nav button[aria-pressed="true"]:focus-visible { box-shadow: var(--shadow-card), 
   font-size: var(--size-message);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  text-wrap: pretty;
 }
 #log p[data-role="assistant"] { position: relative; align-self: flex-start; margin-left: 40px; background: var(--raised); box-shadow: var(--shadow-card); }
 #log p[data-role="assistant"]::before { content: ""; position: absolute; top: 0; left: -40px; width: 28px; height: 28px; background-image: url("character/memo-idle.svg"); background-repeat: no-repeat; background-size: contain; }
