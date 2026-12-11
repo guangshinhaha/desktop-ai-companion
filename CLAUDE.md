@@ -91,9 +91,9 @@ Every milestone description has these parts, so `/shinstack:coordinate` can run 
   connectors (Gmail, Google Calendar, Google Tasks), M3 feed, idea cards and
   dashboards, M4 hosted service and iOS app. Current: M1, on made-up data. No
   hosted server before M4. Nothing may depend on COMET access.
-- Building on the prototype before the 7 Dec review agrees to it is allowed only
-  until that review, which sets a time limit and end condition. If it sets
-  none, stop and ask Shin.
+- The 7 Dec review concluded that the prototype can be built on, so building
+  continues with no time limit set (Shin, 11 Dec). Everything else in this file,
+  made-up data included, still applies.
 - A feature is in scope only if it helps the assistant catch an item, remind the
   user about it or get it done, and belongs to M1 to M4.
 - Record and replay is good to have. Keep what is built; safety fixes only.
