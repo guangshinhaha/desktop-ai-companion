@@ -34,7 +34,8 @@ if ! command -v cargo >/dev/null; then
   failed+=("shell")
 elif ! (cd "$root/executor-macos" && swift build) \
   || ! (cd "$root/shell/src-tauri" && EXECUTOR_BIN="$root/executor-macos/.build/debug/executor-macos" cargo test) \
-  || ! (cd "$root/shell/src-tauri" && COMPANION_NODE="$(node -p process.execPath)" cargo test --features prototype --test profile --test items --test service --test service_env --test card --test window --test lifecycle --test quick); then
+  || ! (cd "$root/shell/src-tauri" && COMPANION_NODE="$(node -p process.execPath)" cargo test --features prototype --test profile --test items --test service --test service_env --test card --test window --test lifecycle --test quick) \
+  || ! (cd "$root/shell/src-tauri" && cargo test --features no-keychain --test profile); then
   failed+=("shell")
 fi
 

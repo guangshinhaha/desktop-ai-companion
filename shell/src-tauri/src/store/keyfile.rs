@@ -28,6 +28,16 @@ pub(super) fn separate_folder(path: PathBuf) -> PathBuf {
     dir.with_file_name(renamed).join(file)
 }
 
+/// Writes `data` to a file that must not exist yet, mode 0600. `create_new` is `O_EXCL`, so a symlink or
+/// file already planted at `path` is refused, never followed.
+fn write_new_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    f.write_all(data)?;
+    f.sync_all()
+}
+
 impl KeychainBackend for KeyFile {
     fn get(&self) -> Option<Vec<u8>> {
         std::fs::read(&self.path).ok()
@@ -36,8 +46,6 @@ impl KeychainBackend for KeyFile {
     /// Add-only: the key is written to a private temporary file and then hard-linked into place, so the
     /// key file never exists half written and an existing one is never replaced.
     fn add(&self, data: &[u8]) -> AddOutcome {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
         if let Err(e) = private_dir(&self.path) {
             return AddOutcome::Failed(e.to_string());
         }
@@ -48,12 +56,7 @@ impl KeychainBackend for KeyFile {
             std::process::id(),
             CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
-        let written = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-            .and_then(|mut f| f.write_all(data).and_then(|_| f.sync_all()));
+        let written = write_new_private(&tmp, data);
         if let Err(e) = written {
             let _ = std::fs::remove_file(&tmp);
             return AddOutcome::Failed(e.kind().to_string());
@@ -155,5 +158,20 @@ mod tests {
     fn a_no_keychain_build_uses_its_own_folder() {
         let p = separate_folder(PathBuf::from("/h/Library/Application Support/sg.gov.grl.companion.prototype/store.db"));
         assert_eq!(p, PathBuf::from("/h/Library/Application Support/sg.gov.grl.companion.prototype-nokey/store.db"));
+    }
+
+    #[test]
+    fn the_temporary_key_file_is_never_opened_through_a_planted_symlink() {
+        let store = store_in_fresh_dir();
+        let dir = store.parent().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        let target = dir.join("victim");
+        std::fs::write(&target, b"sentinel").unwrap();
+        let link = dir.join("store.tmp-planted");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let err = write_new_private(&link, &[7u8; 32]).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&target).unwrap(), b"sentinel");
+        cleanup(&store);
     }
 }

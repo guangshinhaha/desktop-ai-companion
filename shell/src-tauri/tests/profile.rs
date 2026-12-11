@@ -84,11 +84,18 @@ fn the_default_build_is_the_officer_build() {
     assert_eq!(Keychain::app_default().account, "local-store-key");
 }
 
-#[cfg(feature = "prototype")]
+#[cfg(all(feature = "prototype", not(feature = "no-keychain")))]
 #[test]
 fn the_prototype_build_uses_the_prototype_store_and_key() {
     assert_eq!(PROFILE, Profile::Prototype);
     assert!(default_path().unwrap().ends_with("Library/Application Support/sg.gov.grl.companion.prototype/store.db"));
     assert_eq!(Keychain::app_default().service, "sg.gov.grl.companion.prototype");
     assert_eq!(Keychain::app_default().account, "local-store-key");
+}
+
+#[cfg(feature = "no-keychain")]
+#[test]
+fn the_no_keychain_build_uses_its_own_store_folder() {
+    assert_eq!(PROFILE, Profile::Prototype);
+    assert!(default_path().unwrap().ends_with("Library/Application Support/sg.gov.grl.companion.prototype-nokey/store.db"));
 }
