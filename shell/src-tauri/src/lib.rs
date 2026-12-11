@@ -13,6 +13,8 @@ pub mod listrun;
 pub mod progress;
 pub mod recording;
 pub mod notes;
+#[cfg(feature = "own-key")]
+pub mod own_key;
 pub mod reuse;
 pub mod review;
 pub mod router;
@@ -181,7 +183,13 @@ async fn chat_send(
         #[cfg(feature = "prototype")]
         let service = {
             static SERVICE: std::sync::OnceLock<service::StdioService> = std::sync::OnceLock::new();
-            SERVICE.get_or_init(service::StdioService::prototype)
+            SERVICE.get_or_init(|| {
+                let svc = service::StdioService::prototype();
+                // Only here does chat get the vault: `prototype()` has none, so tests never read the keychain.
+                #[cfg(feature = "own-key")]
+                let svc = svc.with_vault(own_key::Vault::app());
+                svc
+            })
         };
         #[cfg(not(feature = "prototype"))]
         let service = &chat::HttpService::from_env().map_err(|e| e.to_json())?;

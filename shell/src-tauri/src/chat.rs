@@ -53,6 +53,15 @@ pub enum SendError {
     ReplyFailed,
     /// The reply arrived but could not be saved to the local history.
     NotSaved,
+    /// The model key could not be read from the keychain (a denied prompt, a locked keychain, a bad item).
+    /// Never turned into a mock reply: the officer must know the key was not used (#168).
+    KeyUnavailable,
+    /// The provider answered 401 or 403 to the key.
+    KeyRefused,
+    /// The provider did not answer. Distinct from `Unreachable`, which is the local process.
+    ProviderUnreachable,
+    /// The request held something the shell does not send with a key (#168).
+    NotAllowed,
 }
 
 impl SendError {
@@ -66,6 +75,10 @@ impl SendError {
             SendError::Unreachable => "unreachable",
             SendError::ReplyFailed => "reply_failed",
             SendError::NotSaved => "not_saved",
+            SendError::KeyUnavailable => "key_unavailable",
+            SendError::KeyRefused => "key_refused",
+            SendError::ProviderUnreachable => "provider_unreachable",
+            SendError::NotAllowed => "not_allowed",
         }
     }
 
@@ -80,6 +93,10 @@ impl SendError {
             SendError::Unreachable => "Could not reach the companion service. Your text is still here. Try again in a moment.",
             SendError::ReplyFailed => "The reply stopped early. Your text is still here. Try again.",
             SendError::NotSaved => "The reply could not be saved to your chat history on this laptop.",
+            SendError::KeyUnavailable => "The model key could not be read from the keychain, so nothing was sent. Your text is still here. Allow the keychain prompt and try again.",
+            SendError::KeyRefused => "The model provider did not accept the key. Your text is still here. Remove the key and set a new one.",
+            SendError::ProviderUnreachable => "Could not reach the model provider. Your text is still here. Try again in a moment.",
+            SendError::NotAllowed => "That request holds something that is not sent with your own key, so it was not sent. Your text is still here.",
         }
     }
 

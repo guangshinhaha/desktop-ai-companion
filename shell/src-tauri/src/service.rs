@@ -11,8 +11,14 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Mutex;
+#[cfg(feature = "own-key")]
+use crate::own_key::{self, CallEv, OwnKey, Vault};
+#[cfg(feature = "own-key")]
+use std::sync::atomic::AtomicBool;
+#[cfg(feature = "own-key")]
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Node, fixed when the shell is built: `COMPANION_NODE` if set then, otherwise the Homebrew path. Never read
@@ -34,15 +40,31 @@ const MAX_LINE: usize = 1_000_000;
 /// How long to wait for a child whose stdout closed to say how it exited.
 const EXIT_WAIT: Duration = Duration::from_secs(2);
 
+/// Longest to wait while a call to the provider is open: above the HTTP timeouts, so the call's own error
+/// arrives first.
+const CALL_WAIT: Duration = Duration::from_secs(75);
+
+/// The key a turn started with. Nothing in a build without `own-key`.
+#[cfg(feature = "own-key")]
+type TurnKey = Option<Arc<OwnKey>>;
+#[cfg(not(feature = "own-key"))]
+type TurnKey = ();
+
 enum Msg {
     Line(String),
     End,
+    /// A step of the call to the provider, tagged with the request it belongs to. A stale tag is ignored.
+    #[cfg(feature = "own-key")]
+    Call(u64, CallEv),
 }
 
 struct Running {
     child: Child,
     stdin: Option<ChildStdin>,
     rx: Receiver<Msg>,
+    /// The call thread posts here, into the same channel as the process's own lines.
+    #[allow(dead_code)]
+    tx: Sender<Msg>,
     pid: u32,
 }
 
@@ -60,8 +82,13 @@ pub struct StdioService {
     script: PathBuf,
     idle: Duration,
     chunk_timeout: Duration,
+    call_wait: Duration,
     next_id: AtomicU64,
     state: Mutex<Option<Running>>,
+    /// The user's own key. Only `chat_send` attaches one; `prototype()` has none, so tests that start the real
+    /// service never read the login keychain.
+    #[cfg(feature = "own-key")]
+    vault: Option<Arc<Vault>>,
 }
 
 enum Wrote {
@@ -107,9 +134,32 @@ impl StdioService {
             script: script.to_path_buf(),
             idle,
             chunk_timeout,
+            call_wait: CALL_WAIT,
             next_id: AtomicU64::new(1),
             state: Mutex::new(None),
+            #[cfg(feature = "own-key")]
+            vault: None,
         }
+    }
+
+    /// Chat uses the user's own key when this vault holds one. Without a vault, or with no key in it, the
+    /// reply is the mock's.
+    #[cfg(feature = "own-key")]
+    pub fn with_vault(mut self, vault: Arc<Vault>) -> StdioService {
+        self.vault = Some(vault);
+        self
+    }
+
+    #[cfg(feature = "own-key")]
+    pub fn has_vault(&self) -> bool {
+        self.vault.is_some()
+    }
+
+    /// For tests: a shorter wait while a call is open.
+    #[cfg(feature = "own-key")]
+    pub fn with_call_wait(mut self, wait: Duration) -> StdioService {
+        self.call_wait = wait;
+        self
     }
 
     /// The process id of the child this service holds, if it has started one.
@@ -153,6 +203,7 @@ impl StdioService {
             }
         };
         let (tx, rx) = channel();
+        let call_tx = tx.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 match line {
@@ -167,7 +218,7 @@ impl StdioService {
             let _ = tx.send(Msg::End);
         });
         let pid = child.id();
-        Ok(Running { child, stdin: Some(stdin), rx, pid })
+        Ok(Running { child, stdin: Some(stdin), rx, tx: call_tx, pid })
     }
 
     /// Writes the request on a helper thread, so a child that has stopped reading stdin (a full pipe) cannot
@@ -194,14 +245,27 @@ impl StdioService {
         }
     }
 
-    fn read_reply(&self, run: &mut Running, id: u64, on_text: &mut dyn FnMut(&str)) -> Reply {
+    /// One turn's wait for the process's lines and, with a key, for the call to the provider.
+    fn read_reply(&self, run: &mut Running, id: u64, key: TurnKey, on_text: &mut dyn FnMut(&str)) -> Reply {
         let mut any = false;
         let mut proposal: Option<Proposal> = None;
+        let mut call = Call::new(key);
         loop {
-            let line = match run.rx.recv_timeout(self.chunk_timeout) {
+            let wait = if call.open { self.call_wait } else { self.chunk_timeout };
+            let line = match run.rx.recv_timeout(wait) {
                 Ok(Msg::Line(l)) => l,
                 Ok(Msg::End) | Err(RecvTimeoutError::Disconnected) => {
                     return if any { Reply::Failed(SendError::ReplyFailed, false) } else { Reply::Nothing };
+                }
+                #[cfg(feature = "own-key")]
+                Ok(Msg::Call(cid, ev)) => {
+                    if cid != id || call.dead {
+                        continue; // a step of an earlier turn's call, or of one this turn gave up on
+                    }
+                    if let Some(r) = self.relay(run, id, &mut call, ev) {
+                        return r;
+                    }
+                    continue;
                 }
                 // Silent too long: end it. The process is killed when it is dropped.
                 Err(RecvTimeoutError::Timeout) => return Reply::Failed(SendError::ReplyFailed, false),
@@ -217,6 +281,8 @@ impl StdioService {
                 let err = match kind {
                     "above_ceiling" => SendError::AboveCeiling,
                     "bad_request" => SendError::BadMessages,
+                    // The call to the provider failed in a way this side already knows the reason for.
+                    "route_failed" => call.failure.take().unwrap_or(SendError::ReplyFailed),
                     _ => SendError::ReplyFailed,
                 };
                 return Reply::Failed(err, ours);
@@ -224,7 +290,16 @@ impl StdioService {
             if v.get("id").and_then(Value::as_u64) != Some(id) {
                 return Reply::Failed(SendError::ReplyFailed, false);
             }
+            if let Some(c) = v.get("call") {
+                match self.start_call(run, id, &mut call, c) {
+                    Ok(()) => continue,
+                    Err(r) => return r,
+                }
+            }
             if let Some(t) = v.get("text").and_then(Value::as_str) {
+                if call.echoes(t) {
+                    return Reply::Failed(SendError::ReplyFailed, false);
+                }
                 on_text(t);
             }
             // The first suggestion counts; the shell checks its title again before it is saved.
@@ -235,6 +310,132 @@ impl StdioService {
                 return Reply::Done(proposal);
             }
         }
+    }
+
+    /// The process asked for a call. Only the own-key build answers; any other build ends the process.
+    #[cfg(not(feature = "own-key"))]
+    fn start_call(&self, _run: &mut Running, _id: u64, _call: &mut Call, _frame: &Value) -> Result<(), Reply> {
+        Err(Reply::Failed(SendError::ReplyFailed, false))
+    }
+
+    /// The process handed over a request body. One call per turn, only when the turn started with a key, and only
+    /// when that key is still the stored one.
+    #[cfg(feature = "own-key")]
+    fn start_call(&self, run: &mut Running, id: u64, call: &mut Call, frame: &Value) -> Result<(), Reply> {
+        let end = |e: SendError| Reply::Failed(e, false);
+        let body = frame.get("body").ok_or(end(SendError::ReplyFailed))?;
+        let (Some(started), Some(vault)) = (call.key.clone(), self.vault.as_ref()) else { return Err(end(SendError::ReplyFailed)) };
+        if call.used {
+            return Err(end(SendError::ReplyFailed));
+        }
+        call.used = true;
+        // Read again: a key removed or replaced since the turn began sends nothing.
+        let stored = match vault.get() {
+            Ok(Some(k)) if k.same_route(&started) => k,
+            _ => return Err(end(SendError::KeyUnavailable)),
+        };
+        match own_key::checked_body(&stored, body) {
+            Ok(checked) => {
+                let (tx, cancel) = (run.tx.clone(), call.cancel.clone());
+                call.open = true;
+                std::thread::spawn(move || own_key::send(&stored, &checked, &cancel, &mut |ev| tx.send(Msg::Call(id, ev)).is_ok()));
+            }
+            Err(_) => {
+                // Nothing is sent. The process is told the call failed, and says so itself; the turn ends as NotAllowed.
+                call.failure = Some(SendError::NotAllowed);
+                for ev in [CallEv::Status(0), CallEv::Failed] {
+                    if !matches!(self.write_line(run, &ev.frame(id)), Wrote::Yes) {
+                        return Err(end(SendError::Unreachable));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// One step of the call, passed on to the process as a frame.
+    #[cfg(feature = "own-key")]
+    fn relay(&self, run: &mut Running, id: u64, call: &mut Call, ev: CallEv) -> Option<Reply> {
+        let Some(key) = call.key.clone() else { return None };
+        let mut ev = ev;
+        match &ev {
+            CallEv::Status(n) => {
+                call.failure = match n {
+                    200 => None,
+                    401 | 403 => Some(SendError::KeyRefused),
+                    0 => Some(SendError::ProviderUnreachable),
+                    _ => None,
+                };
+            }
+            // A reply that holds the key is not passed on, and the turn is not trusted.
+            CallEv::Data(d) if key.is_in(d) => {
+                call.failure = Some(SendError::ReplyFailed);
+                call.dead = true;
+                call.cancel.store(true, Ordering::SeqCst);
+                ev = CallEv::Failed;
+            }
+            CallEv::End | CallEv::Failed => call.open = false,
+            CallEv::Data(_) => {}
+        }
+        if matches!(ev, CallEv::Failed) {
+            call.open = false;
+        }
+        match self.write_line(run, &ev.frame(id)) {
+            Wrote::Yes => None,
+            _ => Some(Reply::Failed(SendError::Unreachable, false)),
+        }
+    }
+}
+
+/// The state of one turn's call to the provider.
+struct Call {
+    /// The key the turn started with, if it had one.
+    #[cfg(feature = "own-key")]
+    key: Option<Arc<OwnKey>>,
+    #[cfg(feature = "own-key")]
+    used: bool,
+    #[cfg(feature = "own-key")]
+    cancel: Arc<AtomicBool>,
+    /// Waiting for the provider: the wait is longer than for the process alone.
+    open: bool,
+    /// The turn gave up on the call: its later steps are ignored.
+    #[cfg(feature = "own-key")]
+    dead: bool,
+    /// Why the call failed, when this side knows. The process only says `route_failed`.
+    failure: Option<SendError>,
+}
+
+impl Call {
+    fn new(_key: TurnKey) -> Call {
+        Call {
+            #[cfg(feature = "own-key")]
+            key: _key,
+            #[cfg(feature = "own-key")]
+            used: false,
+            #[cfg(feature = "own-key")]
+            cancel: Arc::new(AtomicBool::new(false)),
+            open: false,
+            #[cfg(feature = "own-key")]
+            dead: false,
+            failure: None,
+        }
+    }
+
+    /// True when `text` holds the key the turn is using.
+    fn echoes(&self, _text: &str) -> bool {
+        #[cfg(feature = "own-key")]
+        if let Some(k) = &self.key {
+            return k.is_in(_text);
+        }
+        false
+    }
+}
+
+#[cfg(feature = "own-key")]
+impl Drop for Call {
+    /// A call still reading when the turn ends is told to stop.
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
     }
 }
 
@@ -250,11 +451,39 @@ fn exit_code(run: &mut Running) -> Option<i32> {
     }
 }
 
+impl StdioService {
+    /// The request's params, and the key the turn will use. Only the vault adds a `route`: one that came with the
+    /// body is dropped. A keychain error ends the turn instead of falling back to the mock.
+    #[cfg(feature = "own-key")]
+    fn params_for(&self, body: &Value) -> Result<(Value, TurnKey), SendError> {
+        let mut params = body.clone();
+        if let Some(o) = params.as_object_mut() {
+            o.remove("route");
+        }
+        let Some(vault) = &self.vault else { return Ok((params, None)) };
+        match vault.get().map_err(|_| SendError::KeyUnavailable)? {
+            None => Ok((params, None)),
+            Some(k) => {
+                if let Some(o) = params.as_object_mut() {
+                    o.insert("route".into(), k.route());
+                }
+                Ok((params, Some(k)))
+            }
+        }
+    }
+
+    #[cfg(not(feature = "own-key"))]
+    fn params_for(&self, body: &Value) -> Result<(Value, TurnKey), SendError> {
+        Ok((body.clone(), ()))
+    }
+}
+
 impl Service for StdioService {
     fn chat(&self, body: &Value, on_text: &mut dyn FnMut(&str)) -> Result<Option<Proposal>, SendError> {
+        let (params, key) = self.params_for(body)?;
         let mut state = self.state.lock().map_err(|_| SendError::Unreachable)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let line = json!({ "id": id, "method": "chat", "params": body }).to_string();
+        let line = json!({ "id": id, "method": "chat", "params": params }).to_string();
         if line.len() > MAX_LINE {
             return Err(SendError::TooLong);
         }
@@ -287,7 +516,7 @@ impl Service for StdioService {
                     return Err(SendError::Unreachable);
                 }
             }
-            match self.read_reply(run, id, on_text) {
+            match self.read_reply(run, id, key.clone(), on_text) {
                 Reply::Done(p) => return Ok(p),
                 Reply::Failed(e, keep) => {
                     if !keep {
