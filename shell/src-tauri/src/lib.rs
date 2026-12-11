@@ -120,6 +120,7 @@ fn show_main(app: &AppHandle, item: Option<i64>) {
     let built = WebviewWindowBuilder::new(app, window::MAIN, WebviewUrl::App(window::main_page(item).into()))
         .title("Companion")
         .inner_size(spec.width, spec.height)
+        .min_inner_size(spec.min_width, spec.min_height)
         .decorations(spec.decorations)
         .resizable(spec.resizable)
         .always_on_top(spec.always_on_top)

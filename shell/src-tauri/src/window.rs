@@ -27,6 +27,10 @@ pub const MAIN: &str = "main";
 pub struct MainSpec {
     pub width: f64,
     pub height: f64,
+    /// Smallest size a drag can reach. The width stays above the 760 px breakpoint in `main.css`, where the
+    /// panel hides and the thread jumps wider in one frame (#287).
+    pub min_width: f64,
+    pub min_height: f64,
     pub decorations: bool,
     pub resizable: bool,
     pub always_on_top: bool,
@@ -36,6 +40,8 @@ pub struct MainSpec {
 pub const MAIN_SPEC: MainSpec = MainSpec {
     width: 900.0,
     height: 640.0,
+    min_width: 780.0,
+    min_height: 480.0,
     decorations: true,
     resizable: true,
     always_on_top: false,

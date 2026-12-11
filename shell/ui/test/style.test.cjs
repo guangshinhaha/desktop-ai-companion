@@ -485,9 +485,10 @@ test("scan: the details the issue names are there", () => {
 
 test("resize: chat bubbles do not use text-wrap: pretty, which re-breaks every message on every resize frame (#287)", () => {
   const css = text(MAIN_CSS);
-  const bubble = css.match(/#log p \{[^}]*\}/);
-  assert.ok(bubble, "the #log p rule is there");
-  assert.doesNotMatch(bubble[0], /text-wrap\s*:\s*pretty/);
+  assert.ok(/#log p \{[^}]*\}/.test(css), "the #log p rule is there");
+  for (const rule of css.matchAll(/([^{}]*)\{([^}]*)\}/g)) {
+    if (/#log\b/.test(rule[1])) assert.doesNotMatch(rule[2], /text-wrap(-style)?\s*:\s*pretty/, rule[1].trim());
+  }
 });
 
 test("scan: CSP and dependencies are not part of this change's files", () => {
