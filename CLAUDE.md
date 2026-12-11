@@ -152,7 +152,7 @@ CI runs every check even when an earlier one fails, so read the whole run.
   review is required again. A PR that loosens a check or a review gate still
   waits for Shin. This does not change what asks first (deploy, shared writes,
   credentials).
-- UI: review by screenshot.
+- UI: review by screenshot. A screenshot helper that opens a native web view must set its activation policy to accessory (`NSApp.setActivationPolicy(.accessory)`), so it never shows or bounces a Dock icon on Shin's Mac. Test the real app from `scripts/bundle-app.sh --prototype`, never a bare `target/release` binary.
 
 ## Knowledge
 
