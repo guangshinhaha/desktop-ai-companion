@@ -312,6 +312,92 @@ async fn notify_settings_set(hide_names: bool, quiet_from: Option<u32>, quiet_to
     .map_err(|e| e.to_string())?
 }
 
+/// The connections for Settings (#173): address, label, access in plain words, last sync. No token.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn connections_view() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(|| open_store()?.connections_view_json().map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// The error the page reads: a kind to branch on and plain words to show, never a provider's reply.
+#[cfg(feature = "prototype")]
+fn connect_error(e: connectors::ConnectError) -> serde_json::Value {
+    serde_json::json!({ "kind": e.kind(), "message": e.to_string() })
+}
+
+/// Connects an account: asks for the OAuth client in a native prompt, then signs in through the system
+/// browser. A work account is stored off. Blocks until the sign-in ends, up to five minutes.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn connection_add(label: String) -> Result<serde_json::Value, serde_json::Value> {
+    let label = store::Label::parse(&label).ok_or_else(|| serde_json::json!({ "kind": "bad_label", "message": "Choose personal or work." }))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(feature = "no-keychain")]
+        {
+            let _ = label;
+            Err(serde_json::json!({ "kind": "not_built", "message": "This build has no Google sign-in." }))
+        }
+        #[cfg(not(feature = "no-keychain"))]
+        {
+            let client = connectors::native::ask_client().ok_or_else(|| connect_error(connectors::ConnectError::Cancelled))?;
+            let mut store = open_store().map_err(|_| connect_error(connectors::ConnectError::Store))?;
+            let got = connectors::sign_in(
+                &mut store,
+                &connectors::vault::KeychainVault::google(),
+                &connectors::Endpoints::google(),
+                &client,
+                label,
+                &connectors::native::open_in_browser,
+                connectors::oauth::SIGN_IN_DEADLINE,
+                now_secs(),
+            )
+            .map_err(connect_error)?;
+            Ok(serde_json::json!({ "enabled": got.enabled }))
+        }
+    })
+    .await
+    .map_err(|_| connect_error(connectors::ConnectError::Store))?
+}
+
+/// Pause or resume every connection. Returns the new view.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn connections_pause(paused: bool) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut store = open_store()?;
+        store.set_paused(paused, now_secs()).map_err(|e| e.to_string())?;
+        store.connections_view_json().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Disconnects an account and deletes what came from it. `revoked: false` means Google could not be reached,
+/// and the page says where to remove access by hand.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn connection_remove(id: String) -> Result<serde_json::Value, serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut store = open_store().map_err(|_| connect_error(connectors::ConnectError::Store))?;
+        // A no-keychain build holds no Google token, so there is nothing to revoke.
+        #[cfg(feature = "no-keychain")]
+        let done = store
+            .remove_connection(&id, false, now_secs())
+            .map(|items| connectors::Disconnected { items, revoked: false })
+            .map_err(|_| connectors::ConnectError::Store);
+        #[cfg(not(feature = "no-keychain"))]
+        let done = connectors::disconnect(&mut store, &connectors::vault::KeychainVault::google(), &connectors::Endpoints::google(), &id, now_secs());
+        let done = done.map_err(connect_error)?;
+        // The items' pending and delivered banners go with them.
+        rules::run_now();
+        Ok(serde_json::json!({ "deleted": done.items, "revoked": done.revoked }))
+    })
+    .await
+    .map_err(|_| connect_error(connectors::ConnectError::Store))?
+}
+
 /// Whether the OS lets this app notify: `on`, `off`, `not asked`, or `no bundle` when it runs outside an
 /// app bundle.
 #[tauri::command]
@@ -1162,7 +1248,15 @@ pub fn run() {
             #[cfg(feature = "prototype")]
             card_get,
             #[cfg(feature = "prototype")]
-            card_set
+            card_set,
+            #[cfg(feature = "prototype")]
+            connections_view,
+            #[cfg(feature = "prototype")]
+            connection_add,
+            #[cfg(feature = "prototype")]
+            connections_pause,
+            #[cfg(feature = "prototype")]
+            connection_remove
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -1172,6 +1266,14 @@ pub fn run() {
             });
 
             recording::sweep_at_launch(recording::drafts_dir());
+            // Tokens left in the keychain by a crash between a sign-in's two writes, or a disconnect that died
+            // before its last step, are revoked and deleted. Only when the store opens (decision 0017).
+            #[cfg(all(feature = "prototype", not(feature = "no-keychain")))]
+            std::thread::spawn(|| {
+                if let Ok(store) = open_store() {
+                    connectors::sweep_orphans(&store, &connectors::vault::KeychainVault::google(), &connectors::Endpoints::google());
+                }
+            });
 
             // The rules run on events, never a timer (#164): launch here, wake below, the rest in the commands.
             rules_soon();
