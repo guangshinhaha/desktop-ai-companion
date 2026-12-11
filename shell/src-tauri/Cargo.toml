@@ -19,7 +19,12 @@ path = "src/main.rs"
 prototype = []
 # The user's own model key (decision 0009, built in #168). It implies `prototype`, so the key code can
 # never compile into an officer build.
-own-key = ["prototype"]
+own-key = [
+    "prototype",
+    "objc2-app-kit/NSAlert", "objc2-app-kit/NSPopUpButton", "objc2-app-kit/NSSecureTextField", "objc2-app-kit/NSTextField",
+    "objc2-app-kit/NSView", "objc2-app-kit/NSControl", "objc2-app-kit/NSMenuItem", "objc2-app-kit/NSButton", "objc2-app-kit/NSResponder",
+    "objc2-foundation/NSGeometry",
+]
 # Prototype only, decision 0016 (#247): the store key is a file beside the store, not a keychain item, for a Mac
 # whose login keychain will not unlock. It implies `prototype`, so no officer build can contain it, and it
 # cannot be combined with `own-key`.

@@ -40,7 +40,7 @@ M4:      the background process also runs on a hosted service ─▶ iOS app
 Officer: the same parts, with the service in GCC and a cleared route
 ```
 
-The app window never holds a model credential or a connector token. All model calls go through one model adapter, which enforces the classification ceiling. For officers the adapter runs in the companion service in GCC, which holds the route's credentials. In the prototype it runs in the local background process, with the user's own key (Section 3.3). That bends "the client never holds model credentials", so it needs a decision record before any key is used.
+The app window never holds a model credential or a connector token. All model calls go through one model adapter, which enforces the classification ceiling. For officers the adapter runs in the companion service in GCC, which holds the route's credentials. In the prototype the background process builds each request and the shell sends it with the user's own key (Section 3.3, decision 0009). That bends "the client never holds model credentials", and the decision record covers the bend.
 
 There are two versions, and they share code but no data:
 
@@ -353,7 +353,7 @@ The adapter's first method is `chat(messages, classification) -> stream`, which 
 
 If none passes, M1 calls the model adapter directly.
 
-**The user's own key.** The user can add an API key for an OpenAI-compatible endpoint, or an Anthropic API key. The GovTech AI platform says it offers OpenAI-compatible interfaces. Whether its keys may be used this way is not checked. The key is typed into a native prompt, not the web view, kept in the macOS keychain, read only by the background process and never logged. Without a key, chat answers with the mock. Signing in with a Claude.ai account is not planned, because Anthropic requires its prior approval for third-party products. A user's key does not clear work data: the route's classification ceiling still applies.
+**The user's own key.** The user can add an API key for an OpenAI-compatible endpoint, or an Anthropic API key. The GovTech AI platform says it offers OpenAI-compatible interfaces. Whether its keys may be used this way is not checked. The key is typed into a native prompt, not the web view, kept in the macOS keychain, read only by the shell's native process and never logged. The background process builds each request body and hands it to the shell. The shell checks it against an allowlist (Section 3.3), adds the address and the key, sends it and passes the reply's lines back. Without a key, chat answers with the mock. Signing in with a Claude.ai account is not planned, because Anthropic requires its prior approval for third-party products. A user's key does not clear work data: the route's classification ceiling still applies.
 
 **Desk.** Nothing is known yet about what Desk lets another application do (PRD Section 13, questions 3 and 5). Ask the Desk team whether they plan proactive tracking and reminders (if they do, this product's case changes), whether another app can open Desk with a prefilled prompt, which model route and clearance they use and whether it can be shared, what mail and calendar connectors they plan, and who owns the conversation. No design here depends on the answers. The companion does not scrape Desk's web pages or reuse the user's browser session.
 
@@ -416,7 +416,18 @@ The executor is one native process for each operating system. It contains the re
 
 Reminders do not use it.
 
-**The user's key (prototype).** The app window and web view never hold it. It is typed into a native prompt, kept in the macOS keychain and read only by the local background process (Section 2H). A decision record comes before any code that uses it.
+**The user's key (prototype).** The app window and web view never hold it. It is typed into a native prompt (a modal `NSAlert` with a secure field, opened from the tray item "Model key..."), so no web view, Tauri command or event carries it. It is one generic-password item in the login keychain, service `sg.gov.grl.companion.prototype.model-key`, account `model-key`, and nothing else in its attributes. The secret is one JSON object holding the provider, the model name, the base URL (OpenAI-compatible only) and the key. The shell reads it once and keeps a copy in memory, so one keychain prompt does not become one per chat. A keychain error ends the turn with its own message and never falls back to the mock.
+
+The shell sends the request, not the background process (decision 0009). A turn with a key sends the background process only the provider and model name. The process builds the body and sends it back in one `call` frame per turn. The shell sends it only if every field is on a list, and refuses anything else instead of dropping it:
+
+| Provider | Fields the shell will send |
+|---|---|
+| Anthropic | `model` (the stored one), `max_tokens` (1 to 4096), `system` (text), `messages`, `stream` (true) |
+| OpenAI-compatible | `model` (the stored one), `messages`, `stream` (true) |
+
+Each message is exactly `role` and `content` (text), with the roles user and assistant, and system for OpenAI-compatible. `tools` is not on either list, so every tool type is refused, provider-side or not. So are `mcp_servers`, `web_search_options` and any other field. The send is https only, follows no redirect, and relays only a 200 body: for any other status only the number goes back, because a provider can quote part of a bad key in a 401. A reply line that holds the key fails the turn. The key is never in the background process's input, arguments, environment or logs, in a file, in the store or in a message the web view sees; a test that re-runs the shell's tests with the real `service/` checks each of these. "Remove key" deletes the item, drops the copy and returns chat to the mock.
+
+This does not stop code in the background process from sending the wrong class of data or spending on the account (decision 0009). Whether macOS asks for keychain access when it should is tested on a real Mac, and the findings are in decision 0009.
 
 In the prototype the model adapter sits behind stdin and stdout in `service/` (Section 2H) and serves chat only. For officers it serves `POST /chat` (streamed) and `POST /recover` over HTTP. It enforces the classification ceiling, and logs each call's metadata, never its content. In GCC it holds the route credentials. Audit sync stores the client's audit records where the owning team and auditors can read them (A-4). Agent registration is one record describing the companion, its owner and its tools, shaped to move to the Assistant Desk registry. Officer sign-in uses the officer's existing government identity. Which provider is an open question (Section 15).
 
@@ -636,7 +647,7 @@ Chat is deliberately thin: one conversation view, drafting and summarising, and 
 | Values the officer approved | Encrypted local audit store (decision 0005), 7 years by default | Central copy later, via #29 |
 | Screenshots | Memory only, vision fallback only | Only to the cleared route. Never stored |
 | Chat content and dropped documents | Local chat history. A suggested to-do's title goes to the item list | To the model route. With no key, nowhere |
-| The user's model API key | macOS keychain | Only to the provider, as its credential |
+| The user's model API key | macOS keychain, item `sg.gov.grl.companion.prototype.model-key`, and a copy in the shell's memory | Only to the provider, as its credential, from the shell. Never to the background process or the web view |
 | Items typed or made by rules | Encrypted local store | To Google Tasks only for a linked task, under the rules in 2E. To the model only if the user discusses one in chat. In M4, to the hosted service |
 | Notification text | The operating system's notification store | No. Titles only, or no names with "hide names" |
 | Mail bodies (prototype) | Memory during extraction. The M4 service does the same | To the prototype route, after the filters in 2E. Never stored |
@@ -681,7 +692,7 @@ Milestones run in order. PRD Section 11 has the exit checks. The section keeps i
 1. Items with owner and work status, typed to-dos, the task list and the today view (2A, 2B).
 2. To-do series, `task_due` and mute.
 3. The notification spike and its decision record, then notifications, limits and usage events (2C).
-4. The decision record for a local process holding the user's key. Then the background process, the model adapter route for that key, and the mock (2H, 3.3).
+4. The decision record for the user's key (0009). Then the background process, the mock, and the shell's own-key route with its allowlist (2H, 3.3). Built in #219 and #168.
 5. The chat engine trial and its decision record, then chat and drafting. Assistant tasks that start only on request.
 6. The design skills, added before the first new UI work (3.1).
 
