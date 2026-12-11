@@ -166,6 +166,133 @@ test("a file that cannot be read says so plainly and sends nothing", async () =>
   assert.equal(chat.state().pendingDoc, false);
 });
 
+// ---- a dropped file always answers (#286) ----
+
+const WAIT_DROP = "Wait until I have finished, then drop the file again.";
+const WAIT_LEVEL = "Wait until I have finished, then choose the classification again.";
+const held = () => { let release; const gate = new Promise((r) => { release = r; }); return { gate, release }; };
+
+test("a drop with no paths says what happened", async () => {
+  const { chat, ui, calls } = setup();
+  ui.select.value = "official-open";
+  assert.equal(await chat.drop([]), false);
+  assert.equal(ui.status.textContent, "I could not read what you dropped. Drop a .docx, .pdf or .txt file.");
+  assert.equal(await chat.drop(undefined), false);
+  assert.match(ui.status.textContent, /could not read what you dropped/);
+  assert.equal(calls.attach.length, 0);
+});
+
+test("two files dropped at once: one line that stays, and nothing is read", async () => {
+  const { chat, ui, calls } = setup();
+  ui.select.value = "official-open";
+  assert.equal(await chat.drop(["/tmp/a.docx", "/tmp/b.docx"]), false);
+  assert.equal(ui.status.textContent, "Drop one document at a time.");
+  assert.equal(calls.attach.length, 0);
+  assert.equal(calls.send.length, 0);
+});
+
+test("a file that throws on read says why and frees the chat", async () => {
+  let n = 0;
+  const { chat, ui, calls } = setup({ attach: async () => { if (n++ === 0) throw new Error("the file was moved"); return { ok: true, name: "b.txt", text: "Made-up." }; } });
+  ui.select.value = "official-open";
+  assert.equal(await chat.drop(["/tmp/a.txt"]), false);
+  assert.match(ui.status.textContent, /the file was moved/);
+  assert.equal(calls.send.length, 0);
+  assert.equal(chat.state().busy, false);
+  assert.equal(await chat.drop(["/tmp/b.txt"]), true, "the next drop is not refused");
+});
+
+test("a file being read says so at once, and typing waits without losing the text", async () => {
+  const { gate, release } = held();
+  const { chat, ui, calls } = setup({ attach: async () => { await gate; return { ok: true, name: "minutes.docx", text: "Made-up." }; } });
+  ui.select.value = "official-open";
+  const dropping = chat.drop(["/Users/test/Desktop/minutes.docx"]);
+  assert.equal(ui.status.textContent, "Reading minutes.docx…");
+  assert.equal(chat.state().busy, true);
+  ui.input.value = "hello";
+  assert.equal(await chat.ask(), false);
+  assert.equal(ui.input.value, "hello", "the typed text is kept");
+  assert.equal(ui.status.textContent, "Reading minutes.docx…");
+  release();
+  assert.equal(await dropping, true);
+  assert.equal(calls.send.length, 1);
+  assert.equal(chat.state().busy, false);
+});
+
+test("a level picked while the file is read is used when the read ends", async () => {
+  const { gate, release } = held();
+  const { chat, ui, calls } = setup({ attach: async () => { await gate; return { ok: true, name: "minutes.docx", text: "Made-up." }; } });
+  const dropping = chat.drop(["/tmp/minutes.docx"]);
+  ui.select.value = "official-open";
+  assert.equal(await chat.classificationChanged(), false);
+  assert.equal(ui.status.textContent, "Reading minutes.docx…", "the read is still shown");
+  release();
+  assert.equal(await dropping, true);
+  assert.equal(calls.send.length, 1);
+  assert.equal(calls.send[0].c, "official-open");
+});
+
+test("a second drop while a file is read is told to wait, and the line outlasts the first drop", async () => {
+  const { gate, release } = held();
+  const { chat, ui, calls } = setup({ attach: async () => { await gate; return { ok: true, name: "minutes.docx", text: "Made-up." }; } });
+  ui.select.value = "official-open";
+  const first = chat.drop(["/tmp/minutes.docx"]);
+  assert.equal(await chat.drop(["/tmp/other.docx"]), false);
+  assert.match(ui.status.textContent, new RegExp(WAIT_DROP));
+  release();
+  assert.equal(await first, true);
+  assert.equal(ui.status.textContent, WAIT_DROP, "still there once the first drop has finished");
+  assert.equal(calls.attach.length, 1);
+});
+
+test("the wait line joins the first drop's own line", async () => {
+  const { gate, release } = held();
+  const { chat, ui } = setup({ attach: async () => { await gate; return { ok: true, name: "minutes.docx", text: "Made-up." }; } });
+  const first = chat.drop(["/tmp/minutes.docx"]); // no level: the file waits for one
+  await chat.drop(["/tmp/other.docx"]);
+  release();
+  assert.equal(await first, false);
+  assert.equal(ui.status.textContent, `Ready to summarise minutes.docx. Choose a classification and I will send it. ${WAIT_DROP}`);
+});
+
+test("a drop while a reply runs is told to wait, and the line lasts after the reply", async () => {
+  const { gate, release } = held();
+  const { chat, ui, calls } = setup({ send: async (c, m, on) => { await gate; on("Done."); return { ok: true }; } });
+  ui.select.value = "official-open";
+  ui.input.value = "hi";
+  const reply = chat.ask();
+  assert.equal(await chat.drop(["/tmp/minutes.docx"]), false);
+  assert.equal(ui.status.textContent, WAIT_DROP);
+  release();
+  await reply;
+  assert.equal(ui.status.textContent, WAIT_DROP);
+  assert.equal(calls.attach.length, 0);
+});
+
+test("a level picked while a reply runs and a document waits is told to wait", async () => {
+  const { gate, release } = held();
+  let n = 0;
+  const { chat, ui } = setup({ send: async (c, m, on) => { if (n++ === 0) await gate; on("Summary."); return { ok: true }; } });
+  assert.equal(await chat.drop(["/tmp/minutes.docx"]), false); // waits for a level
+  ui.select.value = "official-open";
+  const sending = chat.classificationChanged();
+  ui.select.value = "personal";
+  assert.equal(await chat.classificationChanged(), false);
+  assert.equal(ui.status.textContent, WAIT_LEVEL);
+  release();
+  assert.equal(await sending, true);
+});
+
+test("a new drop clears a document still waiting", async () => {
+  let n = 0;
+  const { chat, ui } = setup({ attach: async () => (n++ === 0 ? { ok: true, name: "a.docx", text: "Made-up." } : { ok: false, message: "I can read .docx, .pdf and .txt files." }) });
+  assert.equal(await chat.drop(["/tmp/a.docx"]), false);
+  assert.equal(chat.state().pendingDoc, true);
+  assert.equal(await chat.drop(["/tmp/b.xlsx"]), false);
+  assert.equal(chat.state().pendingDoc, false, "the old document is not sent when a level is chosen");
+  assert.equal(ui.status.textContent, "I can read .docx, .pdf and .txt files.");
+});
+
 test("only one turn at a time", async () => {
   let release;
   const gate = new Promise((r) => { release = r; });

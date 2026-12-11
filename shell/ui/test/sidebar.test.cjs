@@ -30,7 +30,7 @@ const DUE_TODAY = 101;
 const UNDATED = 103;
 const MUTED = [{ rule: "r1", subject: "s1", title: "Weekly made-up report", every: "weekly" }];
 
-async function open(file, { hash = "", rows = ROWS(), attachOk = true, gate = null, chatFails = false, savedCard = null, takeLine = () => null } = {}) {
+async function open(file, { hash = "", rows = ROWS(), attachOk = true, gate = null, chatFails = false, savedCard = null, takeLine = () => null, listenFails = false } = {}) {
   const invoke = async (cmd, args) => {
     switch (cmd) {
       case "profile_info": return { profile: "prototype", levels: ["synthetic", "personal"] };
@@ -48,12 +48,13 @@ async function open(file, { hash = "", rows = ROWS(), attachOk = true, gate = nu
       default: return null; // expand_canvas, card_set, todo_add
     }
   };
-  const loaded = await load(file, { invoke, now: NOW, hash });
+  const loaded = await load(file, { invoke, now: NOW, hash, listenFails });
   const { doc, calls, scripts, emit, count, $, events, targets } = loaded;
   const sidebar = () => doc.querySelectorAll("nav button");
   const page = {
     doc, calls, scripts, $, count, emit, events, targets,
     rows,
+    target: (name) => (targets[name] === undefined ? undefined : JSON.parse(JSON.stringify(targets[name]))),
     pressed: () => sidebar().filter((b) => b.attrs["aria-pressed"] === "true").map((b) => b.textContent),
     side: async (label) => { const b = sidebar().find((n) => n.textContent === label); assert.ok(b, `a ${label} button`); b.click(); await settle(); },
     tab: async (label) => { const b = all($("today")).find((n) => n.tag === "button" && n.textContent === label && n.parent.attrs.class === "tabs"); assert.ok(b, `a ${label} tab`); b.click(); await settle(); },
@@ -180,9 +181,49 @@ test("sidebar: a drop while the list shows goes to Chat", async () => {
   assert.match(p.$("status").textContent, /minutes\.docx/);
 });
 
-test("sidebar: the drop listener hears only the main window, never another window's drop", async () => {
+test("drop: each page hears a drop only for its own window", async () => {
+  const main = await open("main.html");
+  assert.deepEqual(main.target("tauri://drag-drop"), { kind: "WebviewWindow", label: "main" });
+  assert.deepEqual(main.target("tauri://drag-enter"), { kind: "WebviewWindow", label: "main" });
+  const popup = await open("index.html");
+  assert.deepEqual(popup.target("tauri://drag-drop"), { kind: "WebviewWindow", label: "canvas" });
+});
+
+test("drop: a main window that may not listen says so, and the officer popup stays quiet", async () => {
+  const main = await open("main.html", { listenFails: true });
+  assert.equal(main.$("status").textContent, "Dropping files does not work in this window right now.");
+  const popup = await open("index.html", { listenFails: true });
+  assert.equal(popup.$("status").textContent, "");
+});
+
+test("drop target: shown while a file is dragged over, on Chat and on Today, and the view does not change", async () => {
   const p = await open("main.html");
-  assert.deepEqual(JSON.parse(JSON.stringify(p.targets["tauri://drag-drop"])), { kind: "WebviewWindow", label: "main" });
+  const target = () => p.doc.querySelector("[data-drop]");
+  assert.equal(target().hidden, true, "hidden at rest");
+  assert.match(target().textContent, /Drop a document to summarise it/);
+  await p.emit("tauri://drag-enter", { paths: ["/made-up/minutes.docx"] });
+  assert.equal(target().hidden, false);
+  assert.deepEqual(p.pressed(), ["Chat"]);
+  await p.emit("tauri://drag-leave", {});
+  assert.equal(target().hidden, true);
+  await p.side("Today");
+  await p.emit("tauri://drag-enter", { paths: ["/made-up/minutes.docx"] });
+  assert.equal(target().hidden, false, "shown over Today");
+  assert.deepEqual(p.pressed(), ["Today"], "dragging over does not switch the view");
+  await p.emit("tauri://drag-leave", {});
+  assert.equal(target().hidden, true);
+  assert.deepEqual(p.pressed(), ["Today"], "leaving keeps the view");
+});
+
+test("drop target: cleared by a drop, and not shown for an enter with no paths", async () => {
+  const p = await open("main.html");
+  const target = () => p.doc.querySelector("[data-drop]");
+  await p.emit("tauri://drag-enter", { paths: [] });
+  assert.equal(target().hidden, true);
+  await p.emit("tauri://drag-enter", { paths: ["/made-up/minutes.docx"] });
+  assert.equal(target().hidden, false);
+  await p.emit("tauri://drag-drop", { paths: ["/made-up/minutes.docx"] });
+  assert.equal(target().hidden, true);
 });
 
 test("sidebar: returning to Chat scrolls the log to its end and focuses the input", async () => {
