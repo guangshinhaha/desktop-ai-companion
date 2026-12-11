@@ -796,3 +796,99 @@ fn the_assistant_cannot_move_the_officers_todo() {
     let mine = s.upsert_item(&proposal("mine"), Via::Assistant, 1).unwrap();
     assert_eq!(s.apply(mine, ItemEvent::Expire, Via::Assistant, Some("made-up reason"), 3).unwrap(), State::Expired);
 }
+
+// ---- Updates expire at 14 days and never notify (#181, TD 2A and 2D) ----
+
+fn update_draft(key: &str) -> ItemDraft<'_> {
+    ItemDraft {
+        kind: Kind::Update,
+        title: "A made-up article",
+        why: "From a made-up feed",
+        rule: "feed",
+        subject: Some("https://feed.example/rss"),
+        action: Action::OpenLink("https://feed.example/a".into()),
+        classification: "personal",
+        origin: Origin::Outside,
+        ..typed(key)
+    }
+}
+
+/// An update added at `t0`, moved into `state` by the officer.
+fn update_in(s: &mut Store, key: &str, state: State, t0: i64) -> i64 {
+    let id = s.upsert_item(&update_draft(key), Via::Rule, t0).unwrap();
+    match state {
+        State::Proposed => {}
+        State::Open => {
+            s.apply(id, ItemEvent::Accept, Via::Shell, None, t0).unwrap();
+        }
+        State::Snoozed => {
+            s.apply(id, ItemEvent::Accept, Via::Shell, None, t0).unwrap();
+            s.apply(id, ItemEvent::Snooze { until: t0 + 30 * DAY }, Via::Shell, None, t0 + 1).unwrap();
+        }
+        _ => unreachable!(),
+    }
+    id
+}
+
+#[test]
+fn update_stays_at_13_days_23_hours() {
+    let d = tmp("upd-13");
+    let mut s = open(&d);
+    let t0 = 1_000_000;
+    let id = update_in(&mut s, "u", State::Proposed, t0);
+    assert_eq!(s.expire_updates(t0 + 14 * DAY - 3600).unwrap(), 0);
+    assert_eq!(view(&s, id).state, State::Proposed);
+}
+
+#[test]
+fn update_expires_at_14_days_from_each_open_state() {
+    for (n, from) in [State::Proposed, State::Open, State::Snoozed].into_iter().enumerate() {
+        let d = tmp(&format!("upd-14-{n}"));
+        let mut s = open(&d);
+        let t0 = 1_000_000;
+        let id = update_in(&mut s, "u", from, t0);
+        assert_eq!(s.expire_updates(t0 + 14 * DAY).unwrap(), 1, "{from:?}");
+        let v = view(&s, id);
+        assert_eq!(v.state, State::Expired, "{from:?}");
+        assert!(v.close_reason.is_some_and(|r| !r.is_empty()), "an expiry says why");
+        // Running it again changes nothing.
+        assert_eq!(s.expire_updates(t0 + 15 * DAY).unwrap(), 0);
+    }
+}
+
+#[test]
+fn a_todo_of_any_age_stays() {
+    let d = tmp("upd-todo");
+    let mut s = open(&d);
+    let a = s.upsert_item(&typed("a"), Via::Shell, 1).unwrap();
+    let b = s.upsert_item(&proposal("b"), Via::Rule, 1).unwrap();
+    assert_eq!(s.expire_updates(1 + 400 * DAY).unwrap(), 0);
+    assert_eq!(view(&s, a).state, State::Open);
+    assert_eq!(view(&s, b).state, State::Proposed);
+}
+
+#[test]
+fn a_closed_update_is_left_alone() {
+    let d = tmp("upd-closed");
+    let mut s = open(&d);
+    let id = update_in(&mut s, "u", State::Open, 1_000_000);
+    s.apply(id, ItemEvent::Done, Via::Shell, None, 1_000_100).unwrap();
+    assert_eq!(s.expire_updates(1_000_000 + 20 * DAY).unwrap(), 0);
+    assert_eq!(view(&s, id).state, State::Done);
+}
+
+#[test]
+fn the_database_refuses_a_scheduled_notification_for_an_update() {
+    let d = tmp("upd-trigger");
+    let mut s = open(&d);
+    let id = update_in(&mut s, "u", State::Open, 1_000_000);
+    assert!(s.schedule_notification(id, 2_000_000).is_err());
+    let todo = s.upsert_item(&typed("t"), Via::Shell, 1).unwrap();
+    assert!(s.schedule_notification(todo, 2_000_000).is_ok(), "other kinds keep their behaviour");
+    // A writer that bypasses `Store` is stopped by the trigger too.
+    let got = side(&d).execute(
+        "INSERT INTO notifications (item, fire_at, state) VALUES (?1, 5, 'scheduled')",
+        [id],
+    );
+    assert!(got.is_err());
+}

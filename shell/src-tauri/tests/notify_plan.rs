@@ -274,3 +274,29 @@ fn click_payload_is_item_id() {
 fn canvas_url_for_item() {
     assert_eq!(companion_shell::notify::canvas_url_for_item(42), "index.html#item=42");
 }
+
+// ---- An update never notifies (#181) ----
+
+fn update(id: i64, state: State) -> PlanItem {
+    PlanItem { kind: Kind::Update, state, ..todo(id, "A made-up article", Some(at(8, 14, 30))) }
+}
+
+#[test]
+fn an_open_due_update_plans_nothing() {
+    let p = run(&[update(1, State::Open)], at(7, 8, 0));
+    assert!(p.iter().all(|p| p.item != Some(1)), "{:?}", ids(&p));
+}
+
+#[test]
+fn a_snoozed_update_plans_nothing() {
+    // `own_time` alone would give a snoozed item its wake-up time.
+    let item = PlanItem { snooze_until: Some(at(9, 9, 0)), ..update(1, State::Snoozed) };
+    let p = run(&[item], at(7, 8, 0));
+    assert!(p.iter().all(|p| p.item != Some(1)), "{:?}", ids(&p));
+}
+
+#[test]
+fn an_update_is_not_counted_in_the_morning_summary() {
+    let p = run(&[update(1, State::Open)], at(7, 8, 0));
+    assert!(p.iter().all(|p| !p.id.starts_with("summary:")), "{:?}", ids(&p));
+}
