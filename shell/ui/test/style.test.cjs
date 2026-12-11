@@ -77,6 +77,8 @@ function scanDecl({ prop, value }) {
   const found = [];
   const ws = words(value);
   if (prop.startsWith("--")) found.push(`${prop} is defined outside tokens.css`);
+  // `var(--text, #f00)` hides a raw value behind a token name; the token is always defined, so no fallback is needed.
+  if (/var\(\s*--[\w-]+\s*,/.test(value)) found.push(`${prop}: ${value} (a var() fallback)`);
   if (COLOUR_PROP.test(prop)) {
     for (const w of ws) if (!(COLOUR_WORDS.has(w) || isLength(w) || /^url\(/.test(w))) found.push(`${prop}: ${value} (raw colour "${w}")`);
   }
@@ -139,6 +141,8 @@ function scanSource(src, file) {
   ban(/<style\b/i, "a style element");
   ban(/\sstyle\s*=/i, "a style attribute");
   ban(/\.style\b/, "an element's .style");
+  ban(/["']style["']/, "a style attribute set by name");
+  ban(/\bstyle\s*:/, "a style key");
   ban(/cssText/, "cssText");
   ban(/\.animate\(/, "the Web Animations API");
   ban(/#[0-9a-fA-F]{3,8}\b/, "a hex colour");
@@ -299,6 +303,8 @@ test("scan: the scanner finds each kind of raw value", () => {
   assert.equal(bad("a { transition: box-shadow var(--press-time) var(--ease) }").length, 1);
   assert.equal(bad("a { animation: enter 280ms var(--ease) }").length, 1);
   assert.equal(bad("a { --mine: 1px }").length, 1);
+  assert.equal(bad("a { color: var(--text, #f00) }").length, 1, "a var() fallback hides a raw colour");
+  assert.equal(bad("a { border-radius: var(--radius-card, 9px) }").length, 1);
   assert.equal(bad("@media (prefers-color-scheme: dark) { a { color: var(--text) } }").length, 1);
   assert.equal(bad("@media (prefers-reduced-motion: reduce) { a { color: var(--text) } }").length, 1);
   assert.deepEqual(bad("a { color: var(--text); background: transparent; border: 0; outline: none; box-shadow: var(--shadow-card), var(--focus-ring); border-radius: var(--radius-card); font-size: var(--size-body); font: inherit; transition: transform var(--press-time) var(--ease), color var(--press-time) var(--ease); animation: enter var(--ui-time) var(--ease) both; background-image: url(\"character/x.svg\") }"), []);
@@ -321,6 +327,8 @@ test("scan: html and scripts set no look of their own", () => {
   assert.equal(scanSource("el.style.color = x", "x.js").length, 1);
   assert.equal(scanSource("el.style.cssText = x", "x.js").length > 0, true);
   assert.equal(scanSource("el.animate([], 100)", "x.js").length, 1);
+  assert.equal(scanSource('el("div", "", { class: "card", style: "color: red" })', "x.js").length > 0, true, "a style key");
+  assert.equal(scanSource('node.setAttribute("style", "font-size: 9px")', "x.js").length > 0, true, "setAttribute by name");
   assert.equal(scanSource('el.setAttribute("x", "#123456")', "x.js").length, 1);
   assert.equal(scanSource('x = "rgb(1, 2, 3)"', "x.js").length, 1);
   assert.deepEqual(scanSource("// fixes #163 and #1a2b3c\n/* #fff */ const id = '#today';\n", "x.js"), [], "comments are stripped, and #today is not a colour");
@@ -396,9 +404,10 @@ test("scan: hit area: one base rule gives every interactive element 40 px each w
   for (const tag of used) assert.ok(tag === "label" ? true : INTERACTIVE.includes(tag), `<${tag}> is interactive and not in the hit-area rule`);
 });
 
-test("scan: hit area: nothing shrinks an interactive element below 40 px", () => {
+/** Selectors that size an interactive element to under 40 px. Returns the problems, so a unit case can feed it bad CSS. */
+function scanHit(rules) {
   const small = [];
-  for (const r of parseCss(text(MAIN_CSS))) {
+  for (const r of rules) {
     if (r.ctx.some((c) => c.startsWith("@keyframes"))) continue;
     for (const sel of selectorsOf(r)) {
       if (!/\b(button|select|input|textarea)\b|label\[for\]|\[data-send\]/.test(sel) || /::(before|after)/.test(sel)) continue;
@@ -409,9 +418,44 @@ test("scan: hit area: nothing shrinks an interactive element below 40 px", () =>
       }
     }
   }
-  assert.deepEqual(small, []);
-  // The scanner itself: a 26 px button is caught.
-  assert.match("nav button { min-height: 26px }", /min-height: 26px/);
+  return small;
+}
+
+test("scan: hit area: nothing shrinks an interactive element below 40 px", () => {
+  assert.deepEqual(scanHit(parseCss(text(MAIN_CSS))), []);
+  // The scanner itself, run on bad CSS.
+  assert.deepEqual(scanHit(parseCss("nav button { min-height: 26px }")), ["nav button { min-height: 26px }"]);
+  assert.deepEqual(scanHit(parseCss("select { max-width: 170px } input::before { width: 8px }")), []);
+});
+
+test("scan: selects are drawn by us, because a native menulist ignores min-height in WebKit", () => {
+  const select = parseCss(text(MAIN_CSS)).find((r) => r.selector === "select");
+  assert.ok(select, "a bare select rule");
+  const get = (p) => select.decls.find((d) => d.prop === p)?.value;
+  assert.equal(get("appearance"), "none");
+  assert.equal(get("-webkit-appearance"), "none");
+  assert.equal(get("background-image"), "var(--select-arrow)");
+  assert.match(valueMap(SEMANTIC)["--select-arrow"], /^linear-gradient\(45deg, .*var\(--text-secondary\).*linear-gradient\(135deg, /);
+});
+
+test("scan: a ring is not lost to a later box-shadow rule", () => {
+  const rules = parseCss(text(MAIN_CSS));
+  const has = (sel) => rules.some((r) => r.selector === sel && r.decls.some((d) => d.prop === "box-shadow" && /var\(--focus-ring\)/.test(d.value)));
+  assert.ok(has('nav button[aria-pressed="true"]:focus-visible'), "the selected sidebar item shows focus");
+  assert.ok(has(".card input:focus-visible"), "the to-do card's title field shows focus");
+  // Every rule that sets a box-shadow on a control must have a :focus-visible twin of at least its specificity.
+  assert.ok(rules.some((r) => r.selector === "button:focus-visible"));
+});
+
+test("scan: scroll boxes keep room at the sides for card edges, shadows and the focus ring", () => {
+  const rules = parseCss(text(MAIN_CSS));
+  for (const sel of ["#today", "#log"]) {
+    const r = rules.find((x) => x.selector === sel);
+    assert.ok(r, sel);
+    const get = (p) => r.decls.find((d) => d.prop === p)?.value;
+    assert.equal(get("margin"), "0 calc(-1 * var(--gap-m))", `${sel} pulls its edges back out`);
+    assert.match(get("padding"), /^var\(--gap-l\) var\(--gap-m\)/, `${sel} pads the sides by --gap-m`);
+  }
 });
 
 test("scan: hit area: the Settings switch is a 40 px box with its track and thumb drawn inside", () => {

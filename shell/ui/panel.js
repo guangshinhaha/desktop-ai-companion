@@ -11,7 +11,7 @@
     const t = now.getTime() / 1000;
     const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() / 1000;
     return rows
-      .filter((r) => r.state === "open" && r.due_at !== null && r.due_at < end)
+      .filter((r) => r.state === "open" && r.due_at !== null && r.due_at < end && r.kind !== "unfinished" && r.kind !== "needs_check")
       .sort((a, b) => a.due_at - b.due_at || a.id - b.id)
       .map((r) => ({ id: r.id, title: r.title, due: r.due_at < t ? "overdue" : "today" }));
   }

@@ -32,7 +32,8 @@ button[disabled] { color: var(--text-tertiary); }
 }
 input, select, textarea { padding: 0 var(--gap-m); background: var(--raised); border-radius: var(--radius-control); box-shadow: var(--shadow-card); }
 input:focus-visible, select:focus-visible, textarea:focus-visible { box-shadow: var(--focus-ring); }
-select { max-width: 170px; background: var(--chip); box-shadow: none; }
+/* A native menulist ignores min-height in WebKit (it drew 19 px), so the select is drawn by us: no native look, an arrow from a token. */
+select { max-width: 170px; -webkit-appearance: none; appearance: none; padding-right: var(--gap-xl); background-color: var(--chip); background-image: var(--select-arrow); background-repeat: no-repeat; background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%; background-size: 5px 5px, 5px 5px; box-shadow: none; }
 label[for] { display: inline-flex; align-items: center; }
 
 /* Sidebar. */
@@ -48,6 +49,7 @@ nav {
 }
 nav button { text-align: left; color: var(--text-secondary); font-size: var(--size-message); }
 nav button[aria-pressed="true"] { background: var(--raised); color: var(--text); box-shadow: var(--shadow-card); }
+nav button[aria-pressed="true"]:focus-visible { box-shadow: var(--shadow-card), var(--focus-ring); }
 
 /* The content column. */
 .app main { box-sizing: border-box; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: flex-start; padding: 0 var(--gap-xl); }
@@ -57,7 +59,7 @@ nav button[aria-pressed="true"] { background: var(--raised); color: var(--text);
 [data-thread] { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; padding-bottom: var(--gap-l); }
 
 /* Chat: the visual centre. Replies sit on raised cards, the officer's words on solid accent. */
-#log { flex: 1 1 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--gap-m); padding: var(--gap-l) 0; }
+#log { flex: 1 1 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--gap-m); margin: 0 calc(-1 * var(--gap-m)); padding: var(--gap-l) var(--gap-m); }
 #log:empty { display: none; }
 #log p {
   box-sizing: border-box;
@@ -81,6 +83,7 @@ nav button[aria-pressed="true"] { background: var(--raised); color: var(--text);
 /* The to-do card: a raised card with chips inside. Card 16, chip 10 inside a 6 px gap. */
 .card { display: flex; flex-wrap: wrap; gap: var(--gap-s); align-items: center; align-self: flex-start; padding: 6px; background: var(--raised); border-radius: var(--radius-card); box-shadow: var(--shadow-card); }
 .card input { flex: 1 0 100%; box-shadow: none; background: var(--chip); border-radius: var(--radius-chip); }
+.card input:focus-visible { box-shadow: var(--focus-ring); }
 .card select { border-radius: var(--radius-chip); }
 .card button { background: var(--chip); color: var(--text); border-radius: var(--radius-chip); }
 
@@ -134,7 +137,7 @@ nav button[aria-pressed="true"] { background: var(--raised); color: var(--text);
 [data-panel-list] li[data-new] { animation: drop var(--panel-time) var(--ease) both; }
 
 /* Today, Tasks and Settings: one column of raised cards. */
-#today { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: var(--gap-l) 0 var(--gap-xl); }
+#today { flex: 1 1 0; min-height: 0; overflow-y: auto; margin: 0 calc(-1 * var(--gap-m)); padding: var(--gap-l) var(--gap-m) var(--gap-xl); }
 #today h2 { margin: var(--gap-xl) 0 var(--gap-s); font-size: var(--size-body); font-weight: var(--weight-strong); color: var(--text-tertiary); text-wrap: balance; }
 #today h2:first-child { margin-top: 0; }
 #today ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--gap-s); }

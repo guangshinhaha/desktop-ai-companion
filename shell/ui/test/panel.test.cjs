@@ -9,6 +9,11 @@ const NOW = new Date(2026, 11, 3, 10, 0);
 const at = (...a) => new Date(...a).getTime() / 1000;
 const row = (id, title, more = {}) => ({ id, title, state: "open", due_at: null, ...more });
 
+test("listed: an unknown-outcome item is left for Today to file, as Today does", () => {
+  const rows = [row(1, "a", { due_at: at(2026, 11, 3, 8, 0) }), row(2, "ran", { kind: "unfinished", due_at: at(2026, 11, 3, 8, 0) }), row(3, "check", { kind: "needs_check", due_at: at(2026, 11, 3, 8, 0) })];
+  assert.deepEqual(listed(rows, NOW).map((r) => r.id), [1]);
+});
+
 test("listed: overdue and due today, soonest first, open items only", () => {
   const rows = [
     row(1, "later", { due_at: at(2026, 11, 3, 17, 0) }),

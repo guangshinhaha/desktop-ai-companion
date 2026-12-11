@@ -88,6 +88,7 @@
   --press-scale: 0.96;
   --rise: 6px;
   --drop: -8px;
+  --select-arrow: linear-gradient(45deg, transparent 50%, var(--text-secondary) 50%), linear-gradient(135deg, var(--text-secondary) 50%, transparent 50%);
   --hit: 40px;
 }
 
