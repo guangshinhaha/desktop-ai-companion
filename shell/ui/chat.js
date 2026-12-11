@@ -76,6 +76,8 @@
     let turns = []; // what the officer sees: { role, text }
     let pendingDoc = null; // a dropped document not yet sent
     let busy = false;
+    let level = ui.select.value; // the level last accepted, put back in the select when a change is refused
+    let sendingDoc = false; // the waiting document is the one being sent now
     let note = null; // a line to put back when what is running ends, which would otherwise wipe it (#286)
     let opened = false;
     let flow = null; // a question the companion has asked and is waiting on (task offer, inputs, learn)
@@ -237,6 +239,15 @@
       say(now.includes(text) ? now : now ? `${now} ${text}` : text, true);
     }
 
+    /** Nothing is running any more, so a line that said to wait goes: from the status and from the note. */
+    function clearNote() {
+      if (!note) return;
+      const text = note;
+      note = null;
+      const rest = ui.status.textContent.replace(text, "").trim();
+      say(rest, rest !== "" && ui.status.getAttribute ? ui.status.getAttribute("role") === "alert" : false);
+    }
+
     function settleNote() {
       if (!note) return;
       const text = note;
@@ -252,6 +263,7 @@
         say("Choose a classification for this chat first. Nothing was sent.", true);
         return false;
       }
+      level = classification();
       busy = true;
       state("working");
       say("");
@@ -349,15 +361,16 @@
         r = { ok: false, message: "The task could not be started." };
       }
       busy = false;
+      clearNote();
       state(r.ok ? "ready" : "error");
       flushBriefing();
       // A run can fail after it started. That is never "did not run": the officer might redo a step (#148).
       const unfinished = !r.ok && r.started === true;
       lastRequest.started = !!r.ok || unfinished;
       lastRequest.outcome = r.ok ? r.outcome || "done" : unfinished ? "did not finish" : "not started";
-      const note = r.ok && typeof r.verification_note === "string" ? ` ${r.verification_note}` : "";
+      const extra = r.ok && typeof r.verification_note === "string" ? ` ${r.verification_note}` : "";
       const failed = unfinished ? `The run did not finish. ${CHECK_APP} Reason: ${r.message}` : r.message || "The task could not be started.";
-      turns.push({ role: "assistant", text: (r.ok ? `Finished with outcome: ${lastRequest.outcome}.` : failed) + note });
+      turns.push({ role: "assistant", text: (r.ok ? `Finished with outcome: ${lastRequest.outcome}.` : failed) + extra });
       draw();
     }
 
@@ -515,11 +528,13 @@
         r = await api.todoAdd({ title, dueAt: f.due, classification: classification(), allowDuplicate });
       } catch (e) {
         busy = false;
+        clearNote();
         flushBriefing();
         say("Could not add that. Try again.", true);
         return false;
       }
       busy = false;
+      clearNote();
       flushBriefing();
       if (r.duplicate) {
         flow = { kind: "todo_duplicate", title, due: f.due, dated: true };
@@ -686,7 +701,13 @@
     async function sendDoc() {
       if (!pendingDoc) return false;
       const d = pendingDoc;
-      const ok = await turn(SUMMARY_PROMPT(d.name, d.text), `Summarise: ${d.name}`);
+      sendingDoc = true;
+      let ok;
+      try {
+        ok = await turn(SUMMARY_PROMPT(d.name, d.text), `Summarise: ${d.name}`);
+      } finally {
+        sendingDoc = false;
+      }
       if (ok) pendingDoc = null;
       return ok;
     }
@@ -743,9 +764,14 @@
       /** The classification changed. A waiting document goes now. While a read or a reply runs, nothing changes on screen. */
       async classificationChanged() {
         if (busy) {
-          if (pendingDoc) refuse(WAIT_LEVEL);
+          if (sendingDoc) { level = classification(); return false; } // the document is on its way: nothing waits
+          if (pendingDoc) {
+            ui.select.value = level; // put the old level back, so choosing the new one again is a change
+            refuse(WAIT_LEVEL);
+          } else level = classification();
           return false;
         }
+        level = classification();
         say("");
         if (pendingDoc && classification()) return sendDoc();
         return false;
@@ -910,7 +936,7 @@
       // The quick-capture panel (#255) is the prototype's, so only the main page (the one with a sidebar) listens.
       if (sidebar) {
         // Rust announces a to-do written by another window. Idle sends nothing, and reading the list sends nothing.
-        tauri.event.listen("items-changed", () => today.refresh());
+        listen("items-changed", () => today.refresh());
         // A line the panel could not make a to-do of waits in Rust. It goes in the input, after anything already
         // typed there, and is never sent: the officer reads it first.
         const takeLine = async () => {
@@ -925,7 +951,7 @@
           ui.input.value = ui.input.value ? `${ui.input.value} ${line}` : line;
         };
         // Registered first, then asked, so a line that arrived before this page did is still taken.
-        await tauri.event.listen("chat-line", takeLine);
+        await listen("chat-line", takeLine);
         takeLine();
       }
     });

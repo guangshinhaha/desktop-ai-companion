@@ -56,7 +56,7 @@ nav button[aria-pressed="true"]:focus-visible { box-shadow: var(--shadow-card), 
 #notice { flex: none; align-self: flex-start; margin: var(--gap-m) 0 0; padding: var(--gap-s) var(--gap-m); border-radius: var(--radius-control); background: var(--accent-soft); color: var(--text); font-weight: var(--weight-strong); }
 /* The drop target (#286): text and a dashed outline over whichever view shows, never colour alone. It takes no clicks. */
 .app main { position: relative; }
-[data-drop] { position: absolute; inset: var(--gap-m); z-index: 1; display: flex; align-items: center; justify-content: center; margin: 0; border: 2px dashed var(--accent); border-radius: var(--radius-card); background: var(--accent-soft); color: var(--text); font-weight: var(--weight-strong); pointer-events: none; }
+[data-drop] { position: absolute; inset: var(--gap-m); z-index: 1; display: flex; align-items: center; justify-content: center; margin: 0; border: 2px dashed var(--accent); border-radius: var(--radius-card); background: var(--raised); color: var(--text); font-weight: var(--weight-strong); pointer-events: none; }
 [data-drop][hidden] { display: none; }
 [data-pane="chat"] { flex: 1 1 0; min-height: 0; display: flex; gap: var(--gap-l); }
 [data-pane="chat"][hidden], #today[hidden] { display: none; }

@@ -7,3 +7,6 @@ page with the dark token block applied unconditionally. At rest the target is hi
 - `rest-light.png`: no drag.
 - `chat-light.png`, `chat-dark.png`: a file dragged over, on Chat.
 - `today-light.png`, `today-dark.png`: a file dragged over, on Today.
+- `chat-full-light.png`, `chat-full-dark.png`: the same drag over Chat with eight made-up messages behind. The target
+  has an opaque `--raised` backing, so its words never print over a message. The chat behind it is covered while the
+  drag lasts.
