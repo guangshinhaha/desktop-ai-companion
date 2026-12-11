@@ -1,0 +1,9 @@
+/* The prototype main window (#258): a sidebar column and a content pane. Layout only; the look is #254. */
+.app { display: flex; height: 100%; }
+nav { box-sizing: border-box; flex: none; width: 140px; display: flex; flex-direction: column; gap: 4px; padding: 16px 12px; border-right: 1px solid GrayText; }
+nav button { text-align: left; padding: 8px 10px; }
+nav button[aria-pressed="true"] { border-color: Highlight; font-weight: 600; }
+.app main { flex: 1 1 0; min-width: 0; justify-content: flex-start; }
+#notice { flex: none; padding: 12px 0 4px; }
+[data-pane="chat"] { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; }
+[data-pane="chat"][hidden], #today[hidden] { display: none; }
