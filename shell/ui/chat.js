@@ -31,6 +31,12 @@
     secret: "Secret",
   };
   const PROTOTYPE_NOTICE = "Prototype: use made-up data only.";
+  // What a dropped file answers when it cannot go ahead (#286). A drop is never met with silence.
+  const WAIT_DROP = "Wait until I have finished, then drop the file again.";
+  const WAIT_LEVEL = "Wait until I have finished, then choose the classification again.";
+  const NO_PATHS = "I could not read what you dropped. Drop a .docx, .pdf or .txt file.";
+  const ONE_AT_A_TIME = "Drop one document at a time.";
+  const NO_LISTEN = "Dropping files does not work in this window right now.";
 
   /** Fill the classification select with the build's levels and show or hide the prototype notice. Nothing is pre-selected. */
   function applyProfile(doc, ui, info) {
@@ -69,6 +75,7 @@
     let turns = []; // what the officer sees: { role, text }
     let pendingDoc = null; // a dropped document not yet sent
     let busy = false;
+    let note = null; // a line to put back when what is running ends, which would otherwise wipe it (#286)
     let opened = false;
     let flow = null; // a question the companion has asked and is waiting on (task offer, inputs, learn)
     let officer = null; // who approves steps in a run; asked once, kept in memory only
@@ -158,6 +165,21 @@
       return ui.select.value;
     }
 
+    /** A refusal that has to outlast what is running. It joins the line already showing, and `settleNote` puts it back. */
+    function refuse(text) {
+      note = text;
+      const now = ui.status.textContent;
+      say(now.includes(text) ? now : now ? `${now} ${text}` : text, true);
+    }
+
+    function settleNote() {
+      if (!note) return;
+      const text = note;
+      note = null;
+      const now = ui.status.textContent;
+      if (!now.includes(text)) say(now ? `${now} ${text}` : text, true);
+    }
+
     // One turn. `label` is what the officer sees for their side; `content` is what is sent.
     async function turn(content, label) {
       if (busy) return false;
@@ -190,8 +212,10 @@
         turns.length = shown; // take the turn back; the officer's text is still where it was
         draw();
         say((r.error && r.error.message) || "Could not send that. Your text is still here. Try again.", true);
+        settleNote();
         return false;
       }
+      settleNote();
       messages = [...outgoing, { role: "assistant", content: reply.text }];
       // The reply suggested a to-do (#170). It is already in the list as a proposal; the officer accepts it
       // there. Nothing here adds it, accepts it or starts anything. The title is shown as text only.
@@ -607,21 +631,39 @@
       sendDoc,
       /** A file dropped on the canvas. Extraction happens on this machine; then a summary is asked for. */
       async drop(paths) {
-        if (busy || !paths || !paths.length) return false;
-        if (paths.length > 1) say("Drop one document at a time.", true);
-        const r = await api.attach(paths[0]);
-        if (!r.ok) {
-          say(r.message, true);
+        if (busy) { refuse(WAIT_DROP); return false; }
+        if (!paths || !paths.length) { say(NO_PATHS, true); return false; }
+        if (paths.length > 1) { say(ONE_AT_A_TIME, true); return false; }
+        pendingDoc = null; // a new drop replaces a document still waiting for a level
+        const name = String(paths[0]).split(/[\\/]/).filter(Boolean).pop() || "the file";
+        // Reading can take a while for a PDF, so the window says so at once. Busy until the text is read.
+        busy = true;
+        say(`Reading ${name}…`);
+        let r;
+        try {
+          r = await api.attach(paths[0]);
+        } catch (e) {
+          r = { ok: false, message: String(e) };
+        }
+        busy = false;
+        if (!r || !r.ok) {
+          say((r && r.message) || NO_PATHS, true);
+          settleNote();
           return false;
         }
         pendingDoc = { name: r.name, text: r.text };
         say("");
         const ok = await sendDoc();
         if (!ok && pendingDoc && !classification()) say(`Ready to summarise ${r.name}. Choose a classification and I will send it.`, false);
+        settleNote();
         return ok;
       },
-      /** The classification changed. A waiting document goes now. */
+      /** The classification changed. A waiting document goes now. While a read or a reply runs, nothing changes on screen. */
       async classificationChanged() {
+        if (busy) {
+          if (pendingDoc) refuse(WAIT_LEVEL);
+          return false;
+        }
         say("");
         if (pendingDoc && classification()) return sendDoc();
         return false;
@@ -729,15 +771,39 @@
         if (e.key === "Enter" && !e.isComposing) chat.ask();
       });
       ui.select.addEventListener("change", () => chat.classificationChanged());
-      tauri.event.listen("focus-item", (e) => {
+      // A page hears a drop only for its own window: with no target, a drop on any window would reach every page that
+      // loads this file. Listening needs a permission (#286): the main window has it, the officer popup does not.
+      const label = (d.body && d.body.dataset && d.body.dataset.window) || "canvas";
+      const target = { target: { kind: "WebviewWindow", label } };
+      const listen = async (name, handler, opts, failed) => {
+        try {
+          await tauri.event.listen(name, handler, opts);
+        } catch (e) {
+          if (failed) failed(e);
+        }
+      };
+      listen("focus-item", (e) => {
         if (!Number.isInteger(e.payload) || e.payload <= 0) return;
         if (sidebar) sidebar.showList();
         today.focusItem(e.payload);
       });
-      tauri.event.listen("tauri://drag-drop", (e) => {
+      // The drop target: text and an outline while a file is over the window. Only the main page has one.
+      const over = d.querySelector("[data-drop]");
+      const showDrop = (on) => { if (over) over.hidden = !on; };
+      listen("tauri://drag-drop", (e) => {
+        showDrop(false);
         if (sidebar) sidebar.showChat(); // so the officer sees what the drop did
         chat.drop(e.payload && e.payload.paths);
+      }, target, () => {
+        // The main window has no other way to say so. The officer popup stays quiet, as it always has.
+        if (!sidebar) return;
+        ui.status.textContent = NO_LISTEN;
+        ui.status.setAttribute("role", "alert");
       });
+      if (over) {
+        listen("tauri://drag-enter", (e) => showDrop(!!(e.payload && e.payload.paths && e.payload.paths.length)), target);
+        listen("tauri://drag-leave", () => showDrop(false), target);
+      }
     });
   }
 })(typeof window !== "undefined" ? window : globalThis);

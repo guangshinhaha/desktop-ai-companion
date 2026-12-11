@@ -1090,6 +1090,12 @@ fn listrun_open(app: AppHandle) {
     open_listrun_window(&app);
 }
 
+/// The app's context: its config, assets and the permissions in `capabilities/`. One function, so the
+/// permission tests (#286) read the same file the app runs on.
+pub fn context<R: tauri::Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
+}
+
 pub fn run() {
     // Before Tauri's event loop starts (decision 0010 point 8): a click that launches the app is delivered to
     // the delegate, and without a bundle the centre is never touched.
@@ -1220,7 +1226,7 @@ pub fn run() {
                 .build(app)?;
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("build app");
 
     app.run(|app, event| match event {

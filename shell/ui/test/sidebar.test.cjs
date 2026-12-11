@@ -293,10 +293,11 @@ test("sidebar: a drop while the list shows goes to Chat", async () => {
 
 test("drop: each page hears a drop only for its own window", async () => {
   const main = await open("main.html");
-  assert.deepEqual(main.target("tauri://drag-drop"), { kind: "WebviewWindow", label: "main" });
-  assert.deepEqual(main.target("tauri://drag-enter"), { kind: "WebviewWindow", label: "main" });
+  const plain = (o) => JSON.parse(JSON.stringify(o)); // the page runs in its own realm
+  assert.deepEqual(plain(main.target("tauri://drag-drop")), { kind: "WebviewWindow", label: "main" });
+  assert.deepEqual(plain(main.target("tauri://drag-enter")), { kind: "WebviewWindow", label: "main" });
   const popup = await open("index.html");
-  assert.deepEqual(popup.target("tauri://drag-drop"), { kind: "WebviewWindow", label: "canvas" });
+  assert.deepEqual(plain(popup.target("tauri://drag-drop")), { kind: "WebviewWindow", label: "canvas" });
 });
 
 test("drop: a main window that may not listen says so, and the officer popup stays quiet", async () => {
