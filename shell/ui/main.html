@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>Companion</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="main.css">
 </head>
 <body data-window="main">
@@ -19,15 +19,27 @@
     <p id="notice" hidden></p>
     <section id="today" aria-label="Today" hidden></section>
     <section data-pane="chat" aria-label="Chat">
-      <div id="log" role="log" aria-live="polite" aria-label="Conversation"></div>
-      <p id="status" role="status"></p>
-      <div class="row">
-        <input id="ask" type="text" autofocus autocomplete="off" spellcheck="false"
-               placeholder="Ask, add a reminder, or drop a document" aria-label="Ask the companion">
-        <select id="classification" aria-label="Classification of this chat">
-          <option value="" selected>Classification</option>
-        </select>
+      <div data-thread>
+        <div id="log" role="log" aria-live="polite" aria-label="Conversation"></div>
+        <p id="status" role="status"></p>
+        <div class="row">
+          <input id="ask" type="text" autofocus autocomplete="off" spellcheck="false"
+                 placeholder="Ask, add a reminder, or drop a document" aria-label="Ask the companion">
+          <select id="classification" aria-label="Classification of this chat">
+            <option value="" selected>Classification</option>
+          </select>
+          <button type="button" data-send>Send</button>
+        </div>
       </div>
+      <aside data-panel aria-label="Assistant">
+        <span class="avatar" data-size="92" data-mood="idle" role="img" aria-label="Memo, the assistant"></span>
+        <p data-panel-name>Memo</p>
+        <p data-panel-status role="status">Ready</p>
+        <h2>Today</h2>
+        <progress data-panel-progress value="0" max="1" aria-label="Done today"></progress>
+        <p data-panel-count>Nothing due today</p>
+        <ul data-panel-list></ul>
+      </aside>
     </section>
   </main>
 </div>
@@ -35,6 +47,7 @@
 <script src="router.js"></script>
 <script src="today.js"></script>
 <script src="main.js"></script>
+<script src="panel.js"></script>
 <script src="chat.js"></script>
 </body>
 </html>
