@@ -117,11 +117,27 @@ impl Store {
     pub(super) fn migrate_feed(&self) -> Result<()> {
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS feed_sources (
-               id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+               id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
                added_at INTEGER NOT NULL, fetched_at INTEGER, problem TEXT);
              CREATE TABLE IF NOT EXISTS update_texts (
                item INTEGER PRIMARY KEY REFERENCES items(id), excerpt TEXT NOT NULL);",
         )?;
+        // A table made before ids were never reused: rebuild it once, keeping its rows and ids, so a
+        // fetch that finishes after its source was replaced cannot land on the new source.
+        let sql: String =
+            self.conn.query_row("SELECT sql FROM sqlite_master WHERE name = 'feed_sources'", [], |r| r.get(0))?;
+        if !sql.contains("AUTOINCREMENT") {
+            self.conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE feed_sources RENAME TO feed_sources_old;
+                 CREATE TABLE feed_sources (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+                   added_at INTEGER NOT NULL, fetched_at INTEGER, problem TEXT);
+                 INSERT INTO feed_sources SELECT id, url, name, added_at, fetched_at, problem FROM feed_sources_old;
+                 DROP TABLE feed_sources_old;
+                 COMMIT;",
+            )?;
+        }
         Ok(())
     }
 

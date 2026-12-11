@@ -1173,6 +1173,32 @@ fn act_a_source_removed_while_its_fetch_runs_adds_no_cards() {
 }
 
 #[test]
+fn act_a_source_replaced_while_its_fetch_runs_is_not_given_the_old_name_or_cards() {
+    let (d, mut s) = open("replaced-mid-fetch");
+    let id = s.add_source("https://wrong.example/rss", 1).unwrap();
+    drop(s);
+    let dir = d.clone();
+    let swapped = std::cell::Cell::new(false);
+    let seen = std::cell::RefCell::new(Vec::<String>::new());
+    let get = |u: &Url| {
+        seen.borrow_mut().push(u.to_string());
+        if !swapped.replace(true) {
+            let mut other = open_again(&dir);
+            other.remove_source(id).unwrap();
+            let new = other.add_source("https://right.example/rss", 2).unwrap();
+            assert_ne!(new, id, "a removed source's id must not be handed out again");
+        }
+        Ok(Response { status: 200, location: None, body: feed_xml("Wrong feed", &[(1, "Wrong article")]).into_bytes() })
+    };
+    refresh(&opener(&d), &get, &ZONE, at(10, 9), &AtomicBool::new(false)).unwrap();
+    let s = open_again(&d);
+    let sources = s.sources().unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_ne!(sources[0].name, "Wrong feed");
+    assert!(updates(&s).iter().all(|u| !u.title.contains("Wrong")), "no card from the removed source");
+}
+
+#[test]
 fn act_a_refused_address_is_one_plain_sentence() {
     let (_d, mut s) = open("plain-refusal");
     for (typed, said) in [

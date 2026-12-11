@@ -22,7 +22,7 @@ The prototype's Feed view shows `update` items made from public RSS and Atom fee
 ## How long text is kept
 
 - Excerpts go at 14 days, whatever the card's state, and when the item is purged.
-- A card's title and link stay in the encrypted store after it closes, like any item's, because nothing calls the 90-day purge yet. Open goes to the feed's own link, stored as written. The dedupe key is a SHA-256 of a normalised form of it (only `utm_` parameters removed; the rest of the query and the fragment stay, so two release notes that differ by fragment are two cards), so a purged row keeps no list of what was read.
+- A card's title and link stay in the encrypted store after it closes, like any item's, because nothing calls the 90-day purge yet. Open goes to the feed's own link, stored as the parsed address (a non-ASCII host becomes punycode, and the path and query are percent-encoded). The dedupe key is a SHA-256 of a normalised form of it (only `utm_` parameters removed; the rest of the query and the fragment stay, so two release notes that differ by fragment are two cards), so a purged row keeps no list of what was read.
 - A discussion's questions and replies are saved in chat history, as chat is. The article's text put in front of the first question is not.
 
 ## What stays the same
