@@ -1,7 +1,8 @@
 # Drop target, #286
 
 Shots of `shell/ui/main.html` in headless Chrome at 900 x 640 with a stubbed `__TAURI__` and made-up rows. They are
-not from the app bundle: macOS refused the window capture, and no permission was asked for. Dark mode is the same
+not from the app bundle: a drag over the window cannot be driven from a script, and macOS refused the window capture.
+A shot of the drop target in the real prototype app bundle is Shin's live check on #286 (Done when 3 and 5). Dark mode is the same
 page with the dark token block applied unconditionally. At rest the target is hidden (`display: none`).
 
 - `rest-light.png`: no drag.
