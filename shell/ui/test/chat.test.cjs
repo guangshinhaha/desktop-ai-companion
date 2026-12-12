@@ -19,11 +19,12 @@ class Node {
 }
 const fakeDoc = { createElement: (t) => new Node(t) };
 
-function setup({ send, attach } = {}) {
+function setup({ send, attach, tasks } = {}) {
   const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
   const calls = { send: [], expand: 0, attach: [] };
   const api = {
     expand: () => { calls.expand++; },
+    ...(tasks ? { tasks } : {}),
     send: send ? (c, m, on) => { calls.send.push({ c, m: JSON.parse(JSON.stringify(m)) }); return send(c, m, on); }
       : async (c, m, on) => { calls.send.push({ c, m: JSON.parse(JSON.stringify(m)) }); on("Dear "); on("colleague."); return { ok: true }; },
     attach: async (p) => { calls.attach.push(p); return attach ? attach(p) : { ok: true, name: "minutes.docx", text: "Item 1: budget. Action: Test Person." }; },
@@ -482,6 +483,57 @@ test("a drop refused while a to-do is saved does not come back after the next dr
   assert.doesNotMatch(t.ui.status.textContent, /Wait until/, "nothing is running now");
   assert.equal(await t.chat.drop(["/tmp/minutes.docx"]), true);
   assert.doesNotMatch(t.ui.status.textContent, /Wait until/, "and it does not return after the next drop");
+});
+
+test("a level chosen while the waiting document is sent, and that send fails, is not lost: the line says how to send it", async () => {
+  const { gate, release } = held();
+  const { chat, ui, calls } = setup({ send: async (c, m, on) => { if (c === "secret") { await gate; return above; } on("Summary."); return { ok: true }; } });
+  assert.equal(await chat.drop(["/tmp/minutes.docx"]), false); // no level: it waits
+  ui.select.value = "secret";
+  const sending = chat.classificationChanged();
+  ui.select.value = "official-open"; // lowered while that send is held
+  assert.equal(await chat.classificationChanged(), false);
+  release();
+  await sending;
+  assert.deepEqual(calls.send.map((s) => s.c), ["secret"], "nothing goes over the failure");
+  assert.equal(chat.state().pendingDoc, true);
+  assert.ok(ui.status.textContent.includes(DOC_HELD), "the officer is told the document has not gone and how to send it");
+});
+
+test("a drop refused during a reply keeps its line when the waiting document then goes", async () => {
+  const { gate, release } = held();
+  let n = 0;
+  const { chat, ui, calls } = setup({ send: async (c, m, on) => { n++; if (n === 1) return { ok: false, error: { message: "Could not send." } }; if (n === 2) await gate; on("Ok."); return { ok: true }; } });
+  ui.select.value = "official-open";
+  await chat.drop(["/tmp/minutes.docx"]); // the send fails: it waits
+  ui.input.value = "hi";
+  const reply = chat.ask();
+  ui.select.value = "personal";
+  await chat.classificationChanged(); // kept while the reply runs
+  assert.equal(await chat.drop(["/tmp/other.docx"]), false);
+  release();
+  await reply;
+  assert.equal(calls.send.length, 3, "the waiting document went after the reply");
+  assert.equal(calls.attach.length, 1, "the refused file was never read");
+  assert.ok(ui.status.textContent.includes(WAIT_DROP), "and the screen still says to drop the refused file again");
+});
+
+test("a drop that lands while a typed message looks up tasks: the typed message is told to wait, not swallowed", async () => {
+  const { gate, release } = held();
+  const { gate: readGate, release: readRelease } = held();
+  const { chat, ui, calls } = setup({ tasks: async () => { await gate; return []; }, attach: async () => { await readGate; return { ok: true, name: "minutes.docx", text: "Made-up." }; } });
+  ui.select.value = "official-open";
+  ui.input.value = "Draft a note to Test Person";
+  const asking = chat.ask();
+  const dropping = chat.drop(["/tmp/minutes.docx"]); // lands while tasks are looked up
+  release();
+  assert.equal(await asking, false);
+  assert.equal(ui.input.value, "Draft a note to Test Person", "the typed text is still in the box");
+  assert.ok(ui.status.textContent.length > 0, "and the window says why it did not go");
+  readRelease();
+  await dropping;
+  assert.equal(calls.send.length, 1, "only the document went");
+  assert.ok(/wait|finished/i.test(ui.status.textContent), "the wait line is still showing after the read");
 });
 
 test("a new drop clears a document still waiting", async () => {
