@@ -36,10 +36,23 @@ fn listen(app: &tauri::App<tauri::test::MockRuntime>, label: &str) -> Result<(),
 fn only_the_main_window_may_listen() {
     let app = mock_builder().build(companion_shell::context()).unwrap();
     assert_eq!(listen(&app, "main"), Ok(()), "the main window must be allowed to listen for a dropped file");
-    for other in ["canvas", "progress", "approval-1"] {
-        let r = listen(&app, other);
-        assert!(r.is_err(), "{other} must stay refused, got {r:?}");
+    // Every window the app builds (lib.rs: canvas, main, approval-N, task, review, listrun, progress).
+    for other in ["canvas", "progress", "approval-1", "task", "review", "listrun"] {
+        for (cmd, body) in other_calls(other) {
+            let r = call(&app, other, cmd, body);
+            assert!(r.as_ref().err().map_or(false, |e| e.contains("not allowed")), "{other}: {cmd} must stay refused, got {r:?}");
+        }
     }
+}
+
+// What a window with no grant must not reach: listening, emitting, closing, creating a window.
+fn other_calls(label: &str) -> Vec<(&'static str, serde_json::Value)> {
+    vec![
+        ("plugin:event|listen", serde_json::json!({ "event": "tauri://drag-drop", "target": { "kind": "WebviewWindow", "label": label }, "handler": 7 })),
+        ("plugin:event|emit", serde_json::json!({ "event": "x" })),
+        ("plugin:window|close", serde_json::json!({ "label": label })),
+        ("plugin:webview|create_webview_window", serde_json::json!({ "options": { "label": "evil", "url": "index.html" } })),
+    ]
 }
 
 // `core:default` would let the main page reach the app, window, webview and path APIs. The capability grants one
@@ -55,6 +68,10 @@ fn the_main_window_may_not_reach_anything_else() {
         ("plugin:window|title", serde_json::json!({ "label": "main" })),
         ("plugin:webview|webview_size", serde_json::json!({ "label": "main" })),
         ("plugin:path|resolve_directory", serde_json::json!({ "directory": 14 })),
+        ("plugin:event|emit", serde_json::json!({ "event": "x" })),
+        ("plugin:event|unlisten", serde_json::json!({ "event": "tauri://drag-drop", "eventId": 1 })),
+        ("plugin:window|close", serde_json::json!({ "label": "main" })),
+        ("plugin:webview|create_webview_window", serde_json::json!({ "options": { "label": "evil", "url": "index.html" } })),
     ];
     for (cmd, body) in calls {
         let r = call(&app, "main", cmd, body);

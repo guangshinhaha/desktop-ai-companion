@@ -34,7 +34,7 @@
   // What a dropped file answers when it cannot go ahead (#286). A drop is never met with silence.
   const WAIT_DROP = "Wait until I have finished, then drop the file again.";
   const WAIT_LEVEL = "Wait until I have finished. Your choice is kept, and the waiting document goes then.";
-  const DOC_HELD = "The waiting document has not gone. Drop it again to send it.";
+  const DOC_HELD = "The waiting document has not gone. Choose a level again, or drop it again, to send it.";
   const NO_PATHS = "I could not read what you dropped. Drop a .docx, .pdf or .txt file.";
   const ONE_AT_A_TIME = "Drop one document at a time.";
   const NO_LISTEN = "Dropping files does not work in this window right now.";
