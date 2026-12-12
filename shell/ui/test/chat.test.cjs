@@ -518,6 +518,36 @@ test("a drop refused during a reply keeps its line when the waiting document the
   assert.ok(ui.status.textContent.includes(WAIT_DROP), "and the screen still says to drop the refused file again");
 });
 
+test("a 'drop the file again' line from an earlier reply does not come back when a to-do add sends the waiting document", async () => {
+  const { gate, release } = held();
+  const { gate: addGate, release: addRelease } = held();
+  let n = 0;
+  const t = todos({
+    send: async (c, m, on) => { n++; if (n === 1) return { ok: false, error: { message: "Could not send." } }; if (n === 2) await gate; on("Ok."); return { ok: true }; },
+    reply: async () => { await addGate; return { added: 1 }; },
+  });
+  const { chat, ui } = t;
+  ui.select.value = "official-open";
+  await chat.drop(["/tmp/minutes.docx"]); // the send fails: the document waits
+  ui.input.value = "hi";
+  const reply = chat.ask();
+  await tick();
+  assert.equal(await chat.drop(["/tmp/other.docx"]), false); // refused while the reply runs: told to drop it again
+  release();
+  await reply;
+  assert.equal(chat.state().pendingDoc, true, "the document still waits");
+  await t.say("remind me Friday to send the return");
+  const adding = t.press("Add"); // a to-do add runs...
+  await tick();
+  ui.select.value = "restricted";
+  await chat.classificationChanged(); // ...and the officer picks a level meanwhile
+  addRelease();
+  await adding;
+  await tick();
+  assert.equal(chat.state().pendingDoc, false, "the waiting document went when the add finished");
+  assert.ok(!ui.status.textContent.includes(WAIT_DROP), `no drop was refused in this run: ${ui.status.textContent}`);
+});
+
 test("a drop that lands while a typed message looks up tasks: the typed message is told to wait, not swallowed", async () => {
   const { gate, release } = held();
   const { gate: readGate, release: readRelease } = held();
@@ -574,15 +604,15 @@ const at = (...a) => new Date(...a).getTime() / 1000;
 const all = (n) => [n, ...n.children.flatMap(all)];
 const tick = () => new Promise((r) => setImmediate(r));
 
-function todos({ reply, card, savedCard } = {}) {
+function todos({ reply, card, savedCard, send, attach } = {}) {
   const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
   const calls = { send: [], add: [], added: 0 };
   const sent = [];
   const api = {
     expand() {},
     tasks: async () => [],
-    send: async (c, m, on) => { calls.send.push(c); sent.push(m.at(-1).content); on("Sure."); return { ok: true }; },
-    attach: async () => ({ ok: true, name: "minutes.docx", text: "Made-up." }),
+    send: send || (async (c, m, on) => { calls.send.push(c); sent.push(m.at(-1).content); on("Sure."); return { ok: true }; }),
+    attach: attach || (async () => ({ ok: true, name: "minutes.docx", text: "Made-up." })),
     todoAdd: async (todo) => { calls.add.push({ ...todo }); return reply ? reply(todo, calls.add.length) : { added: calls.add.length }; },
   };
   const chat = createChat(fakeDoc, api, ui, { now: () => NOW, onTodoAdded: () => { calls.added++; }, ...(card ? { card, savedCard } : {}) });
