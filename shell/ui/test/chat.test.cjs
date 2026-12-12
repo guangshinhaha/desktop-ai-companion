@@ -788,3 +788,110 @@ test("bootOpts: a card that cannot be read is no card", async () => {
   assert.equal(main.savedCard, null);
   assert.equal(typeof main.card.set, "function");
 });
+
+// ---- the thinking orb (#269) ----
+
+/** A fake orb factory that records what chat does with each orb. */
+function orbs() {
+  const made = [];
+  const factory = (state, size) => {
+    const orb = { state, size, el: new Node("canvas"), on: false, starts: 0, stops: 0, start() { this.on = true; this.starts++; }, stop() { this.on = false; this.stops++; } };
+    orb.el.remove = () => { orb.removed = true; };
+    made.push(orb);
+    return orb;
+  };
+  return { made, factory };
+}
+
+function withOrb(send, factory) {
+  const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
+  const api = { expand() {}, send: async (c, m, on) => send(on, ui), attach: async () => ({ ok: true, name: "x", text: "x" }) };
+  const chat = createChat(fakeDoc, api, ui, factory ? { orb: factory } : {});
+  ui.select.value = "synthetic";
+  return { chat, ui };
+}
+
+test("the 64 px working orb is in the empty reply and running while a reply is pending, and stops on the first text", async () => {
+  const { made, factory } = orbs();
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const seen = [];
+  const { chat, ui } = withOrb(async (on) => {
+    const reply = () => ui.log.children[ui.log.children.length - 1];
+    seen.push(["pending", made[0].on, reply().children.includes(made[0].el), "data-pending" in reply().attrs]);
+    await gate;
+    on("Dear ");
+    seen.push(["first text", made[0].on]);
+    on("colleague.");
+    return { ok: true };
+  }, factory);
+  ui.input.value = "Draft a note";
+  const turn = chat.ask();
+  await tick();
+  release();
+  assert.equal(await turn, true);
+  assert.deepEqual([made.length, made[0].state, made[0].size], [1, "working", 64]);
+  assert.deepEqual(seen, [["pending", true, true, true], ["first text", false]]);
+  assert.equal(made[0].starts, 1);
+  assert.equal(made[0].on, false);
+  assert.equal(ui.log.children[1].textContent, "Dear colleague.");
+});
+
+test("the log is scrolled to the bottom again after the orb is added, so the orb is not cut off", async () => {
+  const { made, factory } = orbs();
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const { chat, ui } = withOrb(async () => { await gate; return { ok: true }; }, factory);
+  // scrollHeight grows by the orb's 64 px once its canvas is in the log
+  Object.defineProperty(ui.log, "scrollHeight", { get() { return 1000 + (made.length && !made[0].removed ? 64 : 0); } });
+  ui.input.value = "hello";
+  const turn = chat.ask();
+  await tick();
+  assert.equal(ui.log.scrollTop, 1064);
+  release();
+  await turn;
+});
+
+test("the orb is stopped and taken out of the reply after an error, a throw, and a reply with no text", async () => {
+  for (const send of [async () => ({ ok: false, error: { message: "Refused." } }), async () => { throw new Error("down"); }, async () => ({ ok: true })]) {
+    const { made, factory } = orbs();
+    const { chat, ui } = withOrb(send, factory);
+    ui.input.value = "hello";
+    await chat.ask();
+    assert.equal(made.length, 1);
+    assert.deepEqual([made[0].on, made[0].removed], [false, true]);
+  }
+});
+
+test("the same orb is not rebuilt by a streamed redraw: one orb per turn", async () => {
+  const { made, factory } = orbs();
+  const { chat, ui } = withOrb(async (on) => { on("a"); on("b"); on("c"); return { ok: true }; }, factory);
+  ui.input.value = "one";
+  await chat.ask();
+  ui.input.value = "two";
+  await chat.ask();
+  assert.equal(made.length, 2);
+  assert.ok(made.every((o) => o.starts === 1 && !o.on));
+});
+
+test("a reply never waits on the orb: a factory that throws, or an orb that will not start or stop, changes nothing", async () => {
+  const boom = () => { throw new Error("no canvas"); };
+  const stuck = () => ({ el: new Node("canvas"), start() { throw new Error("start"); }, stop() { throw new Error("stop"); } });
+  for (const factory of [boom, stuck, undefined]) {
+    const { chat, ui } = withOrb(async (on) => { on("Fine."); return { ok: true }; }, factory);
+    ui.input.value = "hi";
+    assert.equal(await chat.ask(), true);
+    assert.equal(ui.log.children[1].textContent, "Fine.");
+  }
+});
+
+test("an orb that will not start leaves no canvas in the reply", async () => {
+  const el = new Node("canvas");
+  let removed = 0;
+  el.remove = () => { removed += 1; };
+  const stuck = () => ({ el, start() { throw new Error("start"); }, stop() {} });
+  const { chat, ui } = withOrb(async () => ({ ok: true }), stuck);
+  ui.input.value = "hi";
+  await chat.ask();
+  assert.equal(removed, 1, "the canvas was taken out when start threw");
+});

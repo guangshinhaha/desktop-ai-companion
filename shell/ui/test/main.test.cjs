@@ -28,16 +28,18 @@ test("the main page has every element of the officer page and says it is the mai
 
 test("the main page does not load canvas.js, so Escape cannot call close_canvas", () => {
   assert.ok(!scripts(text("main.html")).includes("canvas.js"));
-  assert.deepEqual(scripts(text("main.html")), ["dates.js", "router.js", "today.js", "main.js", "panel.js", "chat.js"]);
+  assert.deepEqual(scripts(text("main.html")), ["dates.js", "router.js", "today.js", "main.js", "orb.js", "panel.js", "chat.js"]);
 });
 
 {
   const loaded = scripts(text("main.html"));
-  test(`no timers in the main window: ${loaded.join(", ")} have no setInterval, setTimeout or requestAnimationFrame`, () => {
+  test(`no timers in the main window: ${loaded.join(", ")} have no setInterval, setTimeout or requestAnimationFrame (orb.js may ask for animation frames, never timers)`, () => {
     assert.ok(loaded.length > 0);
     for (const f of loaded) {
       const src = text(f);
-      for (const timer of ["setInterval", "setTimeout", "requestAnimationFrame"]) assert.ok(!src.includes(timer), `${f} uses ${timer}`);
+      // The thinking orb (#269) is the one script that animates, and only while a reply is pending (orb.test.cjs).
+      const timers = f === "orb.js" ? ["setInterval", "setTimeout"] : ["setInterval", "setTimeout", "requestAnimationFrame"];
+      for (const timer of timers) assert.ok(!src.includes(timer), `${f} uses ${timer}`);
     }
   });
 }

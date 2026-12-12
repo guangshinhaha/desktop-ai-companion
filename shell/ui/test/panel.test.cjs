@@ -119,3 +119,38 @@ test("the list shows five rows at most, as text, with the count in words", () =>
   assert.equal(n.bar.attrs.max, "1");
   assert.equal(n.list.children.length, 0);
 });
+
+test("the 20 px orb is beside Working, runs only while working, and is put back after the status text is set (#269)", () => {
+  const n = { avatar: new Node("span"), status: new Node("p"), bar: new Node("progress"), count: new Node("p"), list: new Node("ul"), send: new Node("button") };
+  n.status.append = (...k) => { n.status.children.push(...k); };
+  const by = { "[data-panel] .avatar": n.avatar, "[data-panel-status]": n.status, "[data-panel-progress]": n.bar, "[data-panel-count]": n.count, "[data-panel-list]": n.list, "[data-send]": n.send };
+  const doc = { querySelector: (s) => by[s], createElement: (t) => new Node(t) };
+  n.avatar.attrs["data-mood"] = "idle";
+  const orb = { el: new Node("canvas"), on: false, start() { this.on = true; }, stop() { this.on = false; } };
+  const made = [];
+  const panel = createPanel(doc, () => NOW, (state, size, label) => { made.push([state, size, label]); return orb; });
+  assert.deepEqual(made, [["working", 20, "Working"]]);
+  assert.equal(orb.on, false, "nothing runs until a reply is pending");
+  panel.state("working");
+  assert.deepEqual([n.status.textContent, n.status.children, orb.on], ["Working", [orb.el], true]);
+  panel.state("working");
+  assert.deepEqual([n.status.children, orb.on], [[orb.el], true], "the same canvas is put back, not a second one");
+  panel.state("ready");
+  assert.deepEqual([n.status.textContent, n.status.children, orb.on], ["Ready", [], false]);
+});
+
+test("a panel whose orb cannot be made, started or stopped still shows the status", () => {
+  const { n, panel: plain } = page();
+  plain.state("working");
+  assert.equal(n.status.textContent, "Working");
+  const bad = { el: new Node("canvas"), start() { throw new Error("x"); }, stop() { throw new Error("y"); } };
+  for (const make of [() => { throw new Error("none"); }, () => bad]) {
+    const m = page();
+    const doc = { querySelector: (s) => ({ "[data-panel] .avatar": m.n.avatar, "[data-panel-status]": m.n.status, "[data-panel-progress]": m.n.bar, "[data-panel-count]": m.n.count, "[data-panel-list]": m.n.list, "[data-send]": m.n.send })[s], createElement: (t) => new Node(t) };
+    m.n.status.append = (...k) => { m.n.status.children.push(...k); };
+    const p = createPanel(doc, () => NOW, make);
+    p.state("working");
+    p.state("ready");
+    assert.equal(m.n.status.textContent, "Ready");
+  }
+});
