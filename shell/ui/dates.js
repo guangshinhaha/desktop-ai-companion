@@ -27,7 +27,9 @@
   const TRAILING = new RegExp(`(?<![\\p{L}\\p{N}'’/-])${WHEN}$`, "iu");
   const TRAILING_VAGUE = new RegExp(`(?<![\\p{L}\\p{N}'’/-])${WHEN}${VAGUE}$`, "iu");
   const AFTER_VAGUE = new RegExp(`^${VAGUE}`, "iu");
-  const APART = /^\s*(?:$|[,;:-](?!\s*(?:\d|or(?![\p{L}\p{N}])|an?(?![\p{L}\p{N}])))|to(?![\p{L}\p{N}])(?!\s*\d))/iu; // what follows is clearly not part of the time
+  const APART = /^\s*(?:$|[,;:-]|to(?![\p{L}\p{N}]))/iu; // what follows is clearly not part of the time
+  // Stricter, for the words after a time from now: a number, "or", "a" or "an" there may be more of the amount.
+  const APART_REL = /^\s*(?:$|[,;:-](?!\s*(?:\d|or(?![\p{L}\p{N}])|an?(?![\p{L}\p{N}])))|to(?![\p{L}\p{N}])(?!\s*\d))/iu;
 
   // A time from now: "in 20 minutes", "in an hour", "in half an hour". The vague forms ("in a bit")
   // are recognised only so they can be asked about, never guessed.
@@ -113,7 +115,7 @@
       // from it ("in 1 hour 30 minutes", "in an hour and a half"): ask, never guess.
       const atStart = remindMe && REL_LEADING.test(body);
       const left = rel.rest.replace(/[\s.,;:!-]+$/, "");
-      if (OTHER_WHEN.test(left) || ELSEWHERE.test(left) || TRAILING.test(left) || TRAILING_VAGUE.test(left) || (atStart && !APART.test(rel.rest))) {
+      if (OTHER_WHEN.test(left) || ELSEWHERE.test(left) || TRAILING.test(left) || TRAILING_VAGUE.test(left) || (atStart && !APART_REL.test(rel.rest))) {
         return asked(remindMe ? join(body) : body, false, false);
       }
       const title = remindMe ? join(rel.rest) : rel.rest.replace(/[\s,:;-]+$/, "").trim();

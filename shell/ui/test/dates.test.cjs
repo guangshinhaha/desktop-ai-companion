@@ -197,6 +197,19 @@ test("a leading time with words not clearly apart from it asks, never guesses (#
   }
 });
 
+test("a date with a vague time keeps the words after it as the title (#288 review)", () => {
+  const cases = [["remind me tomorrow morning, a call with Ben", "a call with Ben"],
+    ["remind me tomorrow morning, 2 copies to print", "2 copies to print"],
+    ["remind me tomorrow afternoon - 3 things to buy", "3 things to buy"],
+    ["remind me tomorrow at 3, an urgent call", "an urgent call"],
+    ["remind me tomorrow at 3 to 5 people", "5 people"]];
+  for (const [text, title] of cases) {
+    const p = parse(text);
+    assert.ok(p, text);
+    assert.equal(p.title, title, text);
+  }
+});
+
 test("a date and a relative time together: a date after 'remind me' wins, any other mix asks (#288 review)", () => {
   const fri9 = new Date(2026, 11, 4, 9, 0).getTime() / 1000;
   const fri15 = new Date(2026, 11, 4, 15, 0).getTime() / 1000;
