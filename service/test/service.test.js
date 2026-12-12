@@ -237,3 +237,166 @@ test("the chat files import only relative files under model-adapter/src and serv
   const names = [...seen].map((f) => path.basename(f));
   assert.ok(names.includes("chat-adapter.ts") && names.includes("propose.ts") && names.includes("adapter.ts"), names.join());
 });
+
+// ---- the own-key route (#168): this file plays the shell's side of the relay ----
+
+const ROUTE_A = { provider: "anthropic", model: "model-a" };
+const ROUTE_O = { provider: "openai", model: "model-o" };
+const withRoute = (id, route, classification = "synthetic", content = "hello") => ({ id, method: "chat", params: { classification, route, messages: [{ role: "user", content }] } });
+const A_OK = [
+  'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi "}}',
+  'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"there"}}',
+  'data: {"type":"message_stop"}',
+];
+const O_OK = [
+  'data: {"choices":[{"delta":{"content":"Hi "}}]}',
+  'data: {"choices":[{"delta":{"content":"there"},"finish_reason":"stop"}]}',
+  "data: [DONE]",
+];
+const answer = (s, id, lines, { status = 200, end = true } = {}) => {
+  s.send({ id, call: { status } });
+  for (const data of lines) s.send({ id, call: { data } });
+  s.send({ id, call: end ? { end: true } : { failed: true } });
+};
+const texts = (out, id) => out.filter((l) => l.id === id && "text" in l).map((l) => l.text).join("");
+
+test("own key: both providers send one call frame, then stream the relayed text and finish", async () => {
+  for (const [route, lines, shape] of [[ROUTE_A, A_OK, "anthropic"], [ROUTE_O, O_OK, "openai"]]) {
+    const s = run();
+    s.send(withRoute(1, route));
+    await s.lines(1);
+    const call = s.out[0];
+    assert.equal(call.id, 1);
+    assert.deepEqual(Object.keys(call), ["id", "call"]);
+    assert.equal(call.call.body.model, route.model);
+    assert.equal(call.call.body.stream, true);
+    assert.equal("max_tokens" in call.call.body, shape === "anthropic");
+    assert.ok(JSON.stringify(call).indexOf("key") < 0 && !/https?:/.test(JSON.stringify(call)), "no key and no URL in a call frame");
+    answer(s, 1, lines);
+    const out = await s.lines(s.out.findIndex((l) => l.done) + 1 || 4).catch(() => s.out);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(texts(s.out, 1), "Hi there", shape);
+    assert.deepEqual(s.out.at(-1), { id: 1, done: true });
+    s.child.stdin.end();
+    assert.equal((await s.waitExit()).code, 0);
+    void out;
+  }
+});
+
+test("own key: a level above the gate is refused before any call frame, and recovery stays off this route", async () => {
+  const s = run();
+  s.send(withRoute(1, ROUTE_A, "official-open"));
+  s.send(withRoute(2, ROUTE_O, "no-such-level"));
+  s.send({ id: 3, method: "recover", params: { route: ROUTE_A } });
+  await s.lines(3);
+  assert.deepEqual(s.out, [
+    { id: 1, error: { kind: "above_ceiling" } },
+    { id: 2, error: { kind: "above_ceiling" } },
+    { id: 3, error: { kind: "not_on_this_route" } },
+  ]);
+  s.child.stdin.end();
+  assert.equal((await s.waitExit()).code, 0);
+});
+
+test("own key: a route that is not well formed is bad_request with no call frame", async () => {
+  const s = run();
+  const bad = [{ provider: "other", model: "m" }, { provider: "openai" }, { provider: "openai", model: "" }, { provider: "openai", model: "m", base_url: "x" }, "x", null, []];
+  bad.forEach((r, i) => s.send(withRoute(i + 1, r)));
+  await s.lines(bad.length);
+  assert.deepEqual(s.out, bad.map((_, i) => ({ id: i + 1, error: { kind: "bad_request" } })));
+  s.child.stdin.end();
+  assert.equal((await s.waitExit()).code, 0);
+});
+
+test("own key: trailing relay lines after a finished or a failed turn are dropped, and the next chat works", async () => {
+  const s = run();
+  s.send(withRoute(1, ROUTE_A));
+  await s.lines(1);
+  // The reply is complete at message_stop; the shell is still sending lines and `end`.
+  answer(s, 1, [...A_OK, 'data: {"type":"ping"}', "event: more"]);
+  s.send(withRoute(2, ROUTE_O));
+  await s.lines(s.out.length + 1).catch(() => {});
+  while (!s.out.some((l) => l.id === 2 && l.call)) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(texts(s.out, 1), "Hi there");
+  // Turn 2 fails: the provider answered 401, and the shell's trailing `failed` frame arrives late.
+  s.send({ id: 2, call: { status: 401 } });
+  s.send({ id: 2, call: { failed: true } });
+  s.send({ id: 2, call: { data: "late" } });
+  s.send(chat(3, "synthetic"));
+  while (!s.out.some((l) => l.id === 3 && l.done)) await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(s.out.filter((l) => l.id === 2), [{ id: 2, call: { body: s.out.find((l) => l.id === 2).call.body } }, { id: 2, error: { kind: "route_failed" } }]);
+  assert.equal(texts(s.out, 3), SENTENCE);
+  s.child.stdin.end();
+  assert.deepEqual(await s.waitExit(), { code: 0, signal: null });
+});
+
+test("own key: a truncated reply, a failed relay and a non-200 status each end the turn with route_failed", async () => {
+  const s = run();
+  s.send(withRoute(1, ROUTE_A));
+  await s.lines(1);
+  answer(s, 1, A_OK.slice(0, 1)); // ends before message_stop
+  s.send(withRoute(2, ROUTE_O));
+  while (!s.out.some((l) => l.id === 2 && l.call)) await new Promise((r) => setTimeout(r, 5));
+  answer(s, 2, O_OK.slice(0, 1), { end: false });
+  s.send(withRoute(3, ROUTE_O));
+  while (!s.out.some((l) => l.id === 3 && l.call)) await new Promise((r) => setTimeout(r, 5));
+  answer(s, 3, [], { status: 500 });
+  s.send(chat(4, "synthetic"));
+  while (!s.out.some((l) => l.id === 4 && l.done)) await new Promise((r) => setTimeout(r, 5));
+  for (const id of [1, 2, 3]) assert.deepEqual(s.out.filter((l) => l.id === id).at(-1), { id, error: { kind: "route_failed" } }, String(id));
+  s.child.stdin.end();
+  assert.equal((await s.waitExit()).code, 0);
+});
+
+test("own key: a relay frame that is out of place ends the process, as a bad line does", async () => {
+  const s = run();
+  s.send(withRoute(1, ROUTE_A));
+  await s.lines(1);
+  s.send({ id: 7, call: { status: 200 } }); // not this turn's id
+  assert.deepEqual(await s.waitExit(), { code: 1, signal: null });
+  assert.deepEqual(s.out.at(-1), { id: null, error: { kind: "bad_request" } });
+  const t = run();
+  t.send({ id: 5, call: { status: 200 } }); // no turn has run: nothing to drop it for
+  assert.deepEqual(await t.waitExit(), { code: 1, signal: null });
+  const u = run();
+  u.send(withRoute(1, ROUTE_A));
+  await u.lines(1);
+  u.send({ id: 1, call: { status: 200 } });
+  u.send({ id: 1, call: { oops: true } });
+  assert.deepEqual(await u.waitExit(), { code: 1, signal: null });
+});
+
+test("own key: stdin ending during an open call fails the turn, logs it, and exits 0", async () => {
+  const s = run();
+  let err = "";
+  s.child.stderr.on("data", (d) => { err += d; });
+  s.send(withRoute(1, ROUTE_A, "personal", "made-up-secret-words"));
+  await s.lines(1);
+  s.child.stdin.end();
+  assert.deepEqual(await s.waitExit(), { code: 0, signal: null });
+  assert.deepEqual(s.out.at(-1), { id: 1, error: { kind: "route_failed" } });
+  assert.match(err, /"route":"own-key"/);
+  assert.match(err, /"model":"model-a"/);
+  assert.ok(!err.includes("made-up-secret-words"));
+});
+
+test("own key: the idle clock waits for a turn that is still open", async () => {
+  const s = run(["--idle-ms=150"]);
+  s.send(withRoute(1, ROUTE_A));
+  await s.lines(1);
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(s.child.exitCode, null, "still alive while the call is open");
+  answer(s, 1, A_OK);
+  await s.waitExit(); // now idle
+  assert.equal(texts(s.out, 1), "Hi there");
+});
+
+test("own key: a request with no route still gets the mock", async () => {
+  const s = run();
+  s.send(chat(1, "personal"));
+  while (!s.out.some((l) => l.done)) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(texts(s.out, 1), SENTENCE);
+  assert.ok(!s.out.some((l) => l.call));
+  s.child.stdin.end();
+  await s.waitExit();
+});

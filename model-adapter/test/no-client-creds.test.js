@@ -29,6 +29,14 @@ const FORBIDDEN = [
   /x-api-key/i, /anthropic-version/i,
 ];
 
+// Decision 0009 puts Anthropic's address and its two header names in the shell (#168), which holds the user's own
+// key and sends the request. One file, exactly four patterns: the same text in any other file, and any other
+// pattern in this one, still fails. Loosening this list needs Shin.
+const EXEMPT_PATTERNS = ["api\\.anthropic\\.com", "\\/v1\\/messages\\b", "x-api-key", "anthropic-version"];
+export const EXEMPT = new Map([
+  ["shell/src-tauri/src/own_key.rs", new Set(FORBIDDEN.filter((re) => EXEMPT_PATTERNS.includes(re.source)).map(String))],
+]);
+
 /** Views of a file's text: raw (NULs dropped so UTF-16 reads as ASCII), string concatenations joined, base64 tokens decoded. */
 export function views(buf) {
   const raw = buf.toString("latin1").replace(/\0/g, "");
@@ -43,10 +51,10 @@ export function views(buf) {
   return [raw, joined, ...decoded];
 }
 
-export function scan(input) {
+export function scan(input, exempt = new Set()) {
   const buf = Buffer.isBuffer(input) ? input : Buffer.from(input, "utf8");
   const hits = new Set();
-  for (const v of views(buf)) for (const re of FORBIDDEN) if (re.test(v)) hits.add(String(re));
+  for (const v of views(buf)) for (const re of FORBIDDEN) if (!exempt.has(String(re)) && re.test(v)) hits.add(String(re));
   return [...hits];
 }
 
@@ -57,7 +65,7 @@ export function listFiles(repo, dirs) {
 }
 
 /** Returns problems: forbidden content, plus anything we could not read with confidence. */
-export function check(repo, dirs) {
+export function check(repo, dirs, exemptions = EXEMPT) {
   const problems = [];
   let scanned = 0;
   for (const rel of listFiles(repo, dirs)) {
@@ -68,7 +76,7 @@ export function check(repo, dirs) {
     if (!st.isFile()) continue;
     if (st.size > MAX_BYTES) { problems.push(`${rel}: ${st.size} bytes is over the ${MAX_BYTES} scan limit`); continue; }
     scanned++;
-    for (const h of scan(fs.readFileSync(p))) problems.push(`${rel}: ${h}`);
+    for (const h of scan(fs.readFileSync(p), exemptions.get(rel))) problems.push(`${rel}: ${h}`);
   }
   return { problems, scanned };
 }
@@ -119,5 +127,36 @@ test("the walker sees files in gen/dist/anywhere, UTF-16 and NUL files, and flag
   const text = problems.join("\n");
   for (const f of ["gen/a.swift", "dist/b.js", "u16.swift", "nul.swift", "link.swift", "big.bin"]) assert.ok(text.includes(f), f + " flagged:\n" + text);
   assert.ok(!text.includes("ok.swift:"), "clean file not flagged");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("the exemption is one file and four patterns, each of which exists in the forbidden list", () => {
+  assert.deepEqual([...EXEMPT.keys()], ["shell/src-tauri/src/own_key.rs"]);
+  const set = EXEMPT.get("shell/src-tauri/src/own_key.rs");
+  assert.equal(set.size, 4);
+  for (const src of set) assert.ok(FORBIDDEN.some((re) => String(re) === src), `${src} is a real pattern`);
+  assert.ok(scan('"https://api.anthropic.com/v1/messages"', set).length === 0, "the four are let through there");
+  assert.ok(scan('"x-api-key" "anthropic-version"', set).length === 0);
+  assert.ok(scan('"https://api.anthropic.com/v1/messages" "x-api-key"').length >= 3, "and not elsewhere");
+  // Any other pattern in that file still fails.
+  for (const other of ['"https://api.openai.com/v1"', '"https://api.openai.com/v1/chat/completions"', 'let k = "OPENAI_API_KEY"', "sk-" + "ant-api03-abcdefghij", "https://api.groq.com", "bedrock-runtime.us-east-1.amazonaws.com"]) {
+    assert.ok(scan(other, set).length > 0, other);
+  }
+});
+
+test("the same four patterns in any file but the exempt one fail, and so does the exempt path in another folder", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "creds-ex-"));
+  const git = (...a) => execFileSync("git", a, { cwd: dir, stdio: "pipe" });
+  git("init", "-q");
+  const put = (rel, data) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), data); };
+  const text = 'url = "https://api.anthropic.com/v1/messages"; h = "x-api-key"; v = "anthropic-version"';
+  put("shell/src-tauri/src/own_key.rs", text);
+  put("shell/src-tauri/src/own_key_prompt.rs", text);
+  put("shell/src-tauri/src/other.rs", text);
+  put("shell/other/src-tauri/src/own_key.rs", text);
+  put("shell/ok.rs", "let a = 1");
+  const { problems } = check(dir, ["shell"]);
+  const files = new Set(problems.map((p) => p.split(":")[0]));
+  assert.deepEqual([...files].sort(), ["shell/other/src-tauri/src/own_key.rs", "shell/src-tauri/src/other.rs", "shell/src-tauri/src/own_key_prompt.rs"]);
   fs.rmSync(dir, { recursive: true, force: true });
 });

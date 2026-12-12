@@ -13,6 +13,10 @@ pub mod listrun;
 pub mod progress;
 pub mod recording;
 pub mod notes;
+#[cfg(feature = "own-key")]
+pub mod own_key;
+#[cfg(all(feature = "own-key", target_os = "macos"))]
+pub mod own_key_prompt;
 pub mod reuse;
 pub mod review;
 pub mod router;
@@ -181,7 +185,13 @@ async fn chat_send(
         #[cfg(feature = "prototype")]
         let service = {
             static SERVICE: std::sync::OnceLock<service::StdioService> = std::sync::OnceLock::new();
-            SERVICE.get_or_init(service::StdioService::prototype)
+            SERVICE.get_or_init(|| {
+                let svc = service::StdioService::prototype();
+                // Only here does chat get the vault: `prototype()` has none, so tests never read the keychain.
+                #[cfg(feature = "own-key")]
+                let svc = svc.with_vault(own_key::Vault::app());
+                svc
+            })
         };
         #[cfg(not(feature = "prototype"))]
         let service = &chat::HttpService::from_env().map_err(|e| e.to_json())?;
@@ -195,6 +205,59 @@ async fn chat_send(
     })
     .await
     .map_err(|_| chat::SendError::ReplyFailed.to_json())?
+}
+
+/// "Model key..." (#168). The native prompt runs on the main thread. A refused entry says why and asks again, and a
+/// saved one goes to the keychain on a worker thread, so a keychain prompt cannot freeze the app.
+#[cfg(feature = "own-key")]
+fn model_key_prompt(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+        let mut again: Option<own_key_prompt::Typed> = None;
+        loop {
+            let Some(t) = own_key_prompt::ask(mtm, again.as_ref()) else { return };
+            match own_key::OwnKey::parse(t.provider, &t.base_url, &t.model, &t.key) {
+                Ok(key) => {
+                    let h = handle.clone();
+                    std::thread::spawn(move || {
+                        let saved = own_key::Vault::app().set(key).is_ok();
+                        let _ = h.run_on_main_thread(move || {
+                            if let Some(mtm) = objc2::MainThreadMarker::new() {
+                                if saved {
+                                    own_key_prompt::notice(mtm, "Key saved", "Chat now uses your key. Use made-up data only.");
+                                } else {
+                                    own_key_prompt::notice(mtm, "Key not saved", "The keychain did not keep it. If you saved a key before, chat still uses that one. If not, chat gives the mock reply.");
+                                }
+                            }
+                        });
+                    });
+                    return;
+                }
+                Err(e) => {
+                    own_key_prompt::notice(mtm, "Not saved", e.plain());
+                    again = Some(own_key_prompt::Typed { key: String::new(), ..t });
+                }
+            }
+        }
+    });
+}
+
+/// "Remove key" (#168). The delete runs off the main thread, so an open keychain prompt cannot freeze the app.
+#[cfg(feature = "own-key")]
+fn model_key_remove(app: &AppHandle) {
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let removed = own_key::Vault::app().remove().is_ok();
+        let _ = handle.run_on_main_thread(move || {
+            let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+            if removed {
+                own_key_prompt::notice(mtm, "Key removed", "Chat is back to the mock reply. If you no longer need the key, revoke it at the provider.");
+            } else {
+                own_key_prompt::notice(mtm, "Key still there", "The keychain would not delete it, so the key may still be there and chat may still use it.");
+            }
+        });
+    });
 }
 
 /// Which build this is and the classification levels it offers, so the canvas shows the right ones (#219).
@@ -1189,6 +1252,15 @@ pub fn run() {
             let notes = tauri::menu::MenuItem::with_id(app, "notes", "Task notes", true, None::<&str>)?;
             // The way back to a review whose window was closed: no new recording starts until it ends.
             let review = tauri::menu::MenuItem::with_id(app, "review", "Review recording", true, None::<&str>)?;
+            // The user's own model key (#168): entered and removed only from these two items, never from the web view.
+            #[cfg(feature = "own-key")]
+            let (set_key, remove_key) = (
+                tauri::menu::MenuItem::with_id(app, "model_key", "Model key...", true, None::<&str>)?,
+                tauri::menu::MenuItem::with_id(app, "remove_key", "Remove key", true, None::<&str>)?,
+            );
+            #[cfg(feature = "own-key")]
+            let menu = tauri::menu::Menu::with_items(app, &[&review, &list, &notes, &set_key, &remove_key, &quit])?;
+            #[cfg(not(feature = "own-key"))]
             let menu = tauri::menu::Menu::with_items(app, &[&review, &list, &notes, &quit])?;
             TrayIconBuilder::new()
                 .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?)
@@ -1205,6 +1277,12 @@ pub fn run() {
                         open_listrun_window(app);
                     } else if e.id() == "notes" {
                         open_task_window(app);
+                    } else if e.id() == "model_key" {
+                        #[cfg(feature = "own-key")]
+                        model_key_prompt(app);
+                    } else if e.id() == "remove_key" {
+                        #[cfg(feature = "own-key")]
+                        model_key_remove(app);
                     }
                 })
                 .on_tray_icon_event(|tray, e| {

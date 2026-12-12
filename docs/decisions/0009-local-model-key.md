@@ -62,3 +62,27 @@ If the key leaks, the cost is spend and access on that account. Use a key made o
 - The model adapter still checks and shapes every call. It no longer holds the route's credential in the prototype. It does in the later service.
 - M4 moves the background process to a hosted service. This record does not cover a key held there. #186 does.
 - Bringing your own key for other users, and signing in with a provider account, stay undecided.
+
+## Addendum, 11 Dec 2026 (#168)
+
+What the build settled, where the text above is out of date or silent:
+
+- **The model name is stored with the key.** A request needs one and nothing above says where it comes from. The prompt asks for it and there is no default, so no stale name is baked in.
+- **The shell checks the body.** "The shell sends the body as it is" is no longer true. The shell sends only an allowlisted body (TD 3.3): any other field is refused, not dropped, and `tools` is not on the list at all, so no provider-side tool, search or `mcp_servers` goes out. The model must equal the stored one, because some providers turn on search by model name. This does not stop the background process from sending the wrong class of data (item 8) or spending on the account; the first bullet under "What this does not protect against" stands.
+- **Only a 200 body is relayed.** For any other status the process gets the number and nothing else, because providers quote part of a bad key in a 401 body.
+- **A keychain error is not "no key".** A denied prompt or locked keychain ends the turn with its own message. It is never answered with the mock, so the user is never told a mock reply came from their model.
+- **The check for the client-credential scanner is narrowed for one file.** `model-adapter/test/no-client-creds.test.js` forbids Anthropic's address and its two header names anywhere in `shell/`. The shell now holds them, so exactly `shell/src-tauri/src/own_key.rs` is exempt, for exactly those four patterns. This loosens a check, so it waits for Shin.
+
+### Real Mac findings (Shin fills this in before the PR merges)
+
+Steps are in the PR description. Use a made-up key, OpenAI-compatible, base URL `https://example.invalid/v1`, model `none`, from `scripts/bundle-app.sh --own-key`.
+
+| Step | Question | Finding |
+|---|---|---|
+| a | Chat with no key gives the mock. Does the "Model key..." prompt show, and does Cmd+V paste into it? | |
+| b | Chat with the key gives the "Could not reach the model provider" message. Any keychain prompt? | |
+| c | Quit and reopen, then send. Does macOS ask again? | |
+| d | Rebuild the bundle, then send. Does it ask again, and what does Deny show? | |
+| e | `security find-generic-password -s sg.gov.grl.companion.prototype.model-key` without `-w`: is the key, URL or model visible? | |
+| f | The same with `-w`: does macOS ask first, and what does Deny do? | |
+| g | "Remove key", then send: the mock? | |
