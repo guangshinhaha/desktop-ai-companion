@@ -348,6 +348,7 @@
       const inputs = {};
       task.inputs.forEach((inp, i) => { inputs[inp.name] = values[i]; });
       busy = true;
+      kept = null; // a line an earlier turn put back is not this run's
       state("working");
       let r;
       try {
@@ -518,6 +519,7 @@
         return false;
       }
       busy = true;
+      kept = null; // a line an earlier turn put back is not this run's
       say("");
       let r;
       try {
