@@ -61,3 +61,5 @@ strip = true
 
 [dev-dependencies]
 tiny_http = "0.12.0"
+# The mock runtime, for the permission test (#286): what each window may call.
+tauri = { version = "2", features = ["test"] }

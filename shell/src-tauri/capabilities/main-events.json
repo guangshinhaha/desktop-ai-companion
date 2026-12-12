@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-events",
+  "description": "The main window may listen for events, so it hears a file dropped on it (#286). Nothing else, and no other window.",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen"]
+}
