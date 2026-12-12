@@ -832,3 +832,14 @@ test("a reply never waits on the orb: a factory that throws, or an orb that will
     assert.equal(ui.log.children[1].textContent, "Fine.");
   }
 });
+
+test("an orb that will not start leaves no canvas in the reply", async () => {
+  const el = new Node("canvas");
+  let removed = 0;
+  el.remove = () => { removed += 1; };
+  const stuck = () => ({ el, start() { throw new Error("start"); }, stop() {} });
+  const { chat, ui } = withOrb(async () => ({ ok: true }), stuck);
+  ui.input.value = "hi";
+  await chat.ask();
+  assert.equal(removed, 1, "the canvas was taken out when start threw");
+});

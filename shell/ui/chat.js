@@ -152,13 +152,19 @@
     /** Puts a started 64 px "working" orb in `node`, or returns null: no orb here, or it failed. Never throws. */
     function startOrb(node) {
       if (!opts.orb) return null;
+      let orb = null;
       try {
-        const orb = opts.orb("working", 64);
+        orb = opts.orb("working", 64);
         node.append(orb.el);
         ui.log.scrollTop = ui.log.scrollHeight; // the orb makes the reply 64 px taller after draw() scrolled; keep it in view
         orb.start();
         return orb;
       } catch (e) {
+        try {
+          if (orb && orb.el && typeof orb.el.remove === "function") orb.el.remove(); // do not leave a still canvas in the reply
+        } catch (e2) {
+          // nothing more to do
+        }
         return null;
       }
     }
