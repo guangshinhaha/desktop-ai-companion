@@ -342,7 +342,7 @@ test("a level picked while a to-do is saved and a document waits: the document g
   assert.equal(t.chat.state().pendingDoc, false);
 });
 
-const DOC_HELD = "The waiting document has not gone. Drop it again to send it.";
+const DOC_HELD = "The waiting document has not gone. Choose a level again, or drop it again, to send it.";
 
 test("a to-do save that fails keeps its error, and the waiting document does not go over it", async () => {
   const { gate, release } = held();
@@ -378,6 +378,26 @@ test("a reply that fails keeps its error, and the waiting document does not go o
   assert.ok(ui.status.textContent.includes(DOC_HELD));
   assert.equal(calls.send.length, 2, "the document did not go again");
   assert.equal(ui.status.textContent.includes(WAIT_LEVEL), false, "it no longer says the document goes");
+});
+
+test("after a failed reply the line is true: choosing a level again does send the waiting document", async () => {
+  const { gate, release } = held();
+  let n = 0;
+  const { chat, ui, calls } = setup({ send: async (c, m, on) => { n++; if (n === 1) return { ok: false, error: { message: "Could not send." } }; if (n === 2) { await gate; return { ok: false, error: { message: "REPLY FAILED" } }; } on("Ok."); return { ok: true }; } });
+  ui.select.value = "official-open";
+  await chat.drop(["/tmp/minutes.docx"]);
+  ui.input.value = "hi";
+  const reply = chat.ask();
+  ui.select.value = "personal";
+  await chat.classificationChanged();
+  release();
+  await reply;
+  assert.ok(ui.status.textContent.includes("Choose a level again"), "the line says a level choice sends it");
+  assert.equal(calls.send.length, 2);
+  ui.select.value = "official-open";
+  await chat.classificationChanged();
+  assert.equal(calls.send.length, 3, "the level choice sent the document, as the line says");
+  assert.equal(chat.state().pendingDoc, false);
 });
 
 test("a reply that succeeds clears the box before the waiting document goes, so what is typed meanwhile stays", async () => {
