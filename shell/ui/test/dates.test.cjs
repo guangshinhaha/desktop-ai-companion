@@ -189,7 +189,8 @@ test("a vague or zero time from now asks and does not guess", () => {
 
 test("a leading time with words not clearly apart from it asks, never guesses (#288 review)", () => {
   for (const text of ["remind me in 1 hour 30 minutes to test", "remind me in an hour and a half to test",
-    "remind me in 2 hours and 15 minutes to test", "remind me in an hour or two to test", "remind me in 2 hours' time to test"]) {
+    "remind me in 2 hours and 15 minutes to test", "remind me in an hour or two to test", "remind me in 2 hours' time to test",
+    "remind me in 1 hour, 30 minutes to test", "remind me in 2 hours to 3 hours to test"]) {
     const p = parse(text);
     assert.ok(p, text);
     assert.deepEqual([p.due, p.recognised, p.needsTime], [null, false, false], text);

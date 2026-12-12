@@ -27,7 +27,7 @@
   const TRAILING = new RegExp(`(?<![\\p{L}\\p{N}'’/-])${WHEN}$`, "iu");
   const TRAILING_VAGUE = new RegExp(`(?<![\\p{L}\\p{N}'’/-])${WHEN}${VAGUE}$`, "iu");
   const AFTER_VAGUE = new RegExp(`^${VAGUE}`, "iu");
-  const APART = /^\s*(?:$|[,;:-]|to(?![\p{L}\p{N}]))/iu; // what follows is clearly not part of the time
+  const APART = /^\s*(?:$|[,;:-](?!\s*(?:\d|or(?![\p{L}\p{N}])|an?(?![\p{L}\p{N}])))|to(?![\p{L}\p{N}])(?!\s*\d))/iu; // what follows is clearly not part of the time
 
   // A time from now: "in 20 minutes", "in an hour", "in half an hour". The vague forms ("in a bit")
   // are recognised only so they can be asked about, never guessed.
