@@ -51,6 +51,14 @@ test("each request is a to-do, chat or a recorded task (#163)", () => {
   assert.equal(R.route("remind me Friday to send the return", NAMED, NOW).todo.title, "send the return");
 });
 
+test("a time from now is a to-do, with or without 'remind me' (#288)", () => {
+  for (const t of ["test reminder in 2 minutes", "remind me to test in 2 minutes", "call mum in an hour"]) {
+    const r = R.route(t, NAMED, NOW);
+    assert.deepEqual([r.path, r.todo.needsTime, r.todo.due - Math.floor(NOW.getTime() / 1000) > 0], ["todo", false, true], t);
+  }
+  assert.equal(R.route("test reminder in 2 minutes", NAMED, NOW).todo.title, "test reminder");
+});
+
 test("chat requests that end in a date go to chat; a line ending in a bare hour stays local (#163)", () => {
   for (const t of ["look up the weather for tomorrow", "help me plan tomorrow", "see you tomorrow", "tell me about today"]) {
     assert.equal(R.route(t, NAMED, NOW).path, "chat", t);

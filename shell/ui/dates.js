@@ -20,11 +20,26 @@
   const VAGUE = `,?\\s+(?:${HOUR}|${PART})(?![\\p{L}\\p{N}])`;
   // The same said away from the date, where only wording that is plainly a time counts.
   const ELSEWHERE = new RegExp(`(?<![\\p{L}\\p{N}])(?:${TIME}|at\\s+\\d{1,4}(?:\\.\\d{2})?|in\\s+the\\s+(?:morning|afternoon|evening|night)|at\\s+(?:noon|midday|midnight|lunch\\s?time))(?![\\p{L}\\p{N}])`, "iu");
+  // Another day or time anywhere in the words around a relative time: then there are two times to
+  // choose from, so the officer is asked.
+  const OTHER_WHEN = new RegExp(`(?<![\\p{L}\\p{N}'’/-])(?:${DATE}|tonight|this\\s+(?:morning|afternoon|evening))(?![\\p{L}\\p{N}'’/-])`, "iu");
   const LEADING = new RegExp(`^${WHEN}`, "iu");
   const TRAILING = new RegExp(`(?<![\\p{L}\\p{N}'’/-])${WHEN}$`, "iu");
   const TRAILING_VAGUE = new RegExp(`(?<![\\p{L}\\p{N}'’/-])${WHEN}${VAGUE}$`, "iu");
   const AFTER_VAGUE = new RegExp(`^${VAGUE}`, "iu");
   const APART = /^\s*(?:$|[,;:-]|to(?![\p{L}\p{N}]))/iu; // what follows is clearly not part of the time
+  // Stricter, for the words after a time from now: a number, "or", "a" or "an" there may be more of the amount.
+  const APART_REL = /^\s*(?:$|[,;:-](?!\s*(?:\d|or(?![\p{L}\p{N}])|an?(?![\p{L}\p{N}])))|to(?![\p{L}\p{N}])(?!\s*\d))/iu;
+
+  // A time from now: "in 20 minutes", "in an hour", "in half an hour". The vague forms ("in a bit")
+  // are recognised only so they can be asked about, never guessed.
+  const AMOUNT = "(?:(?<n>\\d{1,4})\\s*|(?<one>an?)\\s+|(?<half>half\\s+an?)\\s+)";
+  const UNIT = "(?<unit>minutes?|mins?|hours?|hrs?|h)";
+  const RELATIVE = `in\\s+${AMOUNT}${UNIT}(?![\\p{L}\\p{N}])`;
+  const RELATIVE_VAGUE = "in\\s+(?:a\\s+(?:bit|while|moment|short\\s+while)|a\\s+(?:few|couple\\s+of)\\s+(?:minutes?|hours?)|(?:a\\s+)?(?:few|couple\\s+of)\\s+(?:minutes?|hours?))(?![\\p{L}\\p{N}])";
+  const REL = `(?:${RELATIVE}|(?<vague>${RELATIVE_VAGUE}))`;
+  const REL_LEADING = new RegExp(`^${REL}`, "iu");
+  const REL_TRAILING = new RegExp(`(?<![\\p{L}\\p{N}'’/-])${REL}$`, "iu");
 
   const REMIND = /^remind\s+me(?![\p{L}\p{N}])/iu;
   const QUESTION = /^(what|when|which|who|how|why|is|are|do|does|can|could|will)(?![\p{L}\p{N}])/iu;
@@ -48,6 +63,23 @@
       return d.getMonth() === month && d.getDate() === day && d >= midnight(now) ? d : null;
     };
     return year ? on(Number(year[0])) : on(now.getFullYear()) || on(now.getFullYear() + 1);
+  }
+
+  /**
+   * A relative time in `body`, at the start (only after "remind me") or the end: { rest, secs }, with
+   * `secs` null when it is too vague to use. A zero or half-minute amount is vague too.
+   */
+  function relativeOf(body, atStart) {
+    const m = (atStart && REL_LEADING.exec(body)) || REL_TRAILING.exec(body);
+    if (!m) return null;
+    const rest = m.index === 0 ? body.slice(m[0].length) : body.slice(0, m.index);
+    const g = m.groups;
+    if (g.vague) return { rest, secs: null };
+    const hour = /^h/i.test(g.unit);
+    let amount = g.n !== undefined ? Number(g.n) : g.half ? 0.5 : 1;
+    if (g.half && !hour) amount = 0;
+    const secs = Math.round(amount * (hour ? 3600 : 60));
+    return { rest, secs: secs > 0 ? secs : null };
   }
 
   function clock(text) {
@@ -75,6 +107,22 @@
 
     const join = (t) => t.replace(/^[\s,:;-]+|[\s,:;-]+$/g, "").replace(/^(?:to|on|by|at)(?![\p{L}\p{N}])\s*/iu, "").trim();
     const asked = (title, recognised, needsTime) => ({ title, due: null, recognised, needsTime, remindMe });
+
+    // A date straight after "remind me" wins, as it always has: "remind me Friday to book in an hour".
+    const rel = remindMe && LEADING.test(body) ? null : relativeOf(body, remindMe);
+    if (rel) {
+      // Another date or a clock time as well as a relative time, or words after a leading time that are not clearly apart
+      // from it ("in 1 hour 30 minutes", "in an hour and a half"): ask, never guess.
+      const atStart = remindMe && REL_LEADING.test(body);
+      const left = rel.rest.replace(/[\s.,;:!-]+$/, "");
+      if (OTHER_WHEN.test(left) || ELSEWHERE.test(left) || TRAILING.test(left) || TRAILING_VAGUE.test(left) || (atStart && !APART_REL.test(rel.rest))) {
+        return asked(remindMe ? join(body) : body, false, false);
+      }
+      const title = remindMe ? join(rel.rest) : rel.rest.replace(/[\s,:;-]+$/, "").trim();
+      if (rel.secs === null) return asked(title, true, true);
+      // Whole seconds: a fractional due does not deserialise and is dropped on restore.
+      return { title, due: Math.floor(now.getTime() / 1000) + rel.secs, recognised: true, needsTime: false, remindMe };
+    }
 
     let match = remindMe ? LEADING.exec(body) : null;
     let rest = null;

@@ -145,3 +145,102 @@ test("snooze is until tomorrow at 09:00", () => {
   assert.deepEqual(when(D.tomorrowNine(NOW)), [2026, 12, 4, 9, 0]);
   assert.deepEqual(when(D.tomorrowNine(new Date(2026, 11, 31, 23, 0))), [2027, 1, 1, 9, 0]);
 });
+
+test("a time from now (#288): whole seconds from the clock, with or without 'remind me'", () => {
+  const secs = Math.floor(NOW.getTime() / 1000);
+  const NOW_MS = new Date(2026, 11, 3, 10, 0, 7, 456); // milliseconds must not leak into due
+  for (const [text, title, ahead] of [
+    ["remind me to test in 2 minutes", "test", 120],
+    ["remind me in 2 minutes to test", "test", 120],
+    ["Remind me in 5 mins, to test.", "test", 300],
+    ["test reminder in 2 minutes", "test reminder", 120],
+    ["call the made-up vendor in 20 minutes", "call the made-up vendor", 1200],
+    ["remind me to test in 1 minute", "test", 60],
+    ["remind me to test in a minute", "test", 60],
+    ["remind me to test in 3 hours", "test", 10800],
+    ["remind me to test in 2 hrs", "test", 7200],
+    ["remind me to test in an hour", "test", 3600],
+    ["remind me to test in half an hour", "test", 1800],
+    ["remind me in an hour", "", 3600],
+  ]) {
+    for (const [now, base] of [[NOW, secs], [NOW_MS, Math.floor(NOW_MS.getTime() / 1000)]]) {
+      const p = parse(text, now);
+      assert.ok(p, text);
+      assert.deepEqual([p.title, p.due, p.recognised, p.needsTime], [title, base + ahead, true, false], text);
+      assert.ok(Number.isInteger(p.due), `${text}: whole seconds`);
+    }
+  }
+});
+
+test("a bare time from now is a due time with no title (the answer to 'When?')", () => {
+  const p = parse("in 20 minutes");
+  assert.deepEqual([p.title, p.due, p.recognised, p.needsTime], ["", Math.floor(NOW.getTime() / 1000) + 1200, true, false]);
+});
+
+test("a vague or zero time from now asks and does not guess", () => {
+  for (const text of ["remind me to test in a bit", "remind me to test in a while", "remind me in a few minutes to test",
+    "test reminder in a couple of hours", "remind me to test in 0 minutes", "remind me to test in half a minute"]) {
+    const p = parse(text);
+    assert.ok(p, text);
+    assert.deepEqual([p.due, p.recognised, p.needsTime], [null, true, true], text);
+    assert.ok(p.title === "test" || p.title === "test reminder", `${text}: title ${p.title}`);
+  }
+});
+
+test("a leading time with words not clearly apart from it asks, never guesses (#288 review)", () => {
+  for (const text of ["remind me in 1 hour 30 minutes to test", "remind me in an hour and a half to test",
+    "remind me in 2 hours and 15 minutes to test", "remind me in an hour or two to test", "remind me in 2 hours' time to test",
+    "remind me in 1 hour, 30 minutes to test", "remind me in 2 hours to 3 hours to test"]) {
+    const p = parse(text);
+    assert.ok(p, text);
+    assert.deepEqual([p.due, p.recognised, p.needsTime], [null, false, false], text);
+  }
+});
+
+test("a date with a vague time keeps the words after it as the title (#288 review)", () => {
+  const cases = [["remind me tomorrow morning, a call with Ben", "a call with Ben"],
+    ["remind me tomorrow morning, 2 copies to print", "2 copies to print"],
+    ["remind me tomorrow afternoon - 3 things to buy", "3 things to buy"],
+    ["remind me tomorrow at 3, an urgent call", "an urgent call"],
+    ["remind me tomorrow at 3 to 5 people", "5 people"]];
+  for (const [text, title] of cases) {
+    const p = parse(text);
+    assert.ok(p, text);
+    assert.equal(p.title, title, text);
+  }
+});
+
+test("a date and a relative time together: a date after 'remind me' wins, any other mix asks (#288 review)", () => {
+  const fri9 = new Date(2026, 11, 4, 9, 0).getTime() / 1000;
+  const fri15 = new Date(2026, 11, 4, 15, 0).getTime() / 1000;
+  for (const [text, title, due] of [
+    ["remind me tomorrow 9am to check the oven in 20 minutes", "check the oven in 20 minutes", fri9],
+    ["remind me Friday to book a car in half an hour", "book a car in half an hour", fri9],
+    ["remind me tomorrow 3pm to check in a bit", "check in a bit", fri15],
+  ]) {
+    const p = parse(text);
+    assert.deepEqual([p.title, p.due], [title, due], text);
+  }
+  for (const text of ["test reminder tomorrow in 2 hours", "remind me to test tomorrow in 2 hours", "remind me in 20 minutes to call on Friday"]) {
+    const p = parse(text);
+    assert.ok(p, text);
+    assert.equal(p.due, null, text);
+  }
+});
+
+test("words after 'in' that are not a time from now are left alone", () => {
+  assert.equal(parse("meet me in the hall"), null);
+  const p = parse("remind me to water the plants in the office");
+  assert.deepEqual([p.due, p.recognised], [null, false]);
+});
+
+test("another day or a clock time with a trailing relative time asks, never guesses (#288 review round 2)", () => {
+  for (const text of ["remind me at 5pm to leave in 10 minutes", "remind me at 3pm that the meeting starts in 10 minutes",
+    "remind me next Friday to book a car in half an hour", "remind me tonight to leave in an hour",
+    "remind me to call Ben tomorrow about the car in 2 hours", "test reminder tomorrow in 2 hours"]) {
+    const p = parse(text);
+    assert.ok(p, text);
+    assert.equal(p.due, null, text);
+    assert.equal(p.recognised, false, text);
+  }
+});
