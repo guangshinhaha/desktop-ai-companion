@@ -477,11 +477,18 @@ test("scan: a long title wraps and the focused row is marked, as in the popup", 
 test("scan: the details the issue names are there", () => {
   const css = text(MAIN_CSS);
   assert.match(css, /-webkit-font-smoothing:\s*antialiased/);
-  assert.match(css, /text-wrap:\s*pretty/);
   assert.match(css, /text-wrap:\s*balance/);
   assert.match(css, /font-variant-numeric:\s*tabular-nums/);
   assert.match(css, /button:active \{[^}]*scale\(var\(--press-scale\)\)/);
   assert.match(css, /letter-spacing:\s*-0\.025em/);
+});
+
+test("resize: chat bubbles do not use text-wrap: pretty, which re-breaks every message on every resize frame (#287)", () => {
+  const css = text(MAIN_CSS);
+  assert.ok(/#log p \{[^}]*\}/.test(css), "the #log p rule is there");
+  for (const rule of css.matchAll(/([^{}]*)\{([^}]*)\}/g)) {
+    if (/#log\b/.test(rule[1])) assert.doesNotMatch(rule[2], /text-wrap(-style)?\s*:\s*pretty/, rule[1].trim());
+  }
 });
 
 test("scan: CSP and dependencies are not part of this change's files", () => {

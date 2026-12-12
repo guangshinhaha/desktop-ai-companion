@@ -26,6 +26,14 @@ fn the_main_window_is_a_normal_window() {
 }
 
 #[test]
+fn the_main_window_cannot_be_dragged_below_the_panel_breakpoint() {
+    // main.css hides the panel at 760 px and below; crossing it makes the thread jump (#287).
+    assert!(MAIN_SPEC.min_width > 760.0);
+    assert!(MAIN_SPEC.min_width <= MAIN_SPEC.width);
+    assert!(MAIN_SPEC.min_height <= MAIN_SPEC.height);
+}
+
+#[test]
 fn only_the_main_window_hides_on_close() {
     assert_eq!(close_action(MAIN), CloseAction::Hide);
     assert_eq!(close_action("canvas"), CloseAction::Close);
