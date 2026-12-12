@@ -421,14 +421,14 @@ test("a reply that succeeds clears the box before the waiting document goes, so 
   assert.equal(ui.input.value, "typed next");
 });
 
-function running({ ok = true } = {}) {
+function running({ ok = true, send } = {}) {
   const { gate, release } = held();
   const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
   const sent = [];
   const api = {
     expand() {},
     tasks: async () => [{ id: "tsk_s", version: 1, name: "Send report", inputs: [] }],
-    send: async (c, m, on) => { sent.push(c); on("Ok."); return { ok: true }; },
+    send: send || (async (c, m, on) => { sent.push(c); on("Ok."); return { ok: true }; }),
     attach: async () => ({ ok: true, name: "minutes.docx", text: "Made-up." }),
     replay: async () => { await gate; return ok ? { ok: true } : { ok: false, started: false, message: "RUN FAILED" }; },
   };
@@ -451,6 +451,31 @@ test("a task run that ends sends the waiting document at the chosen level", asyn
   for (let i = 0; i < 5; i++) await tick();
   assert.deepEqual(t.sent, ["personal"]);
   assert.equal(t.chat.state().pendingDoc, false);
+});
+
+test("a 'drop the file again' line from an earlier reply does not come back when a task run sends the waiting document", async () => {
+  const { gate, release } = held();
+  let n = 0;
+  const t = running({ send: async (c, m, on) => { n++; if (n === 1) return { ok: false, error: { message: "Could not send." } }; if (n === 2) await gate; on("Ok."); return { ok: true }; } });
+  t.ui.select.value = "official-open";
+  await t.chat.drop(["/tmp/minutes.docx"]); // the send fails: the document waits
+  t.ui.input.value = "hi";
+  const reply = t.chat.ask();
+  await tick();
+  assert.equal(await t.chat.drop(["/tmp/other.docx"]), false); // refused while the reply runs: told to drop it again
+  release();
+  await reply;
+  assert.equal(t.chat.state().pendingDoc, true, "the document still waits");
+  await t.say("run Send report");
+  await t.say("yes");
+  const started = t.say("Test Officer");
+  t.ui.select.value = "personal";
+  await t.chat.classificationChanged();
+  t.release();
+  await started;
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(t.chat.state().pendingDoc, false, "the waiting document went when the run finished");
+  assert.ok(!t.ui.status.textContent.includes(WAIT_DROP), `no drop was refused in this run: ${t.ui.status.textContent}`);
 });
 
 test("a task run that fails does not send the waiting document over it, and says how to send it", async () => {
