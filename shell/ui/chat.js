@@ -34,6 +34,7 @@
   // What a dropped file answers when it cannot go ahead (#286). A drop is never met with silence.
   const WAIT_DROP = "Wait until I have finished, then drop the file again.";
   const WAIT_LEVEL = "Wait until I have finished. Your choice is kept, and the waiting document goes then.";
+  const WAIT_ASK = "Wait until I have finished. Your message is still here.";
   const DOC_HELD = "The waiting document has not gone. Choose a level again, or drop it again, to send it.";
   const NO_PATHS = "I could not read what you dropped. Drop a .docx, .pdf or .txt file.";
   const ONE_AT_A_TIME = "Drop one document at a time.";
@@ -79,6 +80,7 @@
     let busy = false;
     let levelDeferred = false; // a level was chosen while something ran and a document waited: send it when that ends
     let sendingDoc = false; // the waiting document is the one being sent now
+    let kept = null; // the line the last turn put back, so a document that goes right after it does not wipe it (#286)
     let note = null; // a line to put back when what is running ends, which would otherwise wipe it (#286)
     let opened = false;
     let flow = null; // a question the companion has asked and is waiting on (task offer, inputs, learn)
@@ -219,16 +221,25 @@
       if (!note) return;
       const text = note;
       note = null;
+      kept = text;
+      const now = ui.status.textContent;
+      if (!now.includes(text)) say(now ? `${now} ${text}` : text, true);
+    }
+
+    /** Puts back a line a following turn wiped. */
+    function restoreNote(text) {
+      if (!text) return;
       const now = ui.status.textContent;
       if (!now.includes(text)) say(now ? `${now} ${text}` : text, true);
     }
 
     /** What ran has ended. A document that waited for the level the officer chose meanwhile goes now, at that level. */
     async function resumeDoc(ok = true) {
+      const keep = kept;
       if (!levelDeferred) return;
       levelDeferred = false;
       if (!pendingDoc || !classification()) return;
-      if (ok) { await sendDoc(); return; }
+      if (ok) { await sendDoc(); restoreNote(keep); return; }
       // What ran failed. Its error stays on screen; the document does not go over it.
       note = null;
       const rest = ui.status.textContent.replace(WAIT_LEVEL, "").trim();
@@ -243,6 +254,7 @@
         return false;
       }
       busy = true;
+      kept = null;
       state("working");
       say("");
       const shown = turns.length;
@@ -662,6 +674,7 @@
       if (R.isWhatDidYouDo(text)) { clear(); local(text, whatDidYouDo()); return true; }
       let tasks = [];
       try { tasks = (await api.tasks()) || []; } catch (e) { tasks = []; }
+      if (busy) { refuse(WAIT_ASK); return false; } // a file was dropped while the lookup ran; the typed text stays
       const r = R.route(text, tasks, now());
       if (r.path === "todo") { clear(); startTodo(r.todo, text); return true; }
       if (r.path === "task") { clear(); offerTask(r.task, r.explicit, text); return true; }
@@ -694,7 +707,12 @@
       } finally {
         sendingDoc = false;
       }
-      if (ok) pendingDoc = null;
+      if (ok) {
+        pendingDoc = null;
+        levelDeferred = false;
+      } else {
+        await resumeDoc(false); // a level chosen while it was sent is kept; the line says how to send it
+      }
       return ok;
     }
 
@@ -750,7 +768,7 @@
       /** The classification changed. A waiting document goes now. While a read or a reply runs, nothing changes on screen. */
       async classificationChanged() {
         if (busy) {
-          if (sendingDoc) return false; // the document is on its way: nothing waits
+          if (sendingDoc) { levelDeferred = true; return false; } // on its way: nothing is said, but a failed send must not lose the choice
           // The officer's choice is kept, never lowered.
           if (pendingDoc) {
             levelDeferred = true;
