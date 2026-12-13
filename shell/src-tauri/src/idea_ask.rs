@@ -70,6 +70,9 @@ impl Asked {
 pub struct IdeasHost<'a> {
     gate: &'a Gate,
     now: &'a (dyn Fn() -> i64 + Sync),
+    /// Whether the process has already asked once in this press. One press is one call, whatever the process
+    /// asks for: a second ask is refused here and never reaches the gate.
+    asked: AtomicBool,
     /// Calls the gate let through and whose reply it kept.
     kept: AtomicU32,
     /// What the gate said when it refused a call, or threw a reply away.
@@ -78,7 +81,7 @@ pub struct IdeasHost<'a> {
 
 impl<'a> IdeasHost<'a> {
     pub fn new(gate: &'a Gate, now: &'a (dyn Fn() -> i64 + Sync)) -> IdeasHost<'a> {
-        IdeasHost { gate, now, kept: AtomicU32::new(0), refused: Mutex::new(None) }
+        IdeasHost { gate, now, asked: AtomicBool::new(false), kept: AtomicU32::new(0), refused: Mutex::new(None) }
     }
 }
 
@@ -88,6 +91,10 @@ impl SyncHost for IdeasHost<'_> {
     }
 
     fn model_call(&self, during: &mut dyn FnMut(&dyn Fn() -> bool)) -> Result<(), ModelRefusal> {
+        // One press, one call. The refusal is not recorded: the first call's outcome is what the press reports.
+        if self.asked.swap(true, Ordering::AcqRel) {
+            return Err(ModelRefusal { kind: "stopped", resumes_at: None });
+        }
         // `Gate::model_call` is the one place a background model call is made (#175).
         let out = self.gate.model_call((self.now)(), |stopped| during(stopped));
         match out {
