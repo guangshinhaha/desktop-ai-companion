@@ -142,6 +142,8 @@ fn the_panel_closes_on_blur() {
     assert!(b.contains("on_window_event"), "toggle_quick must listen for window events");
     let arm = &b[b.find("Focused(false)").expect("toggle_quick lacks a Focused(false) arm")..];
     let arm = &arm[..arm.find("}\n").map_or(arm.len(), |i| i + 1)];
+    // A commented-out close must not count.
+    let arm: String = arm.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
     assert!(arm.contains(".close()"), "the Focused(false) arm must close the panel, got: {arm}");
     for want in ["QUICK_SPEC", "quick.html", ".transparent(true)", ".shadow(true)", "Popover", "set_focus"] {
         assert!(b.contains(want), "toggle_quick lacks {want}");

@@ -250,7 +250,8 @@ fn chat_line_take(session: tauri::State<Session>, window: tauri::WebviewWindow) 
     Ok(session.chat_line.take())
 }
 
-/// What the panel shows of a waiting approval card: a summary, never the values the run enters. It answers
+/// What the panel shows of a waiting approval card: a summary. It is the card's own words, so it can carry a value the
+/// run enters; `inputs` and `constants` stay here (decision 0018). It answers
 /// nothing, takes nothing and changes nothing. Only the panel may ask.
 #[cfg(feature = "prototype")]
 #[tauri::command]
