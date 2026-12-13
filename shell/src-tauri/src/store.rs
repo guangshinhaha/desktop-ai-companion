@@ -411,6 +411,7 @@ impl Store {
         store.migrate_gmail()?;
         #[cfg(feature = "prototype")]
         store.migrate_schedules()?;
+        #[cfg(feature = "prototype")]
         store.migrate_meeting_notes()?;
         drop(lock);
         Ok(store)
