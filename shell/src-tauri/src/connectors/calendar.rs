@@ -151,6 +151,38 @@ fn clean(s: &str, max: usize) -> Option<String> {
 /// The most a meeting may last. Longer ones (a year-long block, a bad end time) are not meetings.
 const MAX_LENGTH_SECS: i64 = 7 * 86_400;
 
+/// A title as it is scanned and kept: control characters and invisible format characters (zero-width, soft
+/// hyphen, direction marks) removed first, so `pat<newline>@moe.gov.sg` reads as one address, and the full-width
+/// forms (U+FF01 to U+FF5E, the small commercial at U+FE6B) mapped to ASCII, as NFKC would. The scan and the
+/// stored text both come from this, so nothing the scan cannot see is kept.
+fn fold(s: &str) -> String {
+    s.chars()
+        .filter_map(|c| match c {
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0),
+            '\u{FE6B}' => Some('@'),
+            '\u{00AD}' | '\u{034F}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}' => None,
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect()
+}
+
+/// The addresses an event names: organizer, creator and every attendee.
+fn addresses_of(o: &serde_json::Map<String, Value>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for who in ["organizer", "creator"] {
+        if let Some(a) = o.get(who).and_then(|w| w.get("email")).and_then(Value::as_str) {
+            out.push(a.to_string());
+        }
+    }
+    for a in o.get("attendees").and_then(Value::as_array).into_iter().flatten() {
+        if let Some(a) = a.get("email").and_then(Value::as_str) {
+            out.push(a.to_string());
+        }
+    }
+    out
+}
+
 /// What a title holds that looks like an address: each whitespace or bracket separated piece with an `@`
 /// that has text on both sides. A title is typed by whoever made the invite, so it can carry anything.
 fn address_like(title: &str) -> Vec<&str> {
@@ -228,9 +260,18 @@ pub fn sync(open: &dyn Fn() -> Result<Store, CalendarError>, host: &dyn Calendar
     }
     let mut drafts: Vec<Draft> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    // An id one copy of which is blocked stays out, whichever copy came first: a second copy of an event
-    // (a page boundary that moved) must not slip past the filter behind a clean first one.
+    // An id one copy of which is blocked stays out, whichever copy came first or last: every event is scanned
+    // before the cap or any other rule can stop the read, so a blocked copy after the 100th cannot hide.
     let mut dead: HashSet<String> = HashSet::new();
+    for e in &raw {
+        let Some(o) = e.as_object() else { continue };
+        let Some(id) = o.get("id").and_then(Value::as_str).filter(|i| id_ok(i)) else { continue };
+        let title = fold(o.get("summary").and_then(Value::as_str).unwrap_or(""));
+        if addresses_of(o).iter().any(|a| blocked(a, &user_list)) || address_like(&title).iter().any(|a| blocked(a, &user_list)) {
+            dead.insert(id.to_string());
+        }
+    }
+    let mut counted: HashSet<String> = HashSet::new();
     let (mut dropped_address, mut left_out) = (0usize, 0usize);
     let own = address.to_lowercase();
     for e in &raw {
@@ -252,31 +293,21 @@ pub fn sync(open: &dyn Fn() -> Result<Store, CalendarError>, host: &dyn Calendar
             continue;
         }
         if dead.contains(id) {
+            if counted.insert(id.to_string()) {
+                dropped_address += 1;
+            }
             continue;
         }
-        let mut addresses: Vec<String> = Vec::new();
-        for who in ["organizer", "creator"] {
-            if let Some(a) = o.get(who).and_then(|w| w.get("email")).and_then(Value::as_str) {
-                addresses.push(a.to_string());
-            }
+        // Only the next two days (decision 0017 section 1): Google is asked for that window, and what comes back
+        // outside it is not kept.
+        if start.unix_timestamp() >= now + CALENDAR_WINDOW_SECS || end.unix_timestamp() <= now {
+            left_out += 1;
+            continue;
         }
-        for a in o.get("attendees").and_then(Value::as_array).into_iter().flatten() {
-            if let Some(a) = a.get("email").and_then(Value::as_str) {
-                addresses.push(a.to_string());
-            }
-        }
+        let addresses = addresses_of(o);
         // The title is checked as the mail subject is (decision 0017 section 2): a blocked address in it drops the
-        // meeting, and any other address in it is not kept in clear.
-        let summary = o.get("summary").and_then(Value::as_str).unwrap_or("");
-        let in_title = address_like(summary);
-        if addresses.iter().any(|a| blocked(a, &user_list)) || in_title.iter().any(|a| blocked(a, &user_list)) {
-            dropped_address += 1;
-            dead.insert(id.to_string());
-            if let Some(at) = drafts.iter().position(|d| d.id == id) {
-                drafts.remove(at);
-            }
-            continue;
-        }
+        // meeting (above), and any other address in it is not kept in clear.
+        let summary = fold(o.get("summary").and_then(Value::as_str).unwrap_or(""));
         if !seen.insert(id.to_string()) {
             continue;
         }
@@ -287,8 +318,8 @@ pub fn sync(open: &dyn Fn() -> Result<Store, CalendarError>, host: &dyn Calendar
                 people.push(a);
             }
         }
-        let mut shown = summary.to_string();
-        for a in address_like(summary) {
+        let mut shown = summary.clone();
+        for a in address_like(&summary) {
             shown = shown.replace(a, "[address]");
         }
         let title = clean(&shown, MAX_TITLE).unwrap_or_else(|| "(No title)".to_string());

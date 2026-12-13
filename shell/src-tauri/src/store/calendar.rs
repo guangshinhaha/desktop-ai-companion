@@ -71,7 +71,7 @@ impl Store {
         }
         tx.execute("DELETE FROM calendar_events WHERE connection = ?1", [connection])?;
         let mut kept = 0;
-        for e in events.iter().filter(|e| e.end > now).take(MAX_EVENTS) {
+        for e in events.iter().filter(|e| e.end > now && e.start < now + WINDOW_SECS).take(MAX_EVENTS) {
             let people = serde_json::to_string(&e.people.iter().take(MAX_PEOPLE).collect::<Vec<_>>()).map_err(|_| StoreError::Db("people".into()))?;
             tx.execute(
                 "INSERT OR REPLACE INTO calendar_events (connection, event, start, end, title, people) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",

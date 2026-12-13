@@ -167,12 +167,34 @@ fn a_write_to_the_calendar_is_refused_by_the_relay_whoever_asks() {
 
 #[test]
 fn the_sync_has_no_path_to_a_model() {
-    // #312 item 4: every background model call goes through `Gate::model_call`. The calendar makes none, so its
-    // source names neither the gate, the process, the adapter nor a model call.
+    // #312 item 4: every background model call goes through `Gate::model_call`. The calendar makes none. Its code
+    // (comments left out) may name only what a read-only calendar needs: a list, not a ban list, so a new way
+    // to a model (`crate::mail_runtime()`, a service handle) fails here whatever it is called.
     let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/connectors/calendar.rs")).unwrap();
     let code: String = src.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
-    for banned in ["Gate", "model_call", "StdioService", "SyncHost", "service::", "adapter", "background::"] {
-        assert!(!code.contains(banned), "calendar.rs mentions {banned}");
+    // Every path into the crate or a sibling module starts with one of these.
+    let allowed = ["rules", "store", "relay", "blocked", "CALENDAR_SCOPE"];
+    for prefix in ["crate::", "super::", "companion_shell::"] {
+        for (at, _) in code.match_indices(prefix) {
+            let rest = &code[at + prefix.len()..];
+            // `super::{a, b}` names several at once.
+            let names: Vec<String> = match rest.strip_prefix('{') {
+                Some(list) => list.split('}').next().unwrap().split(',').map(|n| n.trim().to_string()).collect(),
+                None => vec![rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect()],
+            };
+            for ident in names {
+                assert!(allowed.contains(&ident.as_str()), "calendar.rs reaches `{prefix}{ident}`");
+            }
+        }
+    }
+    // The `use` lines name only those, plus the std, serde and time crates the sync needs.
+    for line in code.lines().filter(|l| l.trim_start().starts_with("use ")) {
+        let root = line.trim_start()[4..].split("::").next().unwrap().trim();
+        assert!(["super", "crate", "serde_json", "std", "time"].contains(&root), "use {root}");
+    }
+    let lower = code.to_lowercase();
+    for banned in ["gate", "model", "service", "adapter", "background", "mail_runtime", "gmail", "stdio", "process", "command::new"] {
+        assert!(!lower.contains(banned), "calendar.rs mentions {banned}");
     }
 }
 
@@ -249,7 +271,7 @@ fn all_day_cancelled_and_ended_events_are_not_kept() {
     cancelled["status"] = json!("cancelled");
     w.answer(vec![all_day, cancelled, event("past", "Over", NOW - 7200, NOW - 3600, &[]), event("now", "Running", NOW - 600, NOW + 600, &[])]);
     let out = w.sync(true).unwrap();
-    assert!(matches!(out, Outcome::Done { kept: 1, left_out: 2, .. }), "{out:?}");
+    assert!(matches!(out, Outcome::Done { kept: 1, left_out: 3, .. }), "{out:?}");
     assert_eq!(w.meetings().into_iter().map(|m| m.title).collect::<Vec<_>>(), vec!["Running"]);
 }
 
@@ -456,4 +478,59 @@ fn a_sync_that_finds_the_account_paused_after_reading_saves_nothing() {
     let open = || Ok(open_at(&w.dir));
     assert_eq!(calendar::sync(&open, &Pausing(&w), &w.conn, true).unwrap_err(), CalendarError::Off);
     assert_eq!(w.meetings().into_iter().map(|m| m.title).collect::<Vec<_>>(), vec!["Old"]);
+}
+
+#[test]
+fn an_address_split_by_a_control_or_invisible_character_is_still_found_in_the_title() {
+    // Folding comes first (control and format characters removed, full-width forms mapped), then the scan.
+    let blocked_forms = [
+        "Call pat\n@moe.gov.sg re budget", "Call pat\t@moe.gov.sg re budget", "Call pat\r@moe.gov.sg re budget",
+        "Call pat\u{200B}@moe.gov.sg re budget", "Call pat@\u{200D}moe.gov.sg re budget", "Call pat\u{00AD}@moe.gov.sg re budget",
+        "Call pat\u{FF20}moe.gov.sg re budget", "Call pat\u{FE6B}moe.gov.sg re budget", "Call \u{FF50}at@moe.gov.sg re budget",
+        "Call pat@moe\u{2060}.gov.sg re budget", "Call pat@moe.gov.sg\u{FEFF}",
+    ];
+    for (i, t) in blocked_forms.iter().enumerate() {
+        let w = world(&format!("fold-blocked-{i}"));
+        w.answer(vec![event("a", t, NOW + 600, NOW + 1200, &[])]);
+        let out = w.sync(true).unwrap();
+        assert!(matches!(out, Outcome::Done { kept: 0, dropped_address: 1, .. }), "{t:?} {out:?}");
+        assert!(w.meetings().is_empty());
+    }
+    let clear_forms = ["Lunch kim\n@example.org", "Lunch kim\t@example.org", "Lunch kim\r@example.org", "Lunch kim\u{200B}@example.org", "Lunch kim\u{FF20}example.org"];
+    for (i, t) in clear_forms.iter().enumerate() {
+        let w = world(&format!("fold-clear-{i}"));
+        w.answer(vec![event("a", t, NOW + 600, NOW + 1200, &[])]);
+        w.sync(true).unwrap();
+        assert_eq!(w.meetings()[0].title, "Lunch [address]", "{t:?}");
+    }
+}
+
+#[test]
+fn a_blocked_copy_of_an_event_id_after_the_cap_still_keeps_the_event_out() {
+    let w = world("dup-after-cap");
+    let mut many: Vec<Value> = (0..100).map(|i| event(&format!("e{i}"), &format!("M{i}"), NOW + 600 + i, NOW + 1200 + i, &["dev@example.com"])).collect();
+    many.push(event("e0", "Blocked copy", NOW + 600, NOW + 1200, &["pat@moe.gov.sg"]));
+    w.answer(many);
+    let out = w.sync(true).unwrap();
+    assert!(matches!(out, Outcome::Done { kept: 99, dropped_address: 1, .. }), "{out:?}");
+    assert!(w.meetings().iter().all(|m| m.title != "M0"));
+}
+
+#[test]
+fn events_outside_the_next_two_days_are_not_kept_by_the_sync_or_the_store() {
+    let w = world("window");
+    w.answer(vec![
+        event("far", "Next week", NOW + 3 * 86_400, NOW + 3 * 86_400 + 3600, &[]),
+        event("edge", "Just past", NOW + 2 * 86_400, NOW + 2 * 86_400 + 3600, &[]),
+        event("in", "Tomorrow", NOW + 86_400, NOW + 86_400 + 3600, &[]),
+    ]);
+    let out = w.sync(true).unwrap();
+    assert!(matches!(out, Outcome::Done { kept: 1, left_out: 2, .. }), "{out:?}");
+    assert_eq!(w.meetings()[0].title, "Tomorrow");
+    // The store refuses them too, whoever calls it.
+    let mut s = open_at(&w.dir);
+    let ev = |id: &str, start: i64| companion_shell::store::CalendarEvent { id: id.into(), start, end: start + 3600, title: id.into(), people: vec![] };
+    let kept = s.apply_calendar(&w.conn, &[ev("far", NOW + 5 * 86_400), ev("in", NOW + 600)], NOW).unwrap();
+    assert_eq!(kept, 1);
+    assert_eq!(s.calendar_meetings(NOW, NOW + 10 * 86_400).unwrap().len(), 1);
 }
