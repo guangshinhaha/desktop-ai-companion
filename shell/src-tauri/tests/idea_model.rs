@@ -120,6 +120,24 @@ fn check_extra_missing_or_odd_fields_are_dropped_not_repaired() {
 }
 
 #[test]
+fn check_drops_every_unicode_format_character_in_a_title_or_a_reason() {
+    // Category Cf: Arabic letter mark, soft hyphen, tag characters, bidi isolates and embeddings, zero-width,
+    // word joiner, byte order mark, Mongolian vowel separator, and the line and paragraph separators.
+    for ch in ['\u{61c}', '\u{ad}', '\u{e0041}', '\u{e007f}', '\u{e0001}', '\u{2066}', '\u{2069}', '\u{206a}', '\u{202a}', '\u{200d}', '\u{2060}', '\u{feff}', '\u{180e}', '\u{2028}', '\u{2029}', '\u{85}', '\u{7}'] {
+        let in_title = json!({ "action": "set_schedule", "ref": 5, "title": format!("a{ch}b"), "why": "ok" });
+        let in_why = json!({ "action": "set_schedule", "ref": 5, "title": "ok", "why": format!("a{ch}b") });
+        for e in [in_title, in_why] {
+            let c = check(&one(e.clone()), &sent(&[5]));
+            assert!(c.ideas.is_empty(), "U+{:04X} got through: {e}", ch as u32);
+            assert_eq!(c.dropped, 1);
+        }
+    }
+    // Plain words, accents and other scripts still pass.
+    let fine = json!({ "action": "set_schedule", "ref": 5, "title": "Café 週報 naïve", "why": "Every week" });
+    assert_eq!(check(&one(fine), &sent(&[5])).ideas.len(), 1);
+}
+
+#[test]
 fn check_the_reply_must_be_exactly_an_object_with_a_list_of_ideas() {
     for reply in [json!([good(5)]), json!({ "ideas": good(5) }), json!({ "ideas": [good(5)], "run": "t1" }), json!({}), json!("ideas"), json!(null), json!({ "idea": [good(5)] })] {
         let c = check(&reply, &sent(&[5]));

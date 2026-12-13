@@ -44,11 +44,25 @@ pub fn key_for(action: &str, target: i64) -> String {
     format!("idea:model:{action}:{target}")
 }
 
+/// A character that has no place in a one-line title: a control character, a line or paragraph separator, or any
+/// Unicode format character (category Cf: bidi marks, zero-width characters, the soft hyphen, the Arabic letter
+/// mark, the tag characters). The Cf ranges are the ones in Unicode 16; the same set is checked in `ideas.ts`.
+fn odd(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{2028}' | '\u{2029}')
+        || matches!(
+            c,
+            '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{890}'..='\u{891}' | '\u{8e2}' | '\u{180e}'
+                | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}' | '\u{e0001}' | '\u{e0020}'..='\u{e007f}'
+        )
+}
+
 /// Text from the model as one line of plain words: no control, direction or zero-width characters.
 /// `None` when nothing is left or it is longer than `max` characters.
 fn plain(text: &str, max: usize) -> Option<String> {
-    let bad = |c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{2028}' | '\u{2029}');
-    if text.chars().any(bad) {
+    if text.chars().any(odd) {
         return None;
     }
     let one: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
