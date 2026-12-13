@@ -1,4 +1,4 @@
-# 0023: Idea cards from the model can only propose
+# 0024: Idea cards from the model can only propose
 
 Status: built for #183 (`risk:high`: model adapter and the background service; line-by-line review pending in #195). Refs TD sections 2A, 2D and 2I, decisions 0017 (gate, cap, stop switch) and 0022 (nothing starts but by a press).
 

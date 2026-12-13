@@ -210,7 +210,7 @@ The usage log gains content-free events: `reminder_delivered`, `item_acted`, `it
 
 "The same title" means equal after lowercasing and collapsing spaces. Noticing that a free-text request describes a task worth recording (O-3) needs a model, so it is not one of these rules.
 
-In M3 the model may also propose ideas from connected items. Code checks the action type and its reference, and drops anything else. Built (#183, decision 0023): the officer presses "Look for ideas" in the Feed, one gated model call reads their open to-do titles with no tools, and a reply passes only if each idea has the fixed fields, an action from a short allowed list (today `set_schedule`) and a reference that was in the list sent. The three-card cap is shared with the rules above.
+In M3 the model may also propose ideas from connected items. Code checks the action type and its reference, and drops anything else. Built (#183, decision 0024): the officer presses "Look for ideas" in the Feed, one gated model call reads their open to-do titles with no tools, and a reply passes only if each idea has the fixed fields, an action from a short allowed list (today `set_schedule`) and a reference that was in the list sent. The three-card cap is shared with the rules above.
 
 **Dashboards** (M3). The user asks in plain words. The model returns a view description, never HTML or code:
 
@@ -281,6 +281,19 @@ The process holds no token and makes no model call of its own accord. Every mode
 - **Later replies.** A thread that already has a follow-up never makes a second one. A later message in it adds a note ("You replied. Is this done?" or "They replied.") shown beside the item, and changes nothing else. Notes live in `item_notes`, apart from the item's history, so an undo never reads one.
 - **Cursor.** Each sync lists mail after the newest message it fully handled (`after:`), never earlier than the connect day. It does not use Gmail's `historyId` yet; decision 0017 section 3 names the `after:` query as the fallback.
 - **Triggers.** A manual refresh always runs. An event-triggered sync is skipped within five minutes of the last. Launch, canvas open and wake do not call it yet.
+
+**Meeting notes (#262, decision 0023).** A meeting-notes source is one more place that raises `proposed` items, through the same upsert, filters, preview, gate and disconnect as mail. The shell offers the process a `NotesSource` (list notes after a time, read one) and the process asks for nothing else.
+
+| Direction | Line | Meaning |
+|---|---|---|
+| shell to process | `{id, method: "notes_sync", params}` | `connection`, `since`, `after` (seconds), `user_domains`, `confirmed`, `only_digests`, `known` (notes already read, with their time), `limit` |
+| process to shell | `{id, ask: {seq, line: {connection, notes: "list", after_ms}}}` or `{... notes: "get", id}` | a list of ids and times, or one note: title, time, attendees and text. The shell checks the connection, that the source is on and not paused, and refuses any other line |
+| process to shell | `{id, ask: {seq, model: "begin" \| "end"}}` | the same gate as mail |
+| process to shell | `{id, result}` then `{id, done}` | `proposals` (six fixed fields), `sources` (note id, title, time), `seen`, `cursor_ms`, counts, and why it stopped early |
+
+- The filters read the title, the text and every attendee's name and address. The model sees the title, the day and the text, never an address. The reply is one object, `{items: [...]}`, at most eight items of `owed_by` (`me` or `them`), `who` (null for `me`; a name the note contains for `them`), `what`, `due` and `quote`. A quote not in the note, shorter than 12 characters, or a name the note does not contain drops that item.
+- The shell reads the result again: exactly the six fields on a proposal, from a note the result names as a source, lengths and shapes. A `me` item becomes a `todo` and a `them` item a `follow_up`, both `proposed` with no action. The why line reads "from the 3 Dec Planning note" and then the quote. The note's text, its attendees and its summary are never stored.
+- Disconnect deletes the items (found by the connection in `account` and in the dedupe key `notes:<connection>:<note>:<hash of what>`), the read-notes list and the cursor.
 
 **Calendar.** Read events for the next two days. Where an open item involves the same people, show it with the meeting. No model is needed.
 
