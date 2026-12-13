@@ -73,6 +73,7 @@ pub fn access_words(scopes: &str) -> String {
             "https://www.googleapis.com/auth/gmail.readonly" => words.push("Read mail"),
             "https://www.googleapis.com/auth/calendar.events.readonly" => words.push("Read calendar events"),
             "https://www.googleapis.com/auth/tasks" => words.push("Read and change tasks"),
+            "notes.read" => words.push("Read meeting notes"),
             _ => other = true,
         }
     }
@@ -110,15 +111,10 @@ fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<Connection> {
     })
 }
 
-const COLUMNS: &str = "id, provider, address, label, enabled, scopes, connected_at, last_sync";
-
-impl Store {
-    /// The `connections` table. Additive and idempotent. The CHECK holds "work stays off" for any writer.
-    pub(super) fn migrate_connections(&self) -> Result<()> {
-        self.conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS connections (
+/// The table, as one definition for the first migration and the rebuild. The CHECK holds "work stays off" for any writer.
+const TABLE_BODY: &str = "(
                id TEXT PRIMARY KEY,
-               provider TEXT NOT NULL CHECK (provider IN ('google')),
+               provider TEXT NOT NULL CHECK (provider IN ('google', 'notes')),
                address TEXT NOT NULL,
                label TEXT NOT NULL CHECK (label IN ('personal', 'work')),
                enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
@@ -127,8 +123,28 @@ impl Store {
                connectors TEXT NOT NULL DEFAULT '',
                last_sync INTEGER,
                CHECK (label = 'personal' OR enabled = 0),
-               UNIQUE (provider, address));",
-        )?;
+               UNIQUE (provider, address))";
+
+const COLUMNS: &str = "id, provider, address, label, enabled, scopes, connected_at, last_sync";
+
+impl Store {
+    /// The `connections` table. Additive and idempotent. The CHECK holds "work stays off" for any writer.
+    pub(super) fn migrate_connections(&self) -> Result<()> {
+        self.conn.execute_batch(&format!("CREATE TABLE IF NOT EXISTS connections {};", TABLE_BODY))?;
+        // A store made before #262 allows only 'google'. SQLite cannot change a CHECK, so the table is rebuilt
+        // once, in one transaction, with every row kept.
+        let sql: String = self.conn.query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'connections'", [], |r| r.get(0))?;
+        if !sql.contains("'notes'") {
+            self.conn.execute_batch(&format!(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE connections RENAME TO connections_old;
+                 CREATE TABLE connections {TABLE_BODY};
+                 INSERT INTO connections (id, provider, address, label, enabled, scopes, connected_at, connectors, last_sync)
+                   SELECT id, provider, address, label, enabled, scopes, connected_at, connectors, last_sync FROM connections_old;
+                 DROP TABLE connections_old;
+                 COMMIT;"
+            ))?;
+        }
         Ok(())
     }
 
@@ -278,9 +294,11 @@ impl Store {
             tx.execute("DELETE FROM item_events WHERE item = ?1", [item])?;
             tx.execute("DELETE FROM notifications WHERE item = ?1", [item])?;
         }
+        let provider: String = tx.query_row("SELECT provider FROM connections WHERE id = ?1", [id], |r| r.get(0))?;
         Store::forget_gmail_in(&tx, id)?;
+        Store::forget_notes_in(&tx, id)?;
         tx.execute("DELETE FROM connections WHERE id = ?1", [id])?;
-        audit(&tx, now, "connector_removed", serde_json::json!({ "connection": id, "provider": "google", "items": derived.len(), "revoked": revoked }))?;
+        audit(&tx, now, "connector_removed", serde_json::json!({ "connection": id, "provider": provider, "items": derived.len(), "revoked": if provider == "google" { serde_json::json!(revoked) } else { serde_json::Value::Null } }))?;
         tx.commit()?;
         Ok(derived.len())
     }
@@ -297,6 +315,7 @@ impl Store {
                     "id": c.id, "provider": c.provider, "address": c.address, "label": c.label.as_str(),
                     "enabled": c.enabled, "access": access_words(&c.scopes), "last_sync": c.last_sync,
                     "mail": c.scopes.split_whitespace().any(|s| s == "https://www.googleapis.com/auth/gmail.readonly"),
+                    "notes": c.provider == "notes",
                 })
             })
             .collect();
