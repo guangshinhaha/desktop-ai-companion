@@ -31,6 +31,14 @@
     secret: "Secret",
   };
   const PROTOTYPE_NOTICE = "Prototype: use made-up data only.";
+  // What a dropped file answers when it cannot go ahead (#286). A drop is never met with silence.
+  const WAIT_DROP = "Wait until I have finished, then drop the file again.";
+  const WAIT_LEVEL = "Wait until I have finished. Your choice is kept, and the waiting document goes then.";
+  const WAIT_ASK = "Wait until I have finished. Your message is still here.";
+  const DOC_HELD = "The waiting document has not gone. Choose a level again, or drop it again, to send it.";
+  const NO_PATHS = "I could not read what you dropped. Drop a .docx, .pdf or .txt file.";
+  const ONE_AT_A_TIME = "Drop one document at a time.";
+  const NO_LISTEN = "Dropping files does not work in this window right now.";
 
   /** Fill the classification select with the build's levels and show or hide the prototype notice. Nothing is pre-selected. */
   function applyProfile(doc, ui, info) {
@@ -70,11 +78,17 @@
     let turns = []; // what the officer sees: { role, text }
     let pendingDoc = null; // a dropped document not yet sent
     let busy = false;
+    let levelDeferred = false; // a level was chosen while something ran and a document waited: send it when that ends
+    let sendingDoc = false; // the waiting document is the one being sent now
+    let kept = null; // the line the last turn put back, so a document that goes right after it does not wipe it (#286)
+    let note = null; // a line to put back when what is running ends, which would otherwise wipe it (#286)
     let opened = false;
     let flow = null; // a question the companion has asked and is waiting on (task offer, inputs, learn)
     let officer = null; // who approves steps in a run; asked once, kept in memory only
     let lastRequest = null; // which path the latest request took, for "what did you do?"
     let proposedTitle = null; // the to-do the latest chat reply suggested, if any (#170)
+    let reading = false; // a dropped file is being read: busy, but nothing is writing `messages`
+    let discussing = null; // { id, title }: a talk about one feed card (#181), its own conversation
     let lastSent; // the card JSON last handed to opts.card.set, so streamed redraws do not repeat it
     const nodes = new WeakMap(); // a turn -> its node, so a streamed chunk updates the text and nothing is rebuilt
     let settled = false; // true once createChat has returned: a node drawn after that enters with an animation (main window only)
@@ -125,7 +139,7 @@
     function nodeOf(t) {
       let n = nodes.get(t);
       if (!n) {
-        n = el("p", t.text, { "data-role": t.role });
+        n = el("p", t.text, { "data-role": t.role, ...(t.kind ? { "data-kind": t.kind } : {}) });
         nodes.set(t, n);
         enters(n);
       } else if (n.textContent !== t.text) n.textContent = t.text;
@@ -140,6 +154,7 @@
         wanted.push(card(flow));
         if (fresh) enters(flow.element);
       }
+      if (discussing) wanted.push(discussBanner());
       // Rebuilding every node on each streamed chunk would restart an entrance animation, so a log that only grew is appended to.
       const have = Array.from(ui.log.children);
       if (have.length <= wanted.length && have.every((n, i) => n === wanted[i])) ui.log.append(...wanted.slice(have.length));
@@ -179,6 +194,52 @@
       }
     }
 
+    let heldBriefing = null; // a briefing that arrived while a reply was streaming
+
+    /** Shows a briefing the officer missed because a turn was in flight. Local text only. */
+    function flushBriefing() {
+      if (heldBriefing === null) return;
+      turns.push({ role: "assistant", text: heldBriefing, kind: "briefing" });
+      heldBriefing = null;
+      draw();
+    }
+
+    /**
+     * The morning briefing (#260), on the first open of the day. `opts.briefing.take()` is claimed once a day in
+     * Rust, so calling this on every load and every time the window comes back is safe. The text is a local turn:
+     * it is in `turns` for the officer to read and never in `messages`, so no later send carries it to the model.
+     */
+    async function briefing() {
+      if (!opts.briefing) return false;
+      let b;
+      try {
+        b = await opts.briefing.take();
+      } catch (e) {
+        return false;
+      }
+      if (!b || typeof b !== "object") return false;
+      const text = briefingText(b);
+      if (busy) {
+        heldBriefing = text;
+        return true;
+      }
+      turns.push({ role: "assistant", text, kind: "briefing" });
+      draw();
+      return true;
+    }
+
+    /** "Discussing: TITLE" and the way out. The title is the card's, drawn as text. */
+    function discussBanner() {
+      // One node per discussion, so a streamed chunk's redraw does not rebuild it.
+      if (discussing.node) return discussing.node;
+      const box = el("div", "", { class: "card", "data-discuss": "true" });
+      const stop = el("button", "Stop discussing", { type: "button" });
+      stop.addEventListener("click", () => stopDiscussion());
+      box.replaceChildren(el("p", `Discussing: ${discussing.title}`), stop);
+      discussing.node = box;
+      return box;
+    }
+
     function say(text, alert) {
       ui.status.textContent = text;
       ui.status.setAttribute("role", alert ? "alert" : "status");
@@ -189,14 +250,61 @@
       return ui.select.value;
     }
 
+    /** A refusal that has to outlast what is running. It joins the line already showing, and `settleNote` puts it back. */
+    function refuse(text) {
+      note = text;
+      const now = ui.status.textContent;
+      say(now.includes(text) ? now : now ? `${now} ${text}` : text, true);
+    }
+
+    /** Nothing is running any more, so a line that said to wait goes: from the status and from the note. */
+    function clearNote() {
+      if (!note) return;
+      const text = note;
+      note = null;
+      const rest = ui.status.textContent.replace(text, "").trim();
+      say(rest, rest !== "" && ui.status.getAttribute ? ui.status.getAttribute("role") === "alert" : false);
+    }
+
+    function settleNote() {
+      if (!note) return;
+      const text = note;
+      note = null;
+      kept = text;
+      const now = ui.status.textContent;
+      if (!now.includes(text)) say(now ? `${now} ${text}` : text, true);
+    }
+
+    /** Puts back a line a following turn wiped. */
+    function restoreNote(text) {
+      if (!text) return;
+      const now = ui.status.textContent;
+      if (!now.includes(text)) say(now ? `${now} ${text}` : text, true);
+    }
+
+    /** What ran has ended. A document that waited for the level the officer chose meanwhile goes now, at that level. */
+    async function resumeDoc(ok = true) {
+      const keep = kept;
+      if (!levelDeferred) return;
+      levelDeferred = false;
+      if (!pendingDoc || !classification()) return;
+      if (ok) { await sendDoc(); restoreNote(keep); return; }
+      // What ran failed. Its error stays on screen; the document does not go over it.
+      note = null;
+      const rest = ui.status.textContent.replace(WAIT_LEVEL, "").trim();
+      say(rest ? `${rest} ${DOC_HELD}` : DOC_HELD, true);
+    }
+
     // One turn. `label` is what the officer sees for their side; `content` is what is sent.
     async function turn(content, label) {
       if (busy) return false;
-      if (!classification()) {
+      // A discussion has no classification to choose: the shell takes the card's own from its store.
+      if (!discussing && !classification()) {
         say("Choose a classification for this chat first. Nothing was sent.", true);
         return false;
       }
       busy = true;
+      kept = null;
       state("working");
       say("");
       const shown = turns.length;
@@ -207,13 +315,15 @@
       const outgoing = [...messages, { role: "user", content }];
       // The orb sits in the empty reply while it is pending. It goes on the first text and on every way out of the turn.
       const orb = startOrb(nodes.get(reply));
+      const into = discussing; // a Stop pressed mid-reply does nothing, but the turn still ends where it began
       let r;
       try {
-        r = await api.send(classification(), outgoing, (chunk) => {
+        const onChunk = (chunk) => {
           reply.text += chunk;
           if (reply.text) stopOrb(orb);
           draw();
-        });
+        };
+        r = into ? await api.discuss(into.id, outgoing, onChunk) : await api.send(classification(), outgoing, onChunk);
       } catch (e) {
         r = { ok: false, error: { message: "Could not send that. Your text is still here. Try again." } };
       } finally {
@@ -224,11 +334,16 @@
       state(r.ok ? "ready" : "error");
       if (!r.ok) {
         turns.length = shown; // take the turn back; the officer's text is still where it was
+        flushBriefing();
         draw();
         say((r.error && r.error.message) || "Could not send that. Your text is still here. Try again.", true);
+        settleNote();
         return false;
       }
+      settleNote();
       messages = [...outgoing, { role: "assistant", content: reply.text }];
+      flushBriefing();
+      if (into) return true; // a discussion never suggests a to-do
       // The reply suggested a to-do (#170). It is already in the list as a proposal; the officer accepts it
       // there. Nothing here adds it, accepts it or starts anything. The title is shown as text only.
       const p = r.proposed;
@@ -253,6 +368,51 @@
     async function chatPath(text) {
       const ok = await turn(text, text);
       lastRequest = chatRequest(ok);
+      return ok;
+    }
+
+    /** A chat turn that stands on its own: the waiting document goes after it, once its own request is recorded. */
+    async function chatAndResume(text) {
+      const ok = await chatPath(text);
+      await resumeDoc(ok);
+      return ok;
+    }
+
+    // A discussion about one feed card (#181). Its messages are its own: it starts with none, and stopping
+    // clears them, so article text never reaches an ordinary chat that can suggest a to-do. Both buttons do
+    // nothing while a turn is in flight, because `turn` writes `messages` when the reply arrives.
+    function startDiscussion(card) {
+      if (!card || !Number.isInteger(card.id) || typeof card.title !== "string") return false;
+      // A reply in flight owns \`messages\`, so Discuss waits. A document being read does not: the discussion wins (see \`drop\`).
+      if (busy && !reading) {
+        say("Wait for the reply to finish first.", true);
+        return false;
+      }
+      if (flow) {
+        say("Finish or cancel the question above first.", true);
+        return false;
+      }
+      pendingDoc = null; // a document still waiting for a classification is dropped, never sent to a discussion
+      messages = [];
+      discussing = { id: card.id, title: card.title };
+      lastRequest = { path: "discuss", sent: false };
+      say("");
+      draw();
+      return true;
+    }
+
+    function stopDiscussion() {
+      if (busy || !discussing) return false;
+      discussing = null;
+      messages = [];
+      say("");
+      draw();
+      return true;
+    }
+
+    async function discussPath(text) {
+      const ok = await turn(text, text);
+      lastRequest = { path: "discuss", sent: ok };
       return ok;
     }
 
@@ -281,6 +441,7 @@
       const inputs = {};
       task.inputs.forEach((inp, i) => { inputs[inp.name] = values[i]; });
       busy = true;
+      kept = null; // a line an earlier turn put back is not this run's
       state("working");
       let r;
       try {
@@ -289,15 +450,18 @@
         r = { ok: false, message: "The task could not be started." };
       }
       busy = false;
+      clearNote();
       state(r.ok ? "ready" : "error");
+      flushBriefing();
       // A run can fail after it started. That is never "did not run": the officer might redo a step (#148).
       const unfinished = !r.ok && r.started === true;
       lastRequest.started = !!r.ok || unfinished;
       lastRequest.outcome = r.ok ? r.outcome || "done" : unfinished ? "did not finish" : "not started";
-      const note = r.ok && typeof r.verification_note === "string" ? ` ${r.verification_note}` : "";
+      const extra = r.ok && typeof r.verification_note === "string" ? ` ${r.verification_note}` : "";
       const failed = unfinished ? `The run did not finish. ${CHECK_APP} Reason: ${r.message}` : r.message || "The task could not be started.";
-      turns.push({ role: "assistant", text: (r.ok ? `Finished with outcome: ${lastRequest.outcome}.` : failed) + note });
+      turns.push({ role: "assistant", text: (r.ok ? `Finished with outcome: ${lastRequest.outcome}.` : failed) + extra });
       draw();
+      await resumeDoc(r.ok);
     }
 
     // Asks for the officer's name if it is not known, then each input in turn. Nothing is defaulted
@@ -339,7 +503,7 @@
         if (R.isNo(text)) {
           flow = null;
           if (f.explicit) { lastRequest.outcome = "declined"; local(text, "OK. I did not run it."); return true; }
-          return chatPath(f.text); // only mentioned the task: it was a chat after all
+          return chatAndResume(f.text); // only mentioned the task: it was a chat after all
         }
         flow = null;
         return ask(text); // something else: a new request
@@ -350,7 +514,7 @@
           local(text, "Which app will you do it in? Give its bundle id, for example com.apple.TextEdit. Say cancel to stop.");
           return true;
         }
-        if (R.isNo(text)) { flow = null; return chatPath(f.text); }
+        if (R.isNo(text)) { flow = null; return chatAndResume(f.text); }
         flow = null;
         return ask(text);
       }
@@ -433,6 +597,7 @@
       const ok = await turn(typed, typed);
       if (ok) lastRequest = chatRequest(true);
       else { flow = f; draw(); }
+      await resumeDoc(ok);
       return ok;
     }
 
@@ -448,19 +613,26 @@
         return false;
       }
       busy = true;
+      kept = null; // a line an earlier turn put back is not this run's
       say("");
       let r;
       try {
         r = await api.todoAdd({ title, dueAt: f.due, classification: classification(), allowDuplicate });
       } catch (e) {
         busy = false;
+        clearNote();
+        flushBriefing();
         say("Could not add that. Try again.", true);
+        await resumeDoc(false);
         return false;
       }
       busy = false;
+      clearNote();
+      flushBriefing();
       if (r.duplicate) {
         flow = { kind: "todo_duplicate", title, due: f.due, dated: true };
         reply("You already have this.");
+        await resumeDoc();
         return true;
       }
       flow = null;
@@ -468,6 +640,7 @@
       lastRequest = { path: "todo", state: "added", date };
       reply(`Added: ${title}, ${date || "no date"}.`);
       if (opts.onTodoAdded) opts.onTodoAdded();
+      await resumeDoc();
       return true;
     }
 
@@ -581,6 +754,7 @@
         if (r.state === "added") return `I took the to-do path: I added it ${r.date ? `for ${r.date}` : "with no date"}. Nothing went to chat.`;
         return `I took the to-do path, but ${r.state === "waiting" ? "I have not added it yet" : "I did not add it"}. Nothing went to chat.`;
       }
+      if (r.path === "discuss") return r.sent ? "I took the discuss path: your question went to chat about the article, with no tools and no suggestions. Nothing was started." : "I took the discuss path, but it was not sent.";
       if (r.path === "chat") return r.sent ? `I took the chat path: your request went to chat.${r.proposed ? " It suggested a to-do, which is in your list for you to accept. I did not start anything." : ""}` : "I took the chat path, but it was not sent.";
       if (r.path === "task") {
         const how = r.outcome === "did not finish" ? `started it, but it did not finish. ${CHECK_APP.slice(0, -1)}` : r.started ? `ran it (${r.outcome})` : r.outcome ? `${r.outcome}, so it did not run` : "offered it, and it has not run";
@@ -595,10 +769,17 @@
       if (!text || busy) return false;
       const clear = () => { if (given === undefined) ui.input.value = ""; };
       say("");
-      if (flow) { clear(); return flow.kind.startsWith("todo_") ? continueTodo(text) : continueFlow(text); }
       if (R.isWhatDidYouDo(text)) { clear(); local(text, whatDidYouDo()); return true; }
+      // In a discussion every line goes to it, with no routing to tasks or to-dos, until it is stopped.
+      if (discussing) {
+        const ok = await discussPath(text);
+        if (ok) clear();
+        return ok;
+      }
+      if (flow) { clear(); return flow.kind.startsWith("todo_") ? continueTodo(text) : continueFlow(text); }
       let tasks = [];
       try { tasks = (await api.tasks()) || []; } catch (e) { tasks = []; }
+      if (busy) { refuse(WAIT_ASK); return false; } // a file was dropped while the lookup ran; the typed text stays
       const r = R.route(text, tasks, now());
       if (r.path === "todo") { clear(); startTodo(r.todo, text); return true; }
       if (r.path === "task") { clear(); offerTask(r.task, r.explicit, text); return true; }
@@ -617,14 +798,26 @@
       }
       const ok = await chatPath(text);
       if (ok) clear();
+      await resumeDoc(ok);
       return ok;
     }
 
     async function sendDoc() {
-      if (!pendingDoc) return false;
+      if (!pendingDoc || discussing) return false;
       const d = pendingDoc;
-      const ok = await turn(SUMMARY_PROMPT(d.name, d.text), `Summarise: ${d.name}`);
-      if (ok) pendingDoc = null;
+      sendingDoc = true;
+      let ok;
+      try {
+        ok = await turn(SUMMARY_PROMPT(d.name, d.text), `Summarise: ${d.name}`);
+      } finally {
+        sendingDoc = false;
+      }
+      if (ok) {
+        pendingDoc = null;
+        levelDeferred = false;
+      } else {
+        await resumeDoc(false); // a level chosen while it was sent is kept; the line says how to send it
+      }
       return ok;
     }
 
@@ -646,30 +839,79 @@
 
     return {
       ask: () => ask(),
+      briefing,
       sendDoc,
       /** A file dropped on the canvas. Extraction happens on this machine; then a summary is asked for. */
       async drop(paths) {
-        if (busy || !paths || !paths.length) return false;
-        if (paths.length > 1) say("Drop one document at a time.", true);
-        const r = await api.attach(paths[0]);
-        if (!r.ok) {
-          say(r.message, true);
+        if (busy) { refuse(WAIT_DROP); return false; }
+        if (!paths || !paths.length) { say(NO_PATHS, true); return false; }
+        if (paths.length > 1) { say(ONE_AT_A_TIME, true); return false; }
+        // A document is a different conversation: it ends the discussion, so the two never share messages.
+        if (discussing) { discussing = null; messages = []; draw(); }
+        pendingDoc = null; // a new drop replaces a document still waiting for a level
+        levelDeferred = false;
+        const name = String(paths[0]).split(/[\\/]/).filter(Boolean).pop() || "the file";
+        // Reading can take a while for a PDF, so the window says so at once. Busy until the text is read.
+        busy = true;
+        reading = true;
+        say(`Reading ${name}…`);
+        let r;
+        try {
+          r = await api.attach(paths[0]);
+        } catch (e) {
+          r = { ok: false, message: String(e) };
+        }
+        busy = false;
+        reading = false;
+        if (!r || !r.ok) {
+          say((r && r.message) || NO_PATHS, true);
+          settleNote();
+          return false;
+        }
+        // Discuss was pressed while the document was being read: the discussion won, so the document is not kept
+        // to go out at the next classification change.
+        if (discussing) {
+          say(`Not summarising ${r.name}: you started a discussion. Drop it again after you stop discussing.`, false);
+          settleNote();
           return false;
         }
         pendingDoc = { name: r.name, text: r.text };
         say("");
         const ok = await sendDoc();
         if (!ok && pendingDoc && !classification()) say(`Ready to summarise ${r.name}. Choose a classification and I will send it.`, false);
+        settleNote();
         return ok;
       },
-      /** The classification changed. A waiting document goes now. */
+      startDiscussion,
+      stopDiscussion,
+      /** The classification changed. A waiting document goes now. While a read or a reply runs, nothing changes on screen. */
       async classificationChanged() {
+        if (busy) {
+          if (sendingDoc) { levelDeferred = true; return false; } // on its way: nothing is said, but a failed send must not lose the choice
+          // The officer's choice is kept, never lowered.
+          if (pendingDoc) {
+            levelDeferred = true;
+            refuse(WAIT_LEVEL);
+          }
+          return false;
+        }
+        levelDeferred = false;
         say("");
         if (pendingDoc && classification()) return sendDoc();
         return false;
       },
-      state: () => ({ flow: flow && flow.kind, lastRequest: lastRequest && { ...lastRequest }, messages, turns: turns.map((t) => ({ ...t })), pendingDoc: !!pendingDoc, busy }),
+      state: () => ({ flow: flow && flow.kind, lastRequest: lastRequest && { ...lastRequest }, messages, turns: turns.map((t) => ({ ...t })), pendingDoc: !!pendingDoc, busy, discussing: discussing && discussing.id }),
     };
+  }
+
+  /** The briefing as plain lines. An empty day is exactly "Nothing due today". */
+  function briefingText(b) {
+    const lines = (v) => (Array.isArray(v) ? v.filter((l) => l && typeof l.title === "string" && typeof l.reason === "string") : []);
+    const due = lines(b.dueToday);
+    const late = lines(b.overdue);
+    if (!due.length && !late.length) return "Nothing due today";
+    const part = (heading, v) => (v.length ? [heading, ...v.map((l) => `• ${l.title}: ${l.reason}`)] : []);
+    return [...part("Due today", due), ...part("Overdue", late)].join("\n");
   }
 
   /** The page's calls into Rust. */
@@ -685,6 +927,17 @@
           // A suggested to-do, if the reply made a new one: { id, title }, else null.
           const p = r && r.proposed;
           return { ok: true, proposed: p && typeof p === "object" ? p : null };
+        } catch (e) {
+          return { ok: false, error: e && typeof e === "object" ? e : { message: String(e) } };
+        }
+      },
+      /** A turn of a discussion about a feed card (#181): the card's id and the talk so far, nothing else. */
+      async discuss(item, messages, onChunk) {
+        const ch = new Channel();
+        ch.onmessage = (m) => m && typeof m.text === "string" && onChunk(m.text);
+        try {
+          await invoke("chat_discuss", { item, messages, onEvent: ch });
+          return { ok: true, proposed: null };
         } catch (e) {
           return { ok: false, error: e && typeof e === "object" ? e : { message: String(e) } };
         }
@@ -729,16 +982,17 @@
   async function bootOpts(doc, invoke) {
     if (!doc.body || !doc.body.dataset || doc.body.dataset.window !== "main") return {};
     const card = { set: (c) => invoke("card_set", { card: c }) };
+    const briefing = { take: () => invoke("briefing_take") };
     let savedCard = null;
     try {
       savedCard = await invoke("card_get");
     } catch (e) {
       savedCard = null;
     }
-    return { card, savedCard };
+    return { card, savedCard, briefing };
   }
 
-  if (typeof module !== "undefined" && module.exports) module.exports = { createChat, tauriApi, applyProfile, loadProfile, bootOpts, SUMMARY_PROMPT };
+  if (typeof module !== "undefined" && module.exports) module.exports = { createChat, briefingText, tauriApi, applyProfile, loadProfile, bootOpts, SUMMARY_PROMPT };
   else {
     root.addEventListener("DOMContentLoaded", async () => {
       const tauri = root.__TAURI__;
@@ -759,7 +1013,15 @@
       // orb.js is loaded by the main window only; without it nothing here changes (#269).
       const orb = root.CompanionOrb ? (state, size, label) => root.CompanionOrb.createOrb(d, root, { state, size, label }) : undefined;
       const panel = root.CompanionPanel ? root.CompanionPanel.createPanel(d, undefined, orb) : null;
-      const today = root.CompanionToday.createToday(d, root.CompanionToday.todayApi(invoke), { root: d.getElementById("today"), focus, scrollTo, ...(sidebar ? { onView: sidebar.onView } : {}), ...(panel ? { onRows: panel.rows } : {}) });
+      // The Feed's Discuss button (#181) reaches the chat once it exists. Only the prototype's main window has a Feed.
+      const hooks = { discuss: null };
+      const onDiscuss = (card) => {
+        // Chat is shown whether or not the discussion started, so a refusal ("Finish or cancel the question above
+        // first.") is where the officer can read it, not in a hidden pane.
+        if (hooks.discuss) hooks.discuss(card);
+        if (sidebar) sidebar.showChat();
+      };
+      const today = root.CompanionToday.createToday(d, root.CompanionToday.todayApi(invoke), { root: d.getElementById("today"), focus, scrollTo, onDiscuss, classification: () => ui.select.value, ...(sidebar ? { onView: sidebar.onView } : {}), ...(panel ? { onRows: panel.rows } : {}) });
       if (sidebar) sidebar.attach(today.show);
       const boot = await bootOpts(d, invoke);
       const chat = createChat(d, tauriApi(invoke, tauri.core.Channel), ui, {
@@ -768,21 +1030,74 @@
         ...(orb ? { orb } : {}),
         ...boot,
       });
+      hooks.discuss = (card) => chat.startDiscussion(card);
       const send = d.querySelector("[data-send]");
       if (send) send.addEventListener("click", () => chat.ask());
       ui.input.addEventListener("keydown", (e) => {
         if (e.key === "Enter" && !e.isComposing) chat.ask();
       });
       ui.select.addEventListener("change", () => chat.classificationChanged());
-      tauri.event.listen("focus-item", (e) => {
+      // The briefing (#260): on load, and when the window comes back to the front, since a hidden main window
+      // can outlive midnight. No timer. Rust hands it out once a day, so asking again is harmless.
+      if (boot.briefing) {
+        chat.briefing();
+        d.addEventListener("visibilitychange", () => { if (d.visibilityState === "visible") chat.briefing(); });
+        root.addEventListener("focus", () => chat.briefing());
+      }
+      // A page hears a drop only for its own window: with no target, a drop on any window would reach every page that
+      // loads this file. Listening needs a permission (#286): the main window has it, the officer popup does not.
+      const label = (d.body && d.body.dataset && d.body.dataset.window) || "canvas";
+      const target = { target: { kind: "WebviewWindow", label } };
+      const listen = async (name, handler, opts, failed) => {
+        try {
+          await tauri.event.listen(name, handler, opts);
+        } catch (e) {
+          if (failed) failed(e);
+        }
+      };
+      listen("focus-item", (e) => {
         if (!Number.isInteger(e.payload) || e.payload <= 0) return;
         if (sidebar) sidebar.showList();
         today.focusItem(e.payload);
       });
-      tauri.event.listen("tauri://drag-drop", (e) => {
+      // The drop target: text and an outline while a file is over the window. Only the main page has one.
+      const over = d.querySelector("[data-drop]");
+      const showDrop = (on) => { if (over) over.hidden = !on; };
+      listen("tauri://drag-drop", (e) => {
+        showDrop(false);
         if (sidebar) sidebar.showChat(); // so the officer sees what the drop did
         chat.drop(e.payload && e.payload.paths);
+      }, target, () => {
+        // The main window has no other way to say so. The officer popup stays quiet, as it always has.
+        if (!sidebar) return;
+        ui.status.textContent = NO_LISTEN;
+        ui.status.setAttribute("role", "alert");
       });
+      if (over) {
+        listen("tauri://drag-enter", (e) => showDrop(!!(e.payload && e.payload.paths && e.payload.paths.length)), target);
+        listen("tauri://drag-leave", () => showDrop(false), target);
+      }
+      // The quick-capture panel (#255) is the prototype's, so only the main page (the one with a sidebar) listens.
+      if (sidebar) {
+        // Rust announces a to-do written by another window. Idle sends nothing, and reading the list sends nothing.
+        listen("items-changed", () => today.refresh());
+        // A line the panel could not make a to-do of waits in Rust. It goes in the input, after anything already
+        // typed there, and is never sent: the officer reads it first.
+        const takeLine = async () => {
+          let line = null;
+          try {
+            line = await invoke("chat_line_take");
+          } catch (e) {
+            return;
+          }
+          if (typeof line !== "string" || !line) return;
+          sidebar.showChat();
+          ui.input.value = ui.input.value ? `${ui.input.value} ${line}` : line;
+        };
+        // Registered first, then asked, so a line that arrived before this page did is still taken.
+        await listen("chat-line", takeLine);
+        takeLine();
+      }
     });
   }
 })(typeof window !== "undefined" ? window : globalThis);

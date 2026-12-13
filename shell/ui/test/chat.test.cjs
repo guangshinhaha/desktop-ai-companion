@@ -4,7 +4,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { createChat, tauriApi, applyProfile, loadProfile, bootOpts, SUMMARY_PROMPT } = require("../chat.js");
+const { createChat, briefingText, tauriApi, applyProfile, loadProfile, bootOpts, SUMMARY_PROMPT } = require("../chat.js");
 
 class Node {
   constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.value = ""; this._text = ""; this.on = {}; }
@@ -19,13 +19,19 @@ class Node {
 }
 const fakeDoc = { createElement: (t) => new Node(t) };
 
-function setup({ send, attach } = {}) {
+function setup({ send, attach, tasks, discuss } = {}) {
   const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
-  const calls = { send: [], expand: 0, attach: [] };
+  const calls = { send: [], expand: 0, attach: [], discuss: [] };
   const api = {
     expand: () => { calls.expand++; },
+    ...(tasks ? { tasks } : {}),
     send: send ? (c, m, on) => { calls.send.push({ c, m: JSON.parse(JSON.stringify(m)) }); return send(c, m, on); }
       : async (c, m, on) => { calls.send.push({ c, m: JSON.parse(JSON.stringify(m)) }); on("Dear "); on("colleague."); return { ok: true }; },
+    discuss: async (item, m, on) => {
+      calls.discuss.push({ item, m: JSON.parse(JSON.stringify(m)) });
+      if (discuss) return discuss(item, m, on);
+      on("It is about "); on("a made-up thing."); return { ok: true, proposed: null };
+    },
     attach: async (p) => { calls.attach.push(p); return attach ? attach(p) : { ok: true, name: "minutes.docx", text: "Item 1: budget. Action: Test Person." }; },
   };
   const chat = createChat(fakeDoc, api, ui);
@@ -166,6 +172,440 @@ test("a file that cannot be read says so plainly and sends nothing", async () =>
   assert.equal(chat.state().pendingDoc, false);
 });
 
+// ---- a dropped file always answers (#286) ----
+
+const WAIT_DROP = "Wait until I have finished, then drop the file again.";
+const WAIT_LEVEL = "Wait until I have finished. Your choice is kept, and the waiting document goes then.";
+const held = () => { let release; const gate = new Promise((r) => { release = r; }); return { gate, release }; };
+
+test("a drop with no paths says what happened", async () => {
+  const { chat, ui, calls } = setup();
+  ui.select.value = "official-open";
+  assert.equal(await chat.drop([]), false);
+  assert.equal(ui.status.textContent, "I could not read what you dropped. Drop a .docx, .pdf or .txt file.");
+  assert.equal(await chat.drop(undefined), false);
+  assert.match(ui.status.textContent, /could not read what you dropped/);
+  assert.equal(calls.attach.length, 0);
+});
+
+test("two files dropped at once: one line that stays, and nothing is read", async () => {
+  const { chat, ui, calls } = setup();
+  ui.select.value = "official-open";
+  assert.equal(await chat.drop(["/tmp/a.docx", "/tmp/b.docx"]), false);
+  assert.equal(ui.status.textContent, "Drop one document at a time.");
+  assert.equal(calls.attach.length, 0);
+  assert.equal(calls.send.length, 0);
+});
+
+test("a file that throws on read says why and frees the chat", async () => {
+  let n = 0;
+  const { chat, ui, calls } = setup({ attach: async () => { if (n++ === 0) throw new Error("the file was moved"); return { ok: true, name: "b.txt", text: "Made-up." }; } });
+  ui.select.value = "official-open";
+  assert.equal(await chat.drop(["/tmp/a.txt"]), false);
+  assert.match(ui.status.textContent, /the file was moved/);
+  assert.equal(calls.send.length, 0);
+  assert.equal(chat.state().busy, false);
+  assert.equal(await chat.drop(["/tmp/b.txt"]), true, "the next drop is not refused");
+});
+
+test("a file being read says so at once, and typing waits without losing the text", async () => {
+  const { gate, release } = held();
+  const { chat, ui, calls } = setup({ attach: async () => { await gate; return { ok: true, name: "minutes.docx", text: "Made-up." }; } });
+  ui.select.value = "official-open";
+  const dropping = chat.drop(["/Users/test/Desktop/minutes.docx"]);
+  assert.equal(ui.status.textContent, "Reading minutes.docx…");
+  assert.equal(chat.state().busy, true);
+  ui.input.value = "hello";
+  assert.equal(await chat.ask(), false);
+  assert.equal(ui.input.value, "hello", "the typed text is kept");
+  assert.equal(ui.status.textContent, "Reading minutes.docx…");
+  release();
+  assert.equal(await dropping, true);
+  assert.equal(calls.send.length, 1);
+  assert.equal(chat.state().busy, false);
+});
+
+test("a level picked while the file is read is used when the read ends", async () => {
+  const { gate, release } = held();
+  const { chat, ui, calls } = setup({ attach: async () => { await gate; return { ok: true, name: "minutes.docx", text: "Made-up." }; } });
+  const dropping = chat.drop(["/tmp/minutes.docx"]);
+  ui.select.value = "official-open";
+  assert.equal(await chat.classificationChanged(), false);
+  assert.equal(ui.status.textContent, "Reading minutes.docx…", "the read is still shown");
+  release();
+  assert.equal(await dropping, true);
+  assert.equal(calls.send.length, 1);
+  assert.equal(calls.send[0].c, "official-open");
+});
+
+test("a second drop while a file is read is told to wait, and the line outlasts the first drop", async () => {
+  const { gate, release } = held();
+  const { chat, ui, calls } = setup({ attach: async () => { await gate; return { ok: true, name: "minutes.docx", text: "Made-up." }; } });
+  ui.select.value = "official-open";
+  const first = chat.drop(["/tmp/minutes.docx"]);
+  assert.equal(await chat.drop(["/tmp/other.docx"]), false);
+  assert.match(ui.status.textContent, new RegExp(WAIT_DROP));
+  release();
+  assert.equal(await first, true);
+  assert.equal(ui.status.textContent, WAIT_DROP, "still there once the first drop has finished");
+  assert.equal(calls.attach.length, 1);
+});
+
+test("the wait line joins the first drop's own line", async () => {
+  const { gate, release } = held();
+  const { chat, ui } = setup({ attach: async () => { await gate; return { ok: true, name: "minutes.docx", text: "Made-up." }; } });
+  const first = chat.drop(["/tmp/minutes.docx"]); // no level: the file waits for one
+  await chat.drop(["/tmp/other.docx"]);
+  release();
+  assert.equal(await first, false);
+  assert.equal(ui.status.textContent, `Ready to summarise minutes.docx. Choose a classification and I will send it. ${WAIT_DROP}`);
+});
+
+test("a drop while a reply runs is told to wait, and the line lasts after the reply", async () => {
+  const { gate, release } = held();
+  const { chat, ui, calls } = setup({ send: async (c, m, on) => { await gate; on("Done."); return { ok: true }; } });
+  ui.select.value = "official-open";
+  ui.input.value = "hi";
+  const reply = chat.ask();
+  assert.equal(await chat.drop(["/tmp/minutes.docx"]), false);
+  assert.equal(ui.status.textContent, WAIT_DROP);
+  release();
+  await reply;
+  assert.equal(ui.status.textContent, WAIT_DROP);
+  assert.equal(calls.attach.length, 0);
+});
+
+test("a level picked while the document itself is being sent says nothing", async () => {
+  const { gate, release } = held();
+  const { chat, ui } = setup({ send: async (c, m, on) => { await gate; on("Summary."); return { ok: true }; } });
+  assert.equal(await chat.drop(["/tmp/minutes.docx"]), false); // waits for a level
+  ui.select.value = "official-open";
+  const sending = chat.classificationChanged();
+  ui.select.value = "personal";
+  assert.equal(await chat.classificationChanged(), false);
+  assert.equal(ui.status.textContent, "", "no document is waiting: it is the one being sent");
+  release();
+  assert.equal(await sending, true);
+  assert.equal(ui.status.textContent, "");
+});
+
+test("a level picked while a reply runs and a document waits is kept, and the document goes at it when the reply ends", async () => {
+  const { gate, release } = held();
+  let n = 0;
+  const levels = [];
+  // 1: the document's own send fails (it waits). 2: a typed reply, held. 3: the document again.
+  const { chat, ui } = setup({ send: async (c, m, on) => { levels.push(c); n++; if (n === 1) return { ok: false, error: { message: "Could not send." } }; if (n === 2) await gate; on("Summary."); return { ok: true }; } });
+  ui.select.value = "official-open";
+  assert.equal(await chat.drop(["/tmp/minutes.docx"]), false);
+  assert.equal(chat.state().pendingDoc, true);
+  ui.input.value = "hi";
+  const reply = chat.ask();
+  ui.select.value = "personal";
+  assert.equal(await chat.classificationChanged(), false);
+  assert.equal(ui.select.value, "personal", "the officer's choice is never lowered");
+  assert.match(ui.status.textContent, new RegExp(WAIT_LEVEL));
+  release();
+  await reply;
+  assert.deepEqual(levels, ["official-open", "official-open", "personal"], "the reply went at the old level, the waiting document at the chosen one");
+  assert.equal(chat.state().pendingDoc, false);
+  assert.equal(ui.select.value, "personal");
+});
+
+test("a level raised while a reply runs and a document waits: the next typed message goes at it, even if the document's send fails", async () => {
+  const { gate, release } = held();
+  let n = 0;
+  const levels = [];
+  const { chat, ui } = setup({ send: async (c, m, on) => { levels.push(c); n++; if (n === 1 || n === 3) return { ok: false, error: { message: "Could not send." } }; if (n === 2) await gate; on("Ok."); return { ok: true }; } });
+  ui.select.value = "synthetic";
+  assert.equal(await chat.drop(["/tmp/minutes.docx"]), false);
+  ui.input.value = "hi";
+  const reply = chat.ask();
+  ui.select.value = "personal";
+  await chat.classificationChanged();
+  release();
+  await reply; // the waiting document goes at personal and fails: it still waits, with a line
+  assert.equal(chat.state().pendingDoc, true);
+  assert.notEqual(ui.status.textContent, "", "a waiting document is never silent");
+  ui.input.value = "my personal note";
+  await chat.ask();
+  assert.equal(levels[levels.length - 1], "personal", "text marked personal is never sent as made-up");
+});
+
+test("a level picked while a to-do is saved and a document waits: the document goes at it when the save ends", async () => {
+  const { gate, release } = held();
+  const t = todos({ reply: async () => { await gate; return { added: 1 }; } });
+  assert.equal(await t.chat.drop(["/tmp/minutes.docx"]), false); // no level: the document waits
+  t.ui.select.value = "official-open";
+  await t.say("send the made-up return tomorrow 3pm");
+  const adding = t.press("Add");
+  t.ui.select.value = "personal";
+  assert.equal(await t.chat.classificationChanged(), false);
+  assert.equal(t.ui.select.value, "personal");
+  release();
+  await adding;
+  for (let i = 0; i < 5; i++) await tick();
+  assert.deepEqual(t.calls.send, ["personal"], "the document went, at the chosen level");
+  assert.equal(t.chat.state().pendingDoc, false);
+});
+
+const DOC_HELD = "The waiting document has not gone. Choose a level again, or drop it again, to send it.";
+
+test("a to-do save that fails keeps its error, and the waiting document does not go over it", async () => {
+  const { gate, release } = held();
+  const t = todos({ reply: async () => { await gate; throw new Error("down"); } });
+  assert.equal(await t.chat.drop(["/tmp/minutes.docx"]), false);
+  t.ui.select.value = "official-open";
+  await t.say("send the made-up return tomorrow 3pm");
+  const adding = t.press("Add");
+  t.ui.select.value = "personal";
+  await t.chat.classificationChanged();
+  release();
+  await adding;
+  for (let i = 0; i < 5; i++) await tick();
+  assert.match(t.ui.status.textContent, /Could not add that\. Try again\./, "the error stays on screen");
+  assert.ok(t.ui.status.textContent.includes(DOC_HELD), "and it says how to send the document");
+  assert.deepEqual(t.calls.send, [], "the document did not go");
+  assert.equal(t.chat.state().pendingDoc, true);
+});
+
+test("a reply that fails keeps its error, and the waiting document does not go over it", async () => {
+  const { gate, release } = held();
+  let n = 0;
+  const { chat, ui, calls } = setup({ send: async (c, m, on) => { n++; if (n === 1) return { ok: false, error: { message: "Could not send." } }; await gate; return { ok: false, error: { message: "REPLY FAILED" } }; } });
+  ui.select.value = "official-open";
+  await chat.drop(["/tmp/minutes.docx"]);
+  ui.input.value = "hi";
+  const reply = chat.ask();
+  ui.select.value = "personal";
+  await chat.classificationChanged();
+  release();
+  await reply;
+  assert.match(ui.status.textContent, /REPLY FAILED/);
+  assert.ok(ui.status.textContent.includes(DOC_HELD));
+  assert.equal(calls.send.length, 2, "the document did not go again");
+  assert.equal(ui.status.textContent.includes(WAIT_LEVEL), false, "it no longer says the document goes");
+});
+
+test("after a failed reply the line is true: choosing a level again does send the waiting document", async () => {
+  const { gate, release } = held();
+  let n = 0;
+  const { chat, ui, calls } = setup({ send: async (c, m, on) => { n++; if (n === 1) return { ok: false, error: { message: "Could not send." } }; if (n === 2) { await gate; return { ok: false, error: { message: "REPLY FAILED" } }; } on("Ok."); return { ok: true }; } });
+  ui.select.value = "official-open";
+  await chat.drop(["/tmp/minutes.docx"]);
+  ui.input.value = "hi";
+  const reply = chat.ask();
+  ui.select.value = "personal";
+  await chat.classificationChanged();
+  release();
+  await reply;
+  assert.ok(ui.status.textContent.includes("Choose a level again"), "the line says a level choice sends it");
+  assert.equal(calls.send.length, 2);
+  ui.select.value = "official-open";
+  await chat.classificationChanged();
+  assert.equal(calls.send.length, 3, "the level choice sent the document, as the line says");
+  assert.equal(chat.state().pendingDoc, false);
+});
+
+test("a reply that succeeds clears the box before the waiting document goes, so what is typed meanwhile stays", async () => {
+  const { gate, release } = held();
+  const { gate: docGate, release: docRelease } = held();
+  let n = 0;
+  const { chat, ui } = setup({ send: async (c, m, on) => { n++; if (n === 1) return { ok: false, error: { message: "Could not send." } }; if (n === 2) await gate; if (n === 3) await docGate; on("Ok."); return { ok: true }; } });
+  ui.select.value = "official-open";
+  await chat.drop(["/tmp/minutes.docx"]);
+  ui.input.value = "my question";
+  const reply = chat.ask();
+  ui.select.value = "personal";
+  await chat.classificationChanged();
+  release();
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(ui.input.value, "", "the box is cleared when the reply has gone");
+  ui.input.value = "typed next"; // while the document is being sent
+  docRelease();
+  await reply;
+  assert.equal(ui.input.value, "typed next");
+});
+
+function running({ ok = true, send } = {}) {
+  const { gate, release } = held();
+  const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
+  const sent = [];
+  const api = {
+    expand() {},
+    tasks: async () => [{ id: "tsk_s", version: 1, name: "Send report", inputs: [] }],
+    send: send || (async (c, m, on) => { sent.push(c); on("Ok."); return { ok: true }; }),
+    attach: async () => ({ ok: true, name: "minutes.docx", text: "Made-up." }),
+    replay: async () => { await gate; return ok ? { ok: true } : { ok: false, started: false, message: "RUN FAILED" }; },
+  };
+  const chat = createChat(fakeDoc, api, ui, { now: () => NOW });
+  const say = async (t) => { ui.input.value = t; return chat.ask(); };
+  return { chat, ui, sent, say, release };
+}
+
+test("a task run that ends sends the waiting document at the chosen level", async () => {
+  const t = running();
+  await t.chat.drop(["/tmp/minutes.docx"]); // no level: it waits
+  t.ui.select.value = "official-open";
+  await t.say("run Send report");
+  await t.say("yes");
+  const started = t.say("Test Officer");
+  t.ui.select.value = "personal";
+  await t.chat.classificationChanged();
+  t.release();
+  await started;
+  for (let i = 0; i < 5; i++) await tick();
+  assert.deepEqual(t.sent, ["personal"]);
+  assert.equal(t.chat.state().pendingDoc, false);
+});
+
+test("a 'drop the file again' line from an earlier reply does not come back when a task run sends the waiting document", async () => {
+  const { gate, release } = held();
+  let n = 0;
+  const t = running({ send: async (c, m, on) => { n++; if (n === 1) return { ok: false, error: { message: "Could not send." } }; if (n === 2) await gate; on("Ok."); return { ok: true }; } });
+  t.ui.select.value = "official-open";
+  await t.chat.drop(["/tmp/minutes.docx"]); // the send fails: the document waits
+  t.ui.input.value = "hi";
+  const reply = t.chat.ask();
+  await tick();
+  assert.equal(await t.chat.drop(["/tmp/other.docx"]), false); // refused while the reply runs: told to drop it again
+  release();
+  await reply;
+  assert.equal(t.chat.state().pendingDoc, true, "the document still waits");
+  await t.say("run Send report");
+  await t.say("yes");
+  const started = t.say("Test Officer");
+  t.ui.select.value = "personal";
+  await t.chat.classificationChanged();
+  t.release();
+  await started;
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(t.chat.state().pendingDoc, false, "the waiting document went when the run finished");
+  assert.ok(!t.ui.status.textContent.includes(WAIT_DROP), `no drop was refused in this run: ${t.ui.status.textContent}`);
+});
+
+test("a task run that fails does not send the waiting document over it, and says how to send it", async () => {
+  const t = running({ ok: false });
+  await t.chat.drop(["/tmp/minutes.docx"]);
+  t.ui.select.value = "official-open";
+  await t.say("run Send report");
+  await t.say("yes");
+  const started = t.say("Test Officer");
+  t.ui.select.value = "personal";
+  await t.chat.classificationChanged();
+  t.release();
+  await started;
+  for (let i = 0; i < 5; i++) await tick();
+  assert.deepEqual(t.sent, []);
+  assert.ok(t.ui.status.textContent.includes(DOC_HELD));
+  assert.equal(t.chat.state().pendingDoc, true);
+});
+
+test("a drop refused while a to-do is saved does not come back after the next drop", async () => {
+  const { gate, release } = held();
+  const t = todos({ reply: async () => { await gate; return { added: 1 }; } });
+  t.ui.select.value = "official-open";
+  await t.say("send the made-up return tomorrow 3pm");
+  const adding = t.press("Add");
+  assert.equal(await t.chat.drop(["/tmp/minutes.docx"]), false);
+  assert.match(t.ui.status.textContent, new RegExp(WAIT_DROP));
+  release();
+  await adding;
+  assert.doesNotMatch(t.ui.status.textContent, /Wait until/, "nothing is running now");
+  assert.equal(await t.chat.drop(["/tmp/minutes.docx"]), true);
+  assert.doesNotMatch(t.ui.status.textContent, /Wait until/, "and it does not return after the next drop");
+});
+
+test("a level chosen while the waiting document is sent, and that send fails, is not lost: the line says how to send it", async () => {
+  const { gate, release } = held();
+  const { chat, ui, calls } = setup({ send: async (c, m, on) => { if (c === "secret") { await gate; return above; } on("Summary."); return { ok: true }; } });
+  assert.equal(await chat.drop(["/tmp/minutes.docx"]), false); // no level: it waits
+  ui.select.value = "secret";
+  const sending = chat.classificationChanged();
+  ui.select.value = "official-open"; // lowered while that send is held
+  assert.equal(await chat.classificationChanged(), false);
+  release();
+  await sending;
+  assert.deepEqual(calls.send.map((s) => s.c), ["secret"], "nothing goes over the failure");
+  assert.equal(chat.state().pendingDoc, true);
+  assert.ok(ui.status.textContent.includes(DOC_HELD), "the officer is told the document has not gone and how to send it");
+});
+
+test("a drop refused during a reply keeps its line when the waiting document then goes", async () => {
+  const { gate, release } = held();
+  let n = 0;
+  const { chat, ui, calls } = setup({ send: async (c, m, on) => { n++; if (n === 1) return { ok: false, error: { message: "Could not send." } }; if (n === 2) await gate; on("Ok."); return { ok: true }; } });
+  ui.select.value = "official-open";
+  await chat.drop(["/tmp/minutes.docx"]); // the send fails: it waits
+  ui.input.value = "hi";
+  const reply = chat.ask();
+  ui.select.value = "personal";
+  await chat.classificationChanged(); // kept while the reply runs
+  assert.equal(await chat.drop(["/tmp/other.docx"]), false);
+  release();
+  await reply;
+  assert.equal(calls.send.length, 3, "the waiting document went after the reply");
+  assert.equal(calls.attach.length, 1, "the refused file was never read");
+  assert.ok(ui.status.textContent.includes(WAIT_DROP), "and the screen still says to drop the refused file again");
+});
+
+test("a 'drop the file again' line from an earlier reply does not come back when a to-do add sends the waiting document", async () => {
+  const { gate, release } = held();
+  const { gate: addGate, release: addRelease } = held();
+  let n = 0;
+  const t = todos({
+    send: async (c, m, on) => { n++; if (n === 1) return { ok: false, error: { message: "Could not send." } }; if (n === 2) await gate; on("Ok."); return { ok: true }; },
+    reply: async () => { await addGate; return { added: 1 }; },
+  });
+  const { chat, ui } = t;
+  ui.select.value = "official-open";
+  await chat.drop(["/tmp/minutes.docx"]); // the send fails: the document waits
+  ui.input.value = "hi";
+  const reply = chat.ask();
+  await tick();
+  assert.equal(await chat.drop(["/tmp/other.docx"]), false); // refused while the reply runs: told to drop it again
+  release();
+  await reply;
+  assert.equal(chat.state().pendingDoc, true, "the document still waits");
+  await t.say("remind me Friday to send the return");
+  const adding = t.press("Add"); // a to-do add runs...
+  await tick();
+  ui.select.value = "restricted";
+  await chat.classificationChanged(); // ...and the officer picks a level meanwhile
+  addRelease();
+  await adding;
+  await tick();
+  assert.equal(chat.state().pendingDoc, false, "the waiting document went when the add finished");
+  assert.ok(!ui.status.textContent.includes(WAIT_DROP), `no drop was refused in this run: ${ui.status.textContent}`);
+});
+
+test("a drop that lands while a typed message looks up tasks: the typed message is told to wait, not swallowed", async () => {
+  const { gate, release } = held();
+  const { gate: readGate, release: readRelease } = held();
+  const { chat, ui, calls } = setup({ tasks: async () => { await gate; return []; }, attach: async () => { await readGate; return { ok: true, name: "minutes.docx", text: "Made-up." }; } });
+  ui.select.value = "official-open";
+  ui.input.value = "Draft a note to Test Person";
+  const asking = chat.ask();
+  const dropping = chat.drop(["/tmp/minutes.docx"]); // lands while tasks are looked up
+  release();
+  assert.equal(await asking, false);
+  assert.equal(ui.input.value, "Draft a note to Test Person", "the typed text is still in the box");
+  assert.ok(ui.status.textContent.length > 0, "and the window says why it did not go");
+  readRelease();
+  await dropping;
+  assert.equal(calls.send.length, 1, "only the document went");
+  assert.ok(/wait|finished/i.test(ui.status.textContent), "the wait line is still showing after the read");
+});
+
+test("a new drop clears a document still waiting", async () => {
+  let n = 0;
+  const { chat, ui } = setup({ attach: async () => (n++ === 0 ? { ok: true, name: "a.docx", text: "Made-up." } : { ok: false, message: "I can read .docx, .pdf and .txt files." }) });
+  assert.equal(await chat.drop(["/tmp/a.docx"]), false);
+  assert.equal(chat.state().pendingDoc, true);
+  assert.equal(await chat.drop(["/tmp/b.xlsx"]), false);
+  assert.equal(chat.state().pendingDoc, false, "the old document is not sent when a level is chosen");
+  assert.equal(ui.status.textContent, "I can read .docx, .pdf and .txt files.");
+});
+
 test("only one turn at a time", async () => {
   let release;
   const gate = new Promise((r) => { release = r; });
@@ -194,14 +634,15 @@ const at = (...a) => new Date(...a).getTime() / 1000;
 const all = (n) => [n, ...n.children.flatMap(all)];
 const tick = () => new Promise((r) => setImmediate(r));
 
-function todos({ reply, card, savedCard } = {}) {
+function todos({ reply, card, savedCard, send, attach } = {}) {
   const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
   const calls = { send: [], add: [], added: 0 };
   const sent = [];
   const api = {
     expand() {},
     tasks: async () => [],
-    send: async (c, m, on) => { calls.send.push(c); sent.push(m.at(-1).content); on("Sure."); return { ok: true }; },
+    send: send || (async (c, m, on) => { calls.send.push(c); sent.push(m.at(-1).content); on("Sure."); return { ok: true }; }),
+    attach: attach || (async () => ({ ok: true, name: "minutes.docx", text: "Made-up." })),
     todoAdd: async (todo) => { calls.add.push({ ...todo }); return reply ? reply(todo, calls.add.length) : { added: calls.add.length }; },
   };
   const chat = createChat(fakeDoc, api, ui, { now: () => NOW, onTodoAdded: () => { calls.added++; }, ...(card ? { card, savedCard } : {}) });
@@ -895,3 +1336,318 @@ test("an orb that will not start leaves no canvas in the reply", async () => {
   await chat.ask();
   assert.equal(removed, 1, "the canvas was taken out when start threw");
 });
+
+// MARK: the morning briefing (#260)
+
+const made = {
+  dueToday: [{ item: 1, title: "Send the made-up report", reason: "due today 3pm" }, { item: 2, title: "Call back", reason: "due today 12pm, snoozed twice" }],
+  overdue: [{ item: 3, title: "Renew the made-up pass", reason: "due 8 Dec" }],
+  nothing: null,
+};
+
+function withBriefing(takes) {
+  const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
+  const sent = [];
+  const api = { expand() {}, send: async (c, m, on) => { sent.push(JSON.parse(JSON.stringify(m))); on("ok"); return { ok: true }; }, attach: async () => ({ ok: false }) };
+  let taken = 0;
+  const briefing = { take: async () => { const v = takes[Math.min(taken, takes.length - 1)]; taken++; return typeof v === "function" ? v() : v; } };
+  const chat = createChat(fakeDoc, api, ui, { briefing });
+  return { chat, ui, sent, taken: () => taken };
+}
+
+test("the briefing shows what is due and what slipped, each with its reason", async () => {
+  const { chat, ui } = withBriefing([made]);
+  assert.equal(await chat.briefing(), true);
+  const [node] = ui.log.children;
+  assert.equal(node.attrs["data-kind"], "briefing");
+  assert.equal(
+    node.textContent,
+    "Due today\n• Send the made-up report: due today 3pm\n• Call back: due today 12pm, snoozed twice\nOverdue\n• Renew the made-up pass: due 8 Dec"
+  );
+});
+
+test("a second open the same day shows nothing more", async () => {
+  const { chat, ui } = withBriefing([made, null]);
+  await chat.briefing();
+  assert.equal(await chat.briefing(), false);
+  assert.equal(ui.log.children.length, 1);
+});
+
+test("an empty day says exactly Nothing due today", async () => {
+  const { chat, ui } = withBriefing([{ dueToday: [], overdue: [], nothing: "Nothing due today" }]);
+  await chat.briefing();
+  assert.equal(ui.log.children[0].textContent, "Nothing due today");
+  assert.equal(briefingText({}), "Nothing due today");
+});
+
+test("the briefing is never sent to the model: it is not in the messages of the next send", async () => {
+  const { chat, ui, sent } = withBriefing([made]);
+  await chat.briefing();
+  ui.select.value = "official-open";
+  ui.input.value = "What should I do first?";
+  await chat.ask();
+  const everything = JSON.stringify(sent);
+  assert.ok(!everything.includes("made-up report") && !everything.includes("Overdue"), everything);
+  assert.equal(chat.state().messages.length, 2);
+  assert.equal(chat.state().turns.filter((t) => t.kind === "briefing").length, 1);
+});
+
+test("a briefing that arrives during a reply is held until the reply ends, and a failed turn does not eat it", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
+  const api = { expand() {}, send: async () => { await gate; return { ok: false, error: { message: "no" } }; }, attach: async () => ({ ok: false }) };
+  const chat = createChat(fakeDoc, api, ui, { briefing: { take: async () => made } });
+  ui.select.value = "official-open";
+  ui.input.value = "Hello";
+  const asking = chat.ask();
+  assert.equal(await chat.briefing(), true);
+  assert.equal(ui.log.children.filter((c) => c.attrs["data-kind"] === "briefing").length, 0, "not drawn mid-reply");
+  release();
+  await asking;
+  assert.equal(chat.state().turns.filter((t) => t.kind === "briefing").length, 1);
+});
+
+// A briefing that lands while a to-do add or a task run is in flight is shown when that call ends, on every path.
+function briefingDuring(apiPart) {
+  const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
+  ui.select.value = "synthetic";
+  const api = { expand() {}, tasks: async () => [{ id: "tsk_s", version: 1, name: "Send report", inputs: [] }], send: async () => ({ ok: true }), ...apiPart.api(), };
+  const chat = createChat(fakeDoc, api, ui, { briefing: { take: async () => made } });
+  const say = async (t) => { ui.input.value = t; return chat.ask(); };
+  const shown = () => chat.state().turns.filter((t) => t.kind === "briefing").length;
+  return { chat, ui, say, shown };
+}
+
+for (const [name, outcome] of [["adds", () => ({ added: 1 })], ["is a duplicate", () => ({ duplicate: true })], ["fails", () => { throw new Error("no"); }]]) {
+  test(`a briefing held while a to-do add is in flight shows when the add ${name}`, async () => {
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const t = briefingDuring({ api: () => ({ todoAdd: async () => { await gate; return outcome(); } }) });
+    await t.say("send the made-up return tomorrow 3pm");
+    const add = [...all(t.ui.log)].find((n) => n.tag === "button" && n.textContent === "Add");
+    add.click();
+    await tick();
+    assert.equal(t.chat.state().busy, true);
+    assert.equal(await t.chat.briefing(), true);
+    assert.equal(t.shown(), 0, "held while the add is in flight");
+    release();
+    await tick();
+    assert.equal(t.chat.state().busy, false);
+    assert.equal(t.shown(), 1, "shown once the add ends");
+  });
+}
+
+test("a briefing held while a task runs shows when the run ends", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const t = briefingDuring({ api: () => ({ replay: async () => { await gate; return { ok: true }; } }) });
+  await t.say("run Send report");
+  await t.say("yes");
+  const running = t.say("Dana");
+  await tick();
+  assert.equal(t.chat.state().busy, true, JSON.stringify(t.chat.state().turns));
+  assert.equal(await t.chat.briefing(), true);
+  assert.equal(t.shown(), 0);
+  release();
+  await running;
+  assert.equal(t.shown(), 1);
+});
+
+test("without a briefing hook (the officer page) nothing is asked and nothing is shown", async () => {
+  const { chat, ui } = setup();
+  assert.equal(await chat.briefing(), false);
+  assert.equal(ui.log.children.length, 0);
+});
+
+test("a briefing that cannot be read is no briefing", async () => {
+  const { chat, ui } = withBriefing([() => { throw new Error("no"); }]);
+  assert.equal(await chat.briefing(), false);
+  assert.equal(ui.log.children.length, 0);
+});
+
+test("bootOpts gives the main page a lazy briefing hook that calls briefing_take only when asked", async () => {
+  const calls = [];
+  const main = await bootOpts({ body: { dataset: { window: "main" } } }, async (name) => { calls.push(name); return null; });
+  assert.deepEqual(calls, ["card_get"]);
+  await main.briefing.take();
+  assert.deepEqual(calls, ["card_get", "briefing_take"]);
+  assert.equal((await bootOpts({ body: { dataset: {} } }, async () => null)).briefing, undefined);
+});
+
+test("the briefing code uses no timer, no fetch and no model call of its own", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "chat.js"), "utf8");
+  const a = src.indexOf("The morning briefing (#260)");
+  const body = src.slice(a, src.indexOf("function say(", a));
+  for (const banned of ["setTimeout", "setInterval", "fetch(", "api.send", "XMLHttpRequest", "requestAnimationFrame"]) assert.ok(!body.includes(banned), banned);
+  const boot = src.slice(src.indexOf("The briefing (#260): on load"), src.indexOf('tauri.event.listen("focus-item"'));
+  assert.ok(!/setTimeout|setInterval/.test(boot));
+});
+
+// ---- a discussion about a feed card (#181) ----
+
+const CARD = { id: 41, title: "A made-up article" };
+const banner = (ui) => ui.log.children.filter((c) => c.attrs["data-discuss"] === "true");
+
+test("discuss: starting shows who is discussed and a way out, and sends nothing", () => {
+  const { chat, ui, calls } = setup();
+  assert.equal(chat.startDiscussion(CARD), true);
+  assert.equal(banner(ui).length, 1);
+  assert.equal(banner(ui)[0].children[0].textContent, "Discussing: A made-up article");
+  assert.equal(banner(ui)[0].children[1].textContent, "Stop discussing");
+  assert.equal(calls.send.length + calls.discuss.length, 0);
+  assert.equal(chat.state().discussing, 41);
+});
+
+test("discuss: a question goes to chat_discuss with the card's id and the talk so far, with no classification chosen", async () => {
+  const { chat, ui, calls } = setup();
+  chat.startDiscussion(CARD);
+  ui.input.value = "What is this about?";
+  assert.equal(await chat.ask(), true);
+  assert.equal(calls.send.length, 0, "never the ordinary chat");
+  assert.deepEqual(calls.discuss, [{ item: 41, m: [{ role: "user", content: "What is this about?" }] }]);
+  ui.input.value = "And then?";
+  await chat.ask();
+  assert.deepEqual(calls.discuss[1].m, [
+    { role: "user", content: "What is this about?" }, { role: "assistant", content: "It is about a made-up thing." }, { role: "user", content: "And then?" },
+  ]);
+  assert.equal(calls.discuss.every((c) => Object.keys(c).sort().join() === "item,m"), true);
+});
+
+test("discuss: it starts with no earlier messages, and after Stop discussing the next chat turn carries none of it", async () => {
+  const { chat, ui, calls } = setup();
+  ui.select.value = "personal";
+  ui.input.value = "an ordinary question";
+  await chat.ask();
+  assert.equal(chat.state().messages.length, 2);
+  chat.startDiscussion(CARD);
+  assert.deepEqual(chat.state().messages, [], "none of the earlier chat is in the discussion");
+  ui.input.value = "what does the article say?";
+  await chat.ask();
+  assert.deepEqual(calls.discuss[0].m, [{ role: "user", content: "what does the article say?" }]);
+  assert.equal(chat.stopDiscussion(), true);
+  assert.deepEqual(chat.state().messages, [], "stopping clears the discussion");
+  assert.equal(banner(ui).length, 0);
+  ui.input.value = "back to ordinary chat";
+  await chat.ask();
+  assert.deepEqual(calls.send[1].m, [{ role: "user", content: "back to ordinary chat" }], "no article text, no discussion");
+  assert.equal(calls.discuss.length, 1);
+});
+
+test("discuss: Stop and Discuss pressed mid-reply do nothing", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const { chat, ui, calls } = setup({ discuss: async (item, m, on) => { on("part"); await gate; return { ok: true, proposed: null }; } });
+  chat.startDiscussion(CARD);
+  ui.input.value = "slow question";
+  const asked = chat.ask();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(chat.state().busy, true);
+  assert.equal(chat.stopDiscussion(), false, "Stop does nothing mid-reply");
+  assert.equal(chat.startDiscussion({ id: 42, title: "Another" }), false, "Discuss does nothing mid-reply");
+  assert.equal(chat.state().discussing, 41);
+  release();
+  await asked;
+  assert.deepEqual(chat.state().messages, [{ role: "user", content: "slow question" }, { role: "assistant", content: "part" }]);
+  assert.equal(calls.discuss.length, 1);
+});
+
+test("discuss: Discuss mid-reply of an ordinary chat does nothing, so the chat never carries the article", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const { chat, ui } = setup({ send: async (c, m, on) => { on("x"); await gate; return { ok: true }; } });
+  ui.select.value = "personal";
+  ui.input.value = "ordinary";
+  const asked = chat.ask();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(chat.startDiscussion(CARD), false);
+  assert.equal(chat.state().discussing, null);
+  assert.match(ui.status.textContent, /Wait for the reply to finish first\./, "it says why, not nothing");
+  release();
+  await asked;
+  assert.equal(chat.state().messages.length, 2);
+});
+
+test("discuss: a document waiting for a classification is dropped on start and never sent to chat_discuss", async () => {
+  const { chat, ui, calls } = setup();
+  assert.equal(await chat.drop(["/tmp/minutes.docx"]), false);
+  assert.equal(chat.state().pendingDoc, true);
+  chat.startDiscussion(CARD);
+  assert.equal(chat.state().pendingDoc, false);
+  ui.select.value = "personal";
+  await chat.classificationChanged();
+  assert.equal(calls.send.length + calls.discuss.length, 0, "the document went nowhere");
+});
+
+test("discuss: Discuss pressed while a dropped document is still being read leaves no document waiting", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const { chat, ui, calls } = setup({ attach: async () => { await gate; return { ok: true, name: "minutes.docx", text: "made-up minutes" }; } });
+  const dropped = chat.drop(["/tmp/minutes.docx"]);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(chat.startDiscussion(CARD), true);
+  release();
+  assert.equal(await dropped, false);
+  assert.equal(chat.state().pendingDoc, false, "nothing waits for a classification");
+  assert.match(ui.status.textContent, /Not summarising minutes\.docx/);
+  ui.select.value = "personal";
+  await chat.classificationChanged();
+  assert.equal(calls.send.length + calls.discuss.length, 0, "the document went nowhere");
+});
+
+test("discuss: dropping a document ends the discussion", async () => {
+  const { chat, ui, calls } = setup();
+  chat.startDiscussion(CARD);
+  ui.select.value = "personal";
+  await chat.drop(["/tmp/minutes.docx"]);
+  assert.equal(chat.state().discussing, null);
+  assert.equal(banner(ui).length, 0);
+  assert.equal(calls.discuss.length, 0);
+  assert.equal(calls.send.length, 1, "the summary is an ordinary chat turn");
+});
+
+test("discuss: a to-do question is not routed to the to-do path while discussing", async () => {
+  const { chat, ui, calls } = setup();
+  chat.startDiscussion(CARD);
+  ui.input.value = "remind me Friday to send the return";
+  await chat.ask();
+  assert.equal(calls.discuss.length, 1);
+  assert.equal(chat.state().flow, null);
+});
+
+test("discuss: it will not start over a to-do question that is waiting", async () => {
+  const { chat, ui } = setup();
+  ui.input.value = "remind me Friday to send the return";
+  await chat.ask();
+  assert.ok(chat.state().flow, "a to-do question is open");
+  assert.equal(chat.startDiscussion(CARD), false);
+  assert.match(ui.status.textContent, /Finish or cancel/);
+});
+
+test("discuss: a failed turn is taken back and the discussion stays", async () => {
+  const { chat, ui } = setup({ discuss: async () => ({ ok: false, error: { message: "The reply stopped early." } }) });
+  chat.startDiscussion(CARD);
+  ui.input.value = "hello";
+  assert.equal(await chat.ask(), false);
+  assert.equal(chat.state().discussing, 41);
+  assert.deepEqual(chat.state().messages, []);
+  assert.equal(ui.input.value, "hello");
+});
+
+test("discuss: the card's title is drawn as text", () => {
+  const { chat, ui } = setup();
+  chat.startDiscussion({ id: 9, title: "<img src=x onerror=alert(1)>" });
+  assert.equal(banner(ui)[0].children[0].textContent, "Discussing: <img src=x onerror=alert(1)>");
+  assert.equal(banner(ui)[0].children[0].tag, "p");
+});
+
+test("discuss: tauriApi sends chat_discuss with the item, the messages and a channel, and nothing else", async () => {
+  const sent = [];
+  class Channel {}
+  const invoke = async (cmd, args) => { sent.push([cmd, Object.keys(args).sort()]); args.onEvent.onmessage({ text: "hi" }); return { proposed: null }; };
+  const got = [];
+  const r = await tauriApi(invoke, Channel).discuss(41, [{ role: "user", content: "q" }], (t) => got.push(t));
+  assert.deepEqual(sent, [["chat_discuss", ["item", "messages", "onEvent"]]]);
+  assert.deepEqual([r.ok, got], [true, ["hi"]]);
+});
+

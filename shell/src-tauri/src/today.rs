@@ -2,7 +2,7 @@
 //! on one row. Every change is the officer's (`Via::Shell`). Item text is personal data: it goes to
 //! the canvas only, and no error here carries it.
 
-use crate::store::{same_title, Action, ItemDraft, ItemEvent, ItemView, Kind, Origin, Owner, State, Store, Via};
+use crate::store::{same_title, Action, ItemDraft, ItemEvent, ItemView, Kind, Origin, Owner, State, Store, Via, Work};
 use serde_json::{json, Value};
 
 /// A snooze whose time has passed.
@@ -19,6 +19,15 @@ fn closed_why(item: &ItemView) -> Option<String> {
         _ => return None,
     };
     Some(item.close_reason.clone().unwrap_or_else(|| by_officer.into()))
+}
+
+/// Why an assistant task failed, in plain words (#171). Only a failed task has one.
+fn work_note(store: &Store, item: &ItemView) -> Option<&'static str> {
+    if item.work != Some(Work::Failed) {
+        return None;
+    }
+    let note = store.work_note(item.id).ok().flatten()?;
+    Some(crate::assistant::failed_plain(&note))
 }
 
 /// Every item that still has its text. Reading writes nothing: a snooze whose time has passed is
@@ -41,7 +50,12 @@ pub fn list(store: &Store, now: i64) -> Result<Vec<Value>, String> {
                 "id": i.id, "kind": i.kind.as_str(), "title": i.title, "why": i.why,
                 "owner": i.owner.as_str(), "work": i.work.map(|w| w.as_str()), "state": state.as_str(),
                 "due_at": i.due_at, "snooze_until": i.snooze_until, "close_reason": i.close_reason,
-                "closed_why": closed_why(i), "woke": woken, "note": note,
+                "closed_why": closed_why(i), "woke": woken, "work_note": work_note(store, i), "note": note,
+                // The article address of an update (#181), shown as text and opened by id, never by this string.
+                "link": match &i.action { Action::OpenLink(l) => Some(l.as_str()), _ => None },
+                // What an idea offers: a word from the closed set and the to-do it acts on.
+                "action": match &i.action { Action::SetSchedule(_) => "set_schedule", _ => "none" },
+                "action_ref": match &i.action { Action::SetSchedule(r) => json!(r), _ => Value::Null },
             })
         })
         .collect())
@@ -123,6 +137,11 @@ pub fn act_muting(
         "accept" => ItemEvent::Accept,
         "snooze" => {
             let until = until.filter(|t| *t > now).ok_or("a snooze needs a time ahead")?;
+            // The state table has no proposed to snoozed move, and an update (#181) is read, not answered:
+            // snoozing a proposed one accepts it first. A proposed item of any other kind still refuses.
+            if item.state == State::Proposed && item.kind == Kind::Update {
+                store.apply(id, ItemEvent::Accept, Via::Shell, None, now).map_err(|e| e.to_string())?;
+            }
             // The list showed it as open, so wake it first. A crash between the two leaves it open.
             if woke(&item, now) {
                 store.apply(id, ItemEvent::Wake, Via::Shell, None, now).map_err(|e| e.to_string())?;

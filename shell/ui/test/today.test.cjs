@@ -32,17 +32,21 @@ class Node {
 const all = (n) => [n, ...n.children.flatMap(all)];
 const tick = () => new Promise((r) => setImmediate(r));
 
-async function setup(rows, { act, list, muted, repeat, focus, notify, status, notifySet, main, view: connView, connect, pause, disconnect, mail } = {}) {
+async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify, status, notifySet, main, view: connView, connect, pause, disconnect, taskStart, taskOutput, taskAdd, level, mail } = {}) {
   const box = new Node("section");
-  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], unmute: [], notifySet: [], scrolled: [], connections: 0, connect: [], pause: [], disconnect: [], mail: [] };
+  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], ideaRepeat: [], unmute: [], notifySet: [], scrolled: [], connections: 0, connect: [], pause: [], disconnect: [], start: [], output: [], add: [], mail: [] };
   let connState = connView || { paused: false, connections: [] };
   const settings = notify || { hide_names: false, quiet_from: 1320, quiet_to: 480 };
   const api = {
     expand: () => { calls.expand++; },
     list: async () => { calls.list++; return list ? list(calls.list) : rows; },
     repeat: async (id, every) => { calls.repeat.push([id, every]); if (repeat) repeat(id, every); },
+    ideaRepeat: async (id, every) => { calls.ideaRepeat.push([id, every]); if (ideaRepeat) ideaRepeat(id, every); },
     muted: async () => { calls.muted++; return muted ? muted(calls.muted) : []; },
     unmute: async (rule, subject) => { calls.unmute.push([rule, subject]); },
+    taskStart: async (id) => { calls.start.push(id); if (taskStart) return taskStart(id); return { work: "working" }; },
+    taskOutput: async (id) => { calls.output.push(id); return taskOutput ? taskOutput(id) : "A made-up draft."; },
+    taskAdd: async (title, classification) => { calls.add.push([title, classification]); if (taskAdd) return taskAdd(title); return { added: 1 }; },
     notifyGet: async () => settings,
     notifyStatus: async () => status || "on",
     notifySet: async (change) => { calls.notifySet.push(change); if (notifySet) return notifySet(change); return { hide_names: change.hideNames, quiet_from: change.quietFrom, quiet_to: change.quietTo }; },
@@ -57,7 +61,7 @@ async function setup(rows, { act, list, muted, repeat, focus, notify, status, no
   };
   const doc = { createElement: (t) => new Node(t) };
   if (main) doc.body = { dataset: { window: "main" } };
-  const today = T.createToday(doc, api, { root: box, now: () => NOW, focus, scrollTo: (id) => calls.scrolled.push(id) });
+  const today = T.createToday(doc, api, { root: box, now: () => NOW, focus, scrollTo: (id) => calls.scrolled.push(id), classification: () => (level === undefined ? "synthetic" : level) });
   await tick();
   const nodes = () => all(box);
   const headings = () => nodes().filter((n) => n.tag === "h2").map((n) => n.textContent);
@@ -414,6 +418,166 @@ test("the time helpers round-trip and refuse anything that is not HH:MM", () => 
   for (const bad of ["", "8:05", "24:00", "12:60", "ab:cd", null]) assert.equal(T.fromTime(bad), null, String(bad));
 });
 
+// ---- Tasks for the assistant (#171) ----
+
+const mine = (title, work, more = {}) => row(title, { owner: "assistant", work, why: "You gave this to the assistant", ...more });
+
+test("a task for the assistant that has not started shows Start, and nothing runs until it is pressed", async () => {
+  const t = await setup([mine("Draft a reply to the made-up supplier", "not_started")]);
+  await t.view("Tasks");
+  assert.ok(t.buttons("Draft a reply").includes("Start"));
+  assert.ok(t.item("Draft a reply").textContent.includes("Not started"));
+  assert.deepEqual(t.calls.start, []);
+});
+
+test("Start asks the shell to start that one task, then reads the list again", async () => {
+  const rows = [mine("Draft a reply", "not_started")];
+  let started = false;
+  const t = await setup(rows, { list: () => (started ? [{ ...rows[0], work: "working" }] : rows), taskStart: () => { started = true; } });
+  await t.view("Tasks");
+  const reads = t.calls.list;
+  await t.press("Draft a reply", "Start");
+  assert.deepEqual(t.calls.start, [rows[0].id]);
+  assert.ok(t.calls.list > reads);
+  assert.ok(t.item("Draft a reply").textContent.includes("Working"));
+  assert.ok(!t.buttons("Draft a reply").includes("Start"), "a working task cannot be started again");
+});
+
+test("each of the five states is labelled, and only a task that has not started has Start", async () => {
+  const states = [["not_started", "Not started"], ["working", "Working"], ["waiting_approval", "Waiting for your approval"], ["ready", "Ready"], ["failed", "Failed"]];
+  const t = await setup(states.map(([w]) => mine(`task ${w}`, w)));
+  await t.view("Tasks");
+  for (const [w, label] of states) {
+    assert.ok(t.item(`task ${w}`).textContent.includes(label), w);
+    assert.equal(t.buttons(`task ${w}`).includes("Start"), w === "not_started", w);
+  }
+});
+
+test("a failed task says why in plain words, and cannot be started again", async () => {
+  const t = await setup([mine("Draft x", "failed", { work_note: "The app closed while this was running, so it stopped. Nothing was sent anywhere." })]);
+  await t.view("Tasks");
+  assert.ok(t.item("Draft x").textContent.includes("Failed"));
+  assert.ok(t.item("Draft x").textContent.includes("The app closed while this was running"));
+  assert.ok(!t.buttons("Draft x").includes("Start"));
+});
+
+test("a ready task shows its draft on Read draft and hides it again", async () => {
+  const t = await setup([mine("Draft y", "ready")], { taskOutput: () => "Dear made-up supplier,\nThank you." });
+  await t.view("Tasks");
+  assert.ok(!t.item("Draft y").textContent.includes("Dear made-up supplier"));
+  await t.press("Draft y", "Read draft");
+  assert.ok(t.item("Draft y").textContent.includes("Dear made-up supplier"));
+  assert.deepEqual(t.calls.output, [next]);
+  await t.press("Draft y", "Hide draft");
+  assert.ok(!t.item("Draft y").textContent.includes("Dear made-up supplier"));
+});
+
+test("a task that could not start says so and the list shows where things stand", async () => {
+  const t = await setup([mine("Draft z", "not_started")], { taskStart: () => { throw new Error("secret detail"); } });
+  await t.view("Tasks");
+  await t.press("Draft z", "Start");
+  assert.match(t.box.textContent, /Could not start that/);
+  assert.ok(!t.box.textContent.includes("secret detail"));
+});
+
+test("giving the assistant a task sends the title and the chosen classification, and it is not started", async () => {
+  const t = await setup([]);
+  await t.view("Tasks");
+  t.field("assistant-task").value = "  Draft the made-up agenda ";
+  t.field("assistant-task").on.input();
+  const add = all(t.box).find((n) => n.tag === "button" && n.textContent === "Add task");
+  add.click();
+  await tick();
+  assert.deepEqual(t.calls.add, [["Draft the made-up agenda", "synthetic"]]);
+  assert.deepEqual(t.calls.start, []);
+});
+
+test("a task is not added with no classification chosen", async () => {
+  const t = await setup([], { level: "" });
+  await t.view("Tasks");
+  t.field("assistant-task").value = "Draft the made-up agenda";
+  t.field("assistant-task").on.input();
+  all(t.box).find((n) => n.tag === "button" && n.textContent === "Add task").click();
+  await tick();
+  assert.deepEqual(t.calls.add, []);
+  assert.match(t.box.textContent, /Choose a classification first/);
+  assert.equal(t.field("assistant-task").value, "Draft the made-up agenda", "what was typed is kept");
+});
+
+test("the page asks the shell for Start and nothing else on load", async () => {
+  const seen = [];
+  const api = T.todayApi((cmd) => { seen.push(cmd); return Promise.resolve([]); });
+  await Promise.all([api.list(), api.muted()]);
+  assert.ok(!seen.some((c) => c.startsWith("assistant_task")), seen.join());
+  await api.taskStart(1);
+  assert.deepEqual(seen.slice(-1), ["assistant_task_start"]);
+});
+
+test("only the Start button's handler calls taskStart", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "today.js"), "utf8");
+  const uses = src.split("\n").filter((l) => /api\.taskStart\(/.test(l));
+  assert.equal(uses.length, 1);
+  const chat = fs.readFileSync(path.join(__dirname, "..", "chat.js"), "utf8");
+  assert.ok(!/taskStart|assistant_task_start/.test(chat), "no other page code starts a task");
+});
+
+// MARK: idea cards (#182)
+
+const idea = (title, more = {}) => row(title, { kind: "idea", state: "proposed", why: "You've added this 3 times", action: "set_schedule", action_ref: "9", ...more });
+
+test("an idea card shows in Proposals with one action button and Dismiss, and no Accept or discuss", async () => {
+  const t = await setup([idea("Repeat: Send Return")]);
+  assert.deepEqual(t.headings(), ["Proposals"]);
+  assert.deepEqual(t.buttons("Repeat: Send Return"), ["Make it repeat", "Dismiss"]);
+  assert.match(t.box.textContent, /You've added this 3 times/);
+});
+
+test("the button only opens the schedule step; nothing repeats until Every week or Every month is pressed", async () => {
+  const rows = [idea("Repeat: Send Return")];
+  const t = await setup(rows);
+  await t.press("Repeat: Send Return", "Make it repeat");
+  assert.deepEqual(t.buttons("Repeat: Send Return"), ["Every week", "Every month", "Back"]);
+  assert.deepEqual(t.calls.ideaRepeat, []);
+  await t.press("Repeat: Send Return", "Back");
+  assert.deepEqual(t.buttons("Repeat: Send Return"), ["Make it repeat", "Dismiss"]);
+  assert.deepEqual(t.calls.ideaRepeat, []);
+  await t.press("Repeat: Send Return", "Make it repeat");
+  const reads = t.calls.list;
+  await t.press("Repeat: Send Return", "Every month");
+  assert.deepEqual(t.calls.ideaRepeat, [[rows[0].id, "monthly"]]);
+  assert.equal(t.calls.list, reads + 1, "the list is read again");
+  assert.deepEqual(t.calls.act, [], "no accept call");
+});
+
+test("dismissing an idea card is the ordinary dismiss, with Undo", async () => {
+  const rows = [idea("Repeat: Send Return")];
+  const t = await setup(rows);
+  await t.press("Repeat: Send Return", "Dismiss");
+  assert.deepEqual(t.calls.act, [[rows[0].id, "dismiss", null]]);
+  assert.deepEqual(t.buttons("Repeat: Send Return"), ["Undo"]);
+});
+
+test("a refused idea repeat says so plainly and drops the schedule step", async () => {
+  const t = await setup([idea("Repeat: Send Return")], { ideaRepeat: () => { throw new Error("boom"); } });
+  await t.press("Repeat: Send Return", "Make it repeat");
+  await t.press("Repeat: Send Return", "Every week");
+  assert.match(t.box.textContent, /Could not make that repeat/);
+  assert.ok(!t.box.textContent.includes("boom"));
+  assert.deepEqual(t.buttons("Repeat: Send Return").slice(0, 1), ["Make it repeat"]);
+});
+
+test("an idea with no schedule action, or a follow-up, keeps the plain Accept", async () => {
+  const t = await setup([idea("Idea with nothing", { action: "none", action_ref: null }), row("a follow", { kind: "follow_up", state: "proposed" })]);
+  assert.deepEqual(t.buttons("Idea with nothing"), ["Accept", "Dismiss"]);
+  assert.deepEqual(t.buttons("a follow"), ["Accept", "Dismiss"]);
+});
+
+test("the page's api calls idea_repeat with the card and the choice", async () => {
+  const calls = [];
+  await T.todayApi(async (...a) => { calls.push(a); }).ideaRepeat(4, "weekly");
+  assert.deepEqual(calls, [["idea_repeat", { id: 4, every: "weekly" }]]);
+});
+
 // MARK: connections (#173)
 
 const ACCOUNT = (more = {}) => ({ id: "c" + "0".repeat(31) + "1", provider: "google", address: "ana@example.com", label: "personal", enabled: true, access: "Sign-in and email address", last_sync: null, ...more });
@@ -588,6 +752,309 @@ test("a connections read that fails says so, and the rest of Settings still show
     return box;
   })();
   assert.ok(failing.textContent.includes("Could not read the connections") && failing.textContent.includes("Hide names in notifications"));
+});
+
+// ---- the Feed (#181) ----
+
+const update = (title, more = {}) => row(title, {
+  kind: "update", why: "From A Made-up Feed", state: "proposed", link: `https://news.example/${title.length}`, ...more,
+});
+
+/** `setup`, with the feed's own calls added to the fake backend. */
+async function feedSetup(rows, { feed, refresh, add, remove, open, onDiscuss, act, list } = {}) {
+  const box = new Node("section");
+  const calls = { order: [], act: [], open: [], add: [], remove: [], discuss: [] };
+  const info = feed || { sources: [{ id: 1, url: "https://feed.example/rss", name: "A Made-up Feed", problem: null }], today: 2, limit: 5, excerpts: {} };
+  const api = {
+    expand() {},
+    list: async () => { calls.order.push("list"); return list ? list() : rows; },
+    muted: async () => [],
+    notifyGet: async () => ({ hide_names: false, quiet_from: null, quiet_to: null }),
+    notifyStatus: async () => "on",
+    act: async (id, action, until) => { calls.act.push([id, action, until]); return act ? act(id, action) : { state: { done: "done", snooze: "snoozed", dismiss: "dismissed", undo: "open" }[action] }; },
+    feedGet: async () => { calls.order.push("feedGet"); return info; },
+    feedRefresh: async () => { calls.order.push("feedRefresh"); if (refresh) return refresh(); return { fetched: 1 }; },
+    feedAdd: async (url) => { calls.add.push(url); if (add) return add(url); return { added: 2 }; },
+    feedRemove: async (id) => { calls.remove.push(id); if (remove) return remove(id); return { removed: id }; },
+    open: async (id) => { calls.open.push(id); if (open) return open(id); return { state: "done" }; },
+  };
+  const today = T.createToday({ createElement: (t) => new Node(t) }, api, {
+    root: box, now: () => NOW, onView: () => {}, onDiscuss: (c) => calls.discuss.push(c),
+  });
+  await tick();
+  const nodes = () => all(box);
+  const headings = () => nodes().filter((n) => n.tag === "h2").map((n) => n.textContent);
+  const card = (title) => nodes().find((n) => n.tag === "li" && n.attrs["data-kind"] === "update" && n.textContent.includes(title));
+  const press = async (where, label) => { const b = all(where).find((n) => n.tag === "button" && n.textContent === label); assert.ok(b, `${label}`); b.click(); await tick(); };
+  const field = () => nodes().find((n) => n.tag === "input");
+  return { today, box, calls, nodes, headings, card, press, field };
+}
+
+test("feed: an update is in neither Today nor the live Tasks, but a closed one is under Closed", () => {
+  const rows = [update("proposed news"), update("open news", { state: "open" }), update("done news", { state: "done" }), row("a to-do", { due_at: at(2026, 11, 3, 17, 0) })];
+  assert.deepEqual(T.groups(rows, NOW).flatMap((g) => g.rows.map((r) => r.title)), ["a to-do"]);
+  const s = T.sections(rows);
+  assert.deepEqual(s.map((x) => [x.title, x.rows.map((r) => r.title)]), [["Yours", ["a to-do"]], ["The assistant's", []], ["Closed", ["done news"]]]);
+});
+
+test("feed: opening it draws what is stored, fetches once, then reads again", async () => {
+  const f = await feedSetup([update("first news")]);
+  assert.equal(f.card("first news"), undefined, "the list view is not the Feed yet");
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  assert.deepEqual(f.calls.order.filter((c) => c !== "feedGet"), ["list", "list", "feedRefresh", "list"], "the page read once on creation, then stored, fetch, read");
+  assert.equal(f.calls.order.filter((c) => c === "feedRefresh").length, 1, "one fetch per opening");
+  const refreshAt = f.calls.order.indexOf("feedRefresh");
+  assert.ok(f.calls.order.slice(0, refreshAt).includes("list") && f.calls.order.slice(refreshAt).includes("list"), f.calls.order.join());
+  assert.ok(f.card("first news"));
+});
+
+test("feed: the layout is Today's groups, then Updates, then Sources", async () => {
+  const f = await feedSetup([row("due later today", { due_at: at(2026, 11, 3, 17, 0) }), update("first news")]);
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  assert.deepEqual(f.headings(), ["Due today", "Updates", "Sources"]);
+});
+
+test("feed: updates are newest first, and snoozed ones are not shown", async () => {
+  const f = await feedSetup([update("older news"), update("newer news"), update("snoozed news", { state: "snoozed", snooze_until: at(2026, 12, 9, 9, 0) }), update("woken news", { state: "open", woke: true })]);
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  const titles = f.nodes().filter((n) => n.attrs["data-kind"] === "update").map((n) => all(n).find((x) => x.attrs.class === "title").textContent);
+  assert.deepEqual(titles, ["woken news", "newer news", "older news"]);
+});
+
+test("feed: a card shows title, source, excerpt and the full link as text", async () => {
+  const r = update("a news item", { link: "https://news.example/a/very/long/path?id=7&x=1" });
+  const f = await feedSetup([r], { feed: { sources: [], today: 1, limit: 5, excerpts: { [r.id]: "About a made-up thing." } } });
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  const text = f.card("a news item").textContent;
+  for (const part of ["a news item", "From A Made-up Feed", "About a made-up thing.", "https://news.example/a/very/long/path?id=7&x=1"]) assert.ok(text.includes(part), part);
+});
+
+test("feed: a card's four buttons call the right command with only an id", async () => {
+  const r = update("press news");
+  const f = await feedSetup([r, update("other news")]);
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  assert.deepEqual(all(f.card("press news")).filter((n) => n.tag === "button").map((n) => n.textContent), ["Open", "Snooze", "Dismiss", "Discuss"]);
+  await f.press(f.card("press news"), "Open");
+  assert.deepEqual(f.calls.open, [r.id], "Open sends the id and no address");
+  assert.equal(f.card("press news").textContent.includes("Opened"), true);
+  await f.press(f.card("press news"), "Undo");
+  assert.deepEqual(f.calls.act.at(-1), [r.id, "undo", null]);
+  await f.press(f.card("press news"), "Snooze");
+  assert.equal(f.calls.act.at(-1)[0], r.id);
+  assert.equal(f.calls.act.at(-1)[1], "snooze");
+  assert.ok(f.calls.act.at(-1)[2] > NOW.getTime() / 1000, "tomorrow at nine");
+  await f.press(f.card("press news"), "Undo");
+  await f.press(f.card("press news"), "Dismiss");
+  assert.deepEqual(f.calls.act.at(-1), [r.id, "dismiss", null]);
+  await f.press(f.card("other news"), "Discuss");
+  assert.deepEqual(f.calls.discuss, [{ id: f.calls.discuss[0].id, title: "other news" }]);
+  assert.deepEqual(Object.keys(f.calls.discuss[0]).sort(), ["id", "title"]);
+});
+
+test("feed: markup in a title, source, excerpt, link or source name is drawn as text", async () => {
+  const bad = "<img src=x onerror=alert(1)>";
+  const r = update(bad, { why: `From ${bad}`, link: `https://news.example/?q=${bad}` });
+  const f = await feedSetup([r], { feed: { sources: [{ id: 3, url: bad, name: bad, problem: bad }], today: 1, limit: 5, excerpts: { [r.id]: bad } } });
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  assert.ok(f.card(bad).textContent.includes(bad));
+  const tags = new Set(f.nodes().map((n) => n.tag));
+  assert.ok(!tags.has("img") && !tags.has("script"), [...tags].join());
+  assert.ok(!fs.readFileSync(path.join(__dirname, "..", "today.js"), "utf8").includes("innerHTML"));
+});
+
+test("feed: sources are listed with their problem and limit, and can be added and removed", async () => {
+  const f = await feedSetup([], { feed: { sources: [
+    { id: 1, url: "https://a.example/rss", name: "Feed A", problem: null },
+    { id: 2, url: "https://b.example/rss", name: "Feed B", problem: "That address did not answer in time." },
+  ], today: 0, limit: 5, excerpts: {} } });
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  const text = f.box.textContent;
+  for (const part of ["Feed A", "https://b.example/rss", "That address did not answer in time.", "5 a day", "Nothing new from your sources."]) assert.ok(text.includes(part), part);
+  f.field().value = "  https://c.example/rss ";
+  await f.press(f.box, "Add");
+  assert.deepEqual(f.calls.add, ["https://c.example/rss"]);
+  const feedB = f.nodes().find((n) => n.tag === "li" && n.attrs["data-kind"] === "source" && n.textContent.includes("Feed B"));
+  await f.press(feedB, "Remove");
+  assert.deepEqual(f.calls.remove, [2]);
+});
+
+test("feed: an address the shell refuses shows its plain words and keeps what was typed", async () => {
+  const f = await feedSetup([], { add: async () => { throw "a feed address must start with https://"; } });
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  f.field().value = "http://c.example/rss";
+  await f.press(f.box, "Add");
+  assert.match(f.box.textContent, /must start with https/);
+  assert.equal(f.field().value, "http://c.example/rss");
+  // The refusal sits in the Sources block beside the field, not at the top of the pane where a long Feed hides it.
+  const text = f.box.textContent;
+  assert.ok(text.indexOf("must start with https") > text.indexOf("Sources"), "after the Sources heading, beside the field");
+  const kids = f.box.children;
+  const at = kids.findIndex((c) => c.attrs && c.attrs.role === "alert");
+  const sources = kids.findIndex((c) => c.textContent === "Sources");
+  assert.ok(sources >= 0 && at > sources, "the alert follows the Sources heading, so it is beside the field");
+  f.today.show("today");
+  f.today.show("feed");
+  assert.doesNotMatch(f.box.textContent, /must start with https/, "gone once the Feed is left");
+});
+
+test("feed: a fetch that fails leaves what is stored on screen, with a plain line", async () => {
+  const f = await feedSetup([update("kept news")], { refresh: async () => { throw new Error("boom"); } });
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  assert.ok(f.card("kept news"));
+  assert.match(f.box.textContent, /Could not check your sources/);
+});
+
+test("feed: a failed Open says so and leaves the card where it was", async () => {
+  const f = await feedSetup([update("stuck news")], { open: async () => { throw "The link could not be opened."; } });
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  await f.press(f.card("stuck news"), "Open");
+  assert.match(f.box.textContent, /Could not open that link/);
+  assert.deepEqual(all(f.card("stuck news")).filter((n) => n.tag === "button").map((n) => n.textContent), ["Open", "Snooze", "Dismiss", "Discuss"]);
+});
+
+test("feed: focusItem from the Feed leaves it, so a clicked reminder is shown", async () => {
+  const todo = row("a reminder", { due_at: at(2026, 11, 3, 17, 0) });
+  const f = await feedSetup([todo, update("some news")]);
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  await f.today.focusItem(todo.id);
+  const focused = f.nodes().filter((n) => n.tag === "li" && n.attrs["data-focus"] === "true").map((n) => n.textContent);
+  assert.equal(focused.length, 1);
+  assert.match(focused[0], /a reminder/);
+  assert.ok(!f.headings().includes("Updates"), "the Feed is no longer showing");
+});
+
+test("feed: today.js has no timers", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "today.js"), "utf8");
+  for (const timer of ["setInterval", "setTimeout", "requestAnimationFrame", "localStorage", "sessionStorage"]) assert.ok(!src.includes(timer), timer);
+});
+
+const gate = () => { let go; const wait = new Promise((r) => { go = r; }); return { wait, go }; };
+
+test("feed: Add fetches the new address and says what it found, not only that nothing is new", async () => {
+  const problem = { sources: [{ id: 3, url: "https://c.example/rss", name: "c.example", problem: null }], today: 0, limit: 5, excerpts: {} };
+  const f = await feedSetup([], { feed: problem, refresh: async () => { problem.sources[0].problem = "That address did not give a feed."; return { fetched: 0 }; } });
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  const before = f.calls.order.filter((x) => x === "feedRefresh").length;
+  f.field().value = "https://c.example/rss";
+  await f.press(f.box, "Add");
+  await tick(); await tick();
+  assert.deepEqual(f.calls.add, ["https://c.example/rss"]);
+  assert.equal(f.calls.order.filter((x) => x === "feedRefresh").length, before + 1, "Add asks the shell to fetch");
+  assert.ok(f.calls.order.lastIndexOf("feedRefresh") > f.calls.order.indexOf("feedRefresh"), "after the first check");
+  assert.match(f.box.textContent, /That address did not give a feed\./);
+});
+
+test("feed: Add while a fetch is running waits for it, then fetches again", async () => {
+  const hold = gate();
+  let calls = 0;
+  const f = await feedSetup([], { refresh: async () => { calls += 1; if (calls === 1) await hold.wait; return { fetched: 1 }; } });
+  f.today.show("feed");
+  await tick(); await tick();
+  assert.equal(calls, 1, "the Feed's own fetch is running");
+  f.field().value = "https://c.example/rss";
+  await f.press(f.box, "Add");
+  await tick(); await tick();
+  assert.equal(calls, 1, "the second fetch does not start while the first runs");
+  hold.go();
+  await tick(); await tick(); await tick(); await tick();
+  assert.equal(calls, 2, "then the new address is fetched");
+});
+
+test("feed: a fetch that ends does not replace the address field or its focus", async () => {
+  const hold = gate();
+  const f = await feedSetup([], { refresh: async () => { await hold.wait; return { fetched: 1 }; } });
+  f.today.show("feed");
+  await tick(); await tick();
+  const typing = f.field();
+  typing.value = "https://half-typed.example";
+  hold.go();
+  await tick(); await tick(); await tick();
+  assert.equal(f.field(), typing, "the same field, so focus and caret stay");
+  assert.equal(f.field().value, "https://half-typed.example");
+});
+
+test("feed: dismissing during the fetch keeps the card's result and its Undo after the fetch ends", async () => {
+  const hold = gate();
+  const rows = [update("kept news")];
+  const f = await feedSetup(rows, {
+    refresh: async () => { await hold.wait; return { fetched: 1 }; },
+    act: (id, action) => { rows[0].state = action === "dismiss" ? "dismissed" : "open"; return { state: rows[0].state }; },
+  });
+  f.today.show("feed");
+  await tick(); await tick();
+  await f.press(f.card("kept news"), "Dismiss");
+  assert.match(f.card("kept news").textContent, /Dismissed/);
+  hold.go();
+  await tick(); await tick(); await tick();
+  assert.match(f.card("kept news").textContent, /Dismissed/, "the result stays");
+  const undo = all(f.card("kept news")).find((n) => n.tag === "button" && n.textContent === "Undo");
+  assert.ok(undo, "with its Undo");
+  rows[0].state = "open";
+  undo.click();
+  await tick(); await tick();
+  assert.deepEqual(all(f.card("kept news")).filter((n) => n.tag === "button").map((n) => n.textContent), ["Open", "Snooze", "Dismiss", "Discuss"]);
+});
+
+test("feed: a read that began before a dismissal does not draw the card live again", async () => {
+  const hold = gate();
+  const rows = [update("stale news")];
+  let reads = 0;
+  const f = await feedSetup(rows, {
+    list: async () => { reads += 1; if (reads === 2) { await hold.wait; return [{ ...rows[0], state: "proposed" }]; } return rows; },
+    refresh: async () => ({ fetched: 0 }),
+    act: () => ({ state: "dismissed" }),
+  });
+  f.today.show("feed");
+  await tick(); await tick();
+  assert.equal(reads, 2, "a read is in flight");
+  await f.press(f.card("stale news"), "Dismiss");
+  hold.go();
+  await tick(); await tick(); await tick();
+  assert.match(f.card("stale news").textContent, /Dismissed/);
+  assert.ok(!all(f.card("stale news")).some((n) => n.tag === "button" && n.textContent === "Discuss"), "not live again");
+});
+
+test("feed: leaving the Feed drops a card's result, so it is not shown again on return", async () => {
+  const rows = [update("gone news")];
+  const f = await feedSetup(rows, { act: () => { rows[0].state = "dismissed"; return { state: "dismissed" }; } });
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  await f.press(f.card("gone news"), "Dismiss");
+  f.today.show("tasks");
+  await tick(); await tick();
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  assert.equal(f.card("gone news"), undefined);
+});
+
+test("feed: a second Add while the first one's fetch runs is taken", async () => {
+  const hold = gate();
+  let calls = 0;
+  const f = await feedSetup([], { refresh: async () => { calls += 1; if (calls === 2) await hold.wait; return { fetched: 1 }; } });
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  f.field().value = "https://a.example/rss";
+  await f.press(f.box, "Add");
+  await tick(); await tick();
+  f.field().value = "https://b.example/rss";
+  await f.press(f.box, "Add");
+  await tick(); await tick();
+  assert.deepEqual(f.calls.add, ["https://a.example/rss", "https://b.example/rss"], "the second address was added while the first was being checked");
+  hold.go();
+  for (let i = 0; i < 6; i++) await tick();
+  assert.ok(calls >= 3, "and it is fetched too");
 });
 
 // ---- mail follow-ups (#174): a preview before the first model call, then the result

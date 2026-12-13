@@ -1,9 +1,10 @@
 //! Menu-bar shell. One tray icon, one canvas window created on demand and destroyed on close,
 //! so an idle officer shell holds no web view. The prototype build instead keeps one main window with a
-//! Dock icon (decision 0018). The only network call is chat to the companion service (`chat.rs`), over
-//! https or to this machine.
+//! Dock icon (decision 0018). The network calls are chat to the companion service (`chat.rs`), over https or
+//! to this machine, and, in the prototype only, the public feeds the user chose (`feed.rs`, decision 0020).
 
 pub mod approval;
+pub mod assistant;
 #[cfg(feature = "prototype")]
 pub mod background;
 pub mod card;
@@ -12,9 +13,13 @@ pub mod connectors;
 pub mod chat;
 pub mod csv;
 pub mod executor;
+#[cfg(feature = "prototype")]
+pub mod feed;
 pub mod extract;
+pub mod ideas;
 pub mod listrun;
 pub mod progress;
+pub mod quick;
 pub mod recording;
 pub mod notes;
 pub mod reuse;
@@ -91,12 +96,12 @@ fn toggle_canvas(app: &AppHandle) {
     }
 }
 
-/// The shortcut and the tray click: the officer popup toggles; the prototype shows its main window.
+/// The shortcut and the tray click: the officer popup toggles; the prototype toggles its quick-capture panel (#255).
 fn open_from_shortcut_or_tray(app: &AppHandle) {
     #[cfg(not(feature = "prototype"))]
     toggle_canvas(app);
     #[cfg(feature = "prototype")]
-    show_main(app, None);
+    toggle_quick(app);
 }
 
 /// A clicked notification: the officer popup opens on the item; the prototype shows its main window on it.
@@ -144,6 +149,135 @@ fn show_main(app: &AppHandle, item: Option<i64>) {
     }
 }
 
+/// The prototype's quick-capture panel (#255): closed if it is open, else built. It closes on blur, so its web view
+/// is destroyed whenever the officer clicks away, and what was typed lives in `Session.quick`.
+#[cfg(feature = "prototype")]
+fn toggle_quick(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(window::QUICK) {
+        let _ = w.close();
+        return;
+    }
+    let spec = &window::QUICK_SPEC;
+    let built = WebviewWindowBuilder::new(app, window::QUICK, WebviewUrl::App("quick.html".into()))
+        .title("Companion")
+        .inner_size(spec.width, spec.height)
+        .decorations(spec.decorations)
+        .resizable(spec.resizable)
+        .always_on_top(spec.always_on_top)
+        .skip_taskbar(spec.skip_taskbar)
+        .transparent(true)
+        .shadow(true)
+        .center()
+        .build();
+    if let Ok(w) = built {
+        // The native material under the page's own glass, with the same corner radius as `--radius-window`.
+        let _ = w.set_effects(
+            tauri::window::EffectsBuilder::new().effect(tauri::window::Effect::Popover).radius(22.0).build(),
+        );
+        let handle = w.clone();
+        w.on_window_event(move |e| {
+            if let WindowEvent::Focused(false) = e {
+                let _ = handle.close();
+            }
+        });
+        let _ = w.set_focus();
+    }
+}
+
+/// The panel's draft, for a panel that was closed by a click away. Only the panel may ask.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+fn quick_get(session: tauri::State<Session>, window: tauri::WebviewWindow) -> Result<Option<serde_json::Value>, String> {
+    only_quick(&window)?;
+    Ok(session.quick.get().map(|d| d.to_json()))
+}
+
+/// Keeps the draft on every keystroke, or clears it with an empty line. A refused draft leaves the slot as it was.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+fn quick_set(session: tauri::State<Session>, window: tauri::WebviewWindow, draft: serde_json::Value) -> Result<(), String> {
+    only_quick(&window)?;
+    session.quick.set(quick::QuickDraft::from_json(&draft)?);
+    Ok(())
+}
+
+#[cfg(feature = "prototype")]
+fn only_quick(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() == window::QUICK {
+        Ok(())
+    } else {
+        Err("only the quick panel may do that".into())
+    }
+}
+
+/// Escape: closes the panel. The draft stays.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+fn quick_close(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    only_quick(&window)?;
+    let _ = app.get_webview_window(window::QUICK).map(|w| w.close());
+    Ok(())
+}
+
+/// Return on a row: the main window comes forward on that item.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+fn quick_open_item(app: AppHandle, window: tauri::WebviewWindow, id: i64) -> Result<(), String> {
+    only_quick(&window)?;
+    show_main(&app, Some(id));
+    let _ = app.get_webview_window(window::QUICK).map(|w| w.close());
+    Ok(())
+}
+
+/// The line was not a to-do. In one step: the line goes to the main window's chat slot, the draft is cleared, the
+/// main window comes forward and is told. It is never sent: the officer reads it in the chat input first.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+fn quick_to_chat(app: AppHandle, session: tauri::State<Session>, window: tauri::WebviewWindow, line: String) -> Result<(), String> {
+    only_quick(&window)?;
+    if line.chars().count() > quick::MAX_LINE {
+        return Err("the line is too long".into());
+    }
+    session.chat_line.push(&line);
+    session.quick.set(None);
+    show_main(&app, None);
+    let _ = app.emit_to(window::MAIN, "chat-line", ());
+    let _ = app.get_webview_window(window::QUICK).map(|w| w.close());
+    Ok(())
+}
+
+/// The lines the panel handed to chat that the main page has not taken. Only the main window may take them.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+fn chat_line_take(session: tauri::State<Session>, window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    if window.label() != window::MAIN {
+        return Err("only the main window may take that".into());
+    }
+    Ok(session.chat_line.take())
+}
+
+/// What the panel shows of a waiting approval card: a summary. It is the card's own words, so it can carry a value the
+/// run enters; `inputs` and `constants` stay here (decision 0018). It answers
+/// nothing, takes nothing and changes nothing. Only the panel may ask.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+fn approval_waiting(session: tauri::State<Session>, window: tauri::WebviewWindow) -> Result<Option<serde_json::Value>, String> {
+    only_quick(&window)?;
+    Ok(session.approval.lock().ok().and_then(|p| p.as_ref().map(|p| quick::approval_summary(&p.card))))
+}
+
+/// Brings the window that holds the waiting card forward. The answer is still given there. Only the panel may ask.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+fn approval_show(app: AppHandle, session: tauri::State<Session>, window: tauri::WebviewWindow) -> Result<(), String> {
+    only_quick(&window)?;
+    let label = session.approval.lock().ok().and_then(|p| p.as_ref().map(|p| p.label.clone()));
+    if let Some(w) = label.and_then(|l| app.get_webview_window(&l)) {
+        let _ = w.set_focus();
+    }
+    Ok(())
+}
+
 /// The pending card, for a rebuilt main window (decision 0018). Prototype build only.
 #[cfg(feature = "prototype")]
 #[tauri::command]
@@ -170,6 +304,14 @@ fn close_canvas(app: AppHandle) {
     }
 }
 
+/// The prototype's one local process, shared by chat, feed discussions and assistant tasks, started on the first turn,
+/// so all of them reach the model only through it.
+#[cfg(feature = "prototype")]
+fn prototype_service() -> &'static service::StdioService {
+    static SERVICE: std::sync::OnceLock<service::StdioService> = std::sync::OnceLock::new();
+    SERVICE.get_or_init(service::StdioService::prototype)
+}
+
 /// Chat turn (#31). Chunks stream to the canvas over `on_event`; the full reply is not returned. The result
 /// is `{"proposed": {"id", "title"}}` when the reply suggested a new to-do, else `{"proposed": null}` (#170).
 /// The error is plain words for the officer, with a kind the canvas can branch on.
@@ -184,10 +326,7 @@ async fn chat_send(
         // The prototype talks to its own local process over stdin and stdout. The officer build uses the
         // service at COMPANION_SERVICE_URL.
         #[cfg(feature = "prototype")]
-        let service = {
-            static SERVICE: std::sync::OnceLock<service::StdioService> = std::sync::OnceLock::new();
-            SERVICE.get_or_init(service::StdioService::prototype)
-        };
+        let service = prototype_service();
         #[cfg(not(feature = "prototype"))]
         let service = &chat::HttpService::from_env().map_err(|e| e.to_json())?;
         let mut store = open_store().map_err(|_| chat::SendError::NotSaved.to_json())?;
@@ -197,6 +336,30 @@ async fn chat_send(
         let proposed = chat::chat_turn(service, &mut store, &classification, &messages, now, &mut on_text).map_err(|e| e.to_json())?;
         usage::Tally::device().note(usage::Event::ChatRequest);
         Ok(serde_json::json!({ "proposed": proposed.map(|(id, title)| serde_json::json!({ "id": id, "title": title })) }))
+    })
+    .await
+    .map_err(|_| chat::SendError::ReplyFailed.to_json())?
+}
+
+/// A turn of a discussion about an update card (#181). The page sends the card's id and the discussion so far;
+/// the classification and the article's text come from the store. Chunks stream over `on_event`. No tools
+/// and no to-do suggestions: the service is asked in discuss mode and any suggestion is dropped.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn chat_discuss(
+    item: i64,
+    messages: serde_json::Value,
+    on_event: tauri::ipc::Channel<serde_json::Value>,
+) -> Result<serde_json::Value, serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let service = prototype_service();
+        let mut store = open_store().map_err(|_| chat::SendError::NotSaved.to_json())?;
+        let mut on_text = |t: &str| {
+            let _ = on_event.send(serde_json::json!({ "text": t }));
+        };
+        chat::discuss_turn(service, &mut store, item, &messages, now_secs(), &mut on_text).map_err(|e| e.to_json())?;
+        usage::Tally::device().note(usage::Event::ChatRequest);
+        Ok(serde_json::json!({ "proposed": null }))
     })
     .await
     .map_err(|_| chat::SendError::ReplyFailed.to_json())?
@@ -250,8 +413,21 @@ async fn items_list() -> Result<Vec<serde_json::Value>, String> {
 
 /// Adds a to-do the officer typed and confirmed. No model and no network.
 #[tauri::command]
-async fn todo_add(title: String, due_at: Option<i64>, classification: String, allow_duplicate: bool) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+#[cfg_attr(not(feature = "prototype"), allow(unused_variables))]
+async fn todo_add(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    title: String,
+    due_at: Option<i64>,
+    classification: String,
+    allow_duplicate: bool,
+) -> Result<serde_json::Value, String> {
+    // The panel's draft as it was when the add started, so only that draft is cleared by it (#255).
+    #[cfg(feature = "prototype")]
+    let from_quick = window.label() == window::QUICK;
+    #[cfg(feature = "prototype")]
+    let draft = if from_quick { app.state::<Session>().quick.get() } else { None };
+    let added = tauri::async_runtime::spawn_blocking(move || {
         // A key of its own each time, so "add anyway" makes a second item.
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -262,7 +438,21 @@ async fn todo_add(title: String, due_at: Option<i64>, classification: String, al
         added
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    // Prototype only: a to-do written from another window is announced to the main window, which re-reads the list.
+    #[cfg(feature = "prototype")]
+    {
+        if quick::should_tell_main(window.label(), &added) {
+            quick::tell_main(&app);
+        }
+        // Rust clears the panel's draft, and only on success: the page can vanish on blur at any moment.
+        if let (true, Some(d), Ok(v)) = (from_quick, draft.as_ref(), added.as_ref()) {
+            if v.get("added").is_some() {
+                app.state::<Session>().quick.clear_if(d);
+            }
+        }
+    }
+    added
 }
 
 /// The officer's one step on an item: done, snooze, dismiss, accept or undo.
@@ -272,6 +462,141 @@ async fn item_act(id: i64, action: String, until: Option<i64>) -> Result<serde_j
         let acted = usage::counted_act(&usage::Tally::device(), &mut open_store()?, id, &action, until, now_secs());
         rules::run_now();
         acted
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Gives the assistant a task (#171). It waits: nothing runs until Start. No model and no network.
+#[tauri::command]
+async fn assistant_task_add(title: String, classification: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let key = assistant::typed_key(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))?;
+        let added = assistant::add_task(&mut open_store()?, &title, &classification, &key, now_secs());
+        rules::run_now();
+        added
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The officer's Start press on an assistant task (#171). This is the only place a `UserStart` is made, so it
+/// is the only way a task reaches `working`. It marks the task working and returns; the draft is made on a
+/// thread of its own, and the canvas hears `items-changed` when the task ends. The only model call is the chat
+/// service, with the task's own classification and no tools.
+#[tauri::command]
+async fn assistant_task_start(app: AppHandle, id: i64) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut store = open_store()?;
+        let (title, classification) = assistant::begin(&mut store, id, store::UserStart::from_start_button(), now_secs())?;
+        std::thread::spawn(move || {
+            #[cfg(feature = "prototype")]
+            assistant::run(&mut store, prototype_service(), id, &title, &classification, now_secs());
+            #[cfg(not(feature = "prototype"))]
+            match chat::HttpService::from_env() {
+                Ok(service) => assistant::run(&mut store, &service, id, &title, &classification, now_secs()),
+                Err(e) => {
+                    assistant::finish(&mut store, id, store::WorkEnd::Failed, None, Some(e.kind()), now_secs());
+                }
+            }
+            let _ = app.emit("items-changed", ());
+        });
+        Ok(serde_json::json!({ "work": "working" }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The draft an assistant task made. It stays in the app: this returns it to the canvas and nowhere else.
+#[tauri::command]
+async fn assistant_task_output(id: i64) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || open_store()?.task_output(id).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// The morning briefing for the main window's chat (#260), once per local day: `null` when it was already
+/// handed out today. Deterministic, from the list alone; it calls no model and the page never sends it to one.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn briefing_take() -> Result<Option<serde_json::Value>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        // The rules first, as `items_list` does: a repeating to-do's item for today must exist before the
+        // read, and last week's must have expired, or the briefing lists it as overdue and the day is claimed.
+        rules::run_now();
+        let taken = open_store()?.briefing_take(&rules::LocalZone, now_secs()).map_err(|e| e.to_string())?;
+        Ok(taken.map(|b| briefing_json(&b)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(feature = "prototype")]
+fn briefing_json(b: &notify::Briefing) -> serde_json::Value {
+    let lines = |v: &[notify::BriefingLine]| -> Vec<serde_json::Value> {
+        v.iter().map(|l| serde_json::json!({ "item": l.item, "title": l.title, "reason": l.reason })).collect()
+    };
+    serde_json::json!({
+        "dueToday": lines(&b.due_today),
+        "overdue": lines(&b.overdue),
+        "nothing": if b.is_empty() { Some(notify::NOTHING_DUE) } else { None },
+    })
+}
+
+/// The Feed view's read: sources with any problem, today's count, the limit and each update's excerpt (#181).
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn feed_get() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(|| feed::view(&open_store()?, &rules::LocalZone, now_secs()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Follows a feed the user typed. The address is checked here and again before every fetch.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn feed_source_add(url: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || feed::source_add(&mut open_store()?, &url, now_secs()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn feed_source_remove(id: i64) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || feed::source_remove(&mut open_store()?, id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Fetches the sources not yet fetched today, when the Feed opens. A second call while one runs returns
+/// `{"busy":true}` at once. Nothing calls it at launch, on wake or on a timer (#181).
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn feed_refresh() -> Result<serde_json::Value, String> {
+    static REFRESHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    tauri::async_runtime::spawn_blocking(|| {
+        let get = feed::http_get(feed::GetterConfig::default());
+        let done = feed::refresh(&open_store, &get, &rules::LocalZone, now_secs(), &REFRESHING);
+        rules::run_now();
+        done
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Opens an update's article in the browser by its id, then accepts and marks it done. The page sends no
+/// address: the link is read from the store and checked again (#181).
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn item_open(id: i64) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let opened = feed::open_item(&mut open_store()?, id, &feed::open_in_browser, now_secs());
+        if opened.is_ok() {
+            usage::Tally::device().note(usage::Event::ItemActed);
+        }
+        rules::run_now();
+        opened
     })
     .await
     .map_err(|e| e.to_string())?
@@ -524,6 +849,20 @@ async fn todo_repeat(id: i64, every: String) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
+/// The officer confirmed a "make it repeat" idea card, `weekly` or `monthly` (#182). The idea's to-do
+/// becomes a series and the card closes in one step; nothing repeats until this is called.
+#[tauri::command]
+async fn idea_repeat(id: i64, every: String) -> Result<(), String> {
+    let every = rules::Every::parse(&every).ok_or("not a repeat")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        open_store()?.accept_repeat_idea(id, every, &rules::LocalZone, now_secs()).map_err(|e| e.to_string())?;
+        rules::run_now();
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// The series the officer has muted. Titles go to the canvas only.
 #[tauri::command]
 async fn rules_muted() -> Result<Vec<serde_json::Value>, String> {
@@ -582,6 +921,11 @@ struct Session {
     /// The pending to-do card of the prototype's main window. Memory only (decision 0018).
     #[cfg(feature = "prototype")]
     card: card::CardSlot,
+    /// The quick-capture panel's draft, and the lines it handed to the main window's chat. Memory only (#255).
+    #[cfg(feature = "prototype")]
+    quick: quick::DraftSlot,
+    #[cfg(feature = "prototype")]
+    chat_line: quick::LineSlot,
 }
 
 /// A list run going on a background thread. The stop flag is read between rows.
@@ -1311,6 +1655,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             close_canvas,
             chat_send,
+            #[cfg(feature = "prototype")]
+            chat_discuss,
             chat_attach,
             profile_info,
             expand_canvas,
@@ -1345,12 +1691,28 @@ pub fn run() {
             items_list,
             todo_add,
             item_act,
+            assistant_task_add,
+            assistant_task_start,
+            assistant_task_output,
             todo_repeat,
+            idea_repeat,
             rules_muted,
             rule_unmute,
             notify_settings_get,
+            #[cfg(feature = "prototype")]
+            briefing_take,
             notify_settings_set,
             notify_status,
+            #[cfg(feature = "prototype")]
+            feed_get,
+            #[cfg(feature = "prototype")]
+            feed_source_add,
+            #[cfg(feature = "prototype")]
+            feed_source_remove,
+            #[cfg(feature = "prototype")]
+            feed_refresh,
+            #[cfg(feature = "prototype")]
+            item_open,
             #[cfg(feature = "prototype")]
             card_get,
             #[cfg(feature = "prototype")]
@@ -1363,6 +1725,22 @@ pub fn run() {
             connections_pause,
             #[cfg(feature = "prototype")]
             connection_remove,
+            #[cfg(feature = "prototype")]
+            quick_get,
+            #[cfg(feature = "prototype")]
+            quick_set,
+            #[cfg(feature = "prototype")]
+            quick_close,
+            #[cfg(feature = "prototype")]
+            quick_open_item,
+            #[cfg(feature = "prototype")]
+            quick_to_chat,
+            #[cfg(feature = "prototype")]
+            chat_line_take,
+            #[cfg(feature = "prototype")]
+            approval_waiting,
+            #[cfg(feature = "prototype")]
+            approval_show,
             #[cfg(feature = "prototype")]
             gmail_refresh,
             #[cfg(feature = "prototype")]
@@ -1378,6 +1756,11 @@ pub fn run() {
             });
 
             recording::sweep_at_launch(recording::drafts_dir());
+            // A task still `working` died with the last run: failed, never started again (#171). Before the rules
+            // run, and with no UserStart, so launch can only end a task.
+            if let Ok(mut store) = open_store() {
+                let _ = store.fail_interrupted(now_secs());
+            }
             // Tokens left in the keychain by a crash between a sign-in's two writes, or a disconnect that died
             // before its last step, are revoked and deleted. Only when the store opens (decision 0017).
             #[cfg(all(feature = "prototype", not(feature = "no-keychain")))]
@@ -1436,7 +1819,7 @@ pub fn run() {
                 .build(app)?;
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("build app");
 
     app.run(|app, event| match event {
@@ -1447,6 +1830,12 @@ pub fn run() {
         RunEvent::Reopen { .. } => show_main(app, None),
         _ => on_run_event(&event, &app.state::<Session>().recording),
     });
+}
+
+/// The app's own config and permissions, generic over the runtime so a test can run them under the mock one (#255).
+/// `tauri::generate_context!()` is called here once and nowhere else.
+pub fn context<R: tauri::Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
 }
 
 /// What the app does when the run loop reports an event, apart from keeping the app alive (which

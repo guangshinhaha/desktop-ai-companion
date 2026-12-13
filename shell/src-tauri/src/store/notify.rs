@@ -3,7 +3,7 @@
 //! data: no error here carries it.
 
 use super::{Kind, Owner, Result, State, Store};
-use crate::notify::{plan, NotifySettings, PlanItem, Planned, QuietHours};
+use crate::notify::{briefing, plan, Briefing, NotifySettings, PlanItem, Planned, QuietHours};
 use crate::rules::Zone;
 use rusqlite::{params, OptionalExtension};
 use std::collections::BTreeSet;
@@ -16,6 +16,37 @@ pub struct NotifyRun {
     pub delivered: u32,
     /// Items that are done, dismissed or expired, or purged: their delivered banners should go.
     pub closed: BTreeSet<i64>,
+}
+
+
+/// Every item the planner reads, and the ids of those that are closed or purged.
+fn plan_items(tx: &rusqlite::Transaction) -> Result<(Vec<PlanItem>, BTreeSet<i64>)> {
+    let mut items = Vec::new();
+    let mut closed = BTreeSet::new();
+    let mut statement = tx.prepare(
+        "SELECT id, kind, state, owner, subject, title, due_at, snooze_until, purged_at FROM items",
+    )?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let state = State::parse(&row.get::<_, String>(2)?)?;
+        let id: i64 = row.get(0)?;
+        if row.get::<_, Option<i64>>(8)?.is_some() || matches!(state, State::Done | State::Dismissed | State::Expired) {
+            closed.insert(id);
+            continue;
+        }
+        items.push(PlanItem {
+            id,
+            kind: Kind::parse(&row.get::<_, String>(1)?)?,
+            state,
+            owner: Owner::parse(&row.get::<_, String>(3)?)?,
+            subject: row.get(4)?,
+            title: row.get(5)?,
+            due_at: row.get(6)?,
+            snooze_until: row.get(7)?,
+            quiet: false,
+        });
+    }
+    Ok((items, closed))
 }
 
 impl Store {
@@ -77,6 +108,40 @@ impl Store {
         Ok(())
     }
 
+
+    /// The briefing for today, once per local day (#260). One write transaction reads the day it was last
+    /// handed out, and writes today in the same step, so two windows opening together cannot both get it.
+    /// A second call the same day, and any call before the day changes, gives `None`. Reads the list and the
+    /// snooze history only: no model, no network, no clock of its own.
+    pub fn briefing_take(&mut self, zone: &dyn Zone, now: i64) -> Result<Option<Briefing>> {
+        let today = zone.date_of(now).key();
+        let tx = self.write_tx()?;
+        let last: Option<String> =
+            tx.query_row("SELECT value FROM settings WHERE key = 'briefing_day'", [], |r| r.get(0)).optional()?;
+        if last.as_deref() == Some(today.as_str()) {
+            return Ok(None);
+        }
+        let (items, _) = plan_items(&tx)?;
+        let mut snoozes = std::collections::BTreeMap::new();
+        {
+            let mut statement =
+                tx.prepare("SELECT item, COUNT(*) FROM item_events WHERE event = 'snoozed' GROUP BY item")?;
+            let rows = statement.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?)))?;
+            for row in rows {
+                let (item, n) = row?;
+                snoozes.insert(item, n);
+            }
+        }
+        let made = briefing(&items, &snoozes, zone, now);
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES ('briefing_day', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [&today],
+        )?;
+        tx.commit()?;
+        Ok(Some(made))
+    }
+
     /// One write transaction: counts the requests that have fired, plans what should be pending, cancels
     /// the future rows that are no longer wanted, and names the items whose banners should go.
     pub fn notify_plan(&mut self, zone: &dyn Zone, now: i64) -> Result<NotifyRun> {
@@ -87,33 +152,7 @@ impl Store {
              WHERE state = 'scheduled' AND delivered_at IS NULL AND fire_at <= ?1",
             [now],
         )? as u32;
-        let mut items = Vec::new();
-        let mut closed = BTreeSet::new();
-        {
-            let mut statement = tx.prepare(
-                "SELECT id, kind, state, owner, subject, title, due_at, snooze_until, purged_at FROM items",
-            )?;
-            let mut rows = statement.query([])?;
-            while let Some(row) = rows.next()? {
-                let state = State::parse(&row.get::<_, String>(2)?)?;
-                let id: i64 = row.get(0)?;
-                if row.get::<_, Option<i64>>(8)?.is_some() || matches!(state, State::Done | State::Dismissed | State::Expired) {
-                    closed.insert(id);
-                    continue;
-                }
-                items.push(PlanItem {
-                    id,
-                    kind: Kind::parse(&row.get::<_, String>(1)?)?,
-                    state,
-                    owner: Owner::parse(&row.get::<_, String>(3)?)?,
-                    subject: row.get(4)?,
-                    title: row.get(5)?,
-                    due_at: row.get(6)?,
-                    snooze_until: row.get(7)?,
-                    quiet: false,
-                });
-            }
-        }
+        let (items, closed) = plan_items(&tx)?;
         let planned = plan(&items, &settings, zone, now);
         let wanted: BTreeSet<(i64, i64)> = planned.iter().filter_map(|p| p.item.map(|i| (i, p.fire_at))).collect();
         let stale: Vec<i64> = {
