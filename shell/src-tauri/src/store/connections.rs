@@ -296,6 +296,7 @@ impl Store {
         }
         let provider: String = tx.query_row("SELECT provider FROM connections WHERE id = ?1", [id], |r| r.get(0))?;
         Store::forget_gmail_in(&tx, id)?;
+        Store::forget_calendar_in(&tx, id)?;
         Store::forget_notes_in(&tx, id)?;
         tx.execute("DELETE FROM connections WHERE id = ?1", [id])?;
         audit(&tx, now, "connector_removed", serde_json::json!({ "connection": id, "provider": provider, "items": derived.len(), "revoked": if provider == "google" { serde_json::json!(revoked) } else { serde_json::Value::Null } }))?;
@@ -315,6 +316,7 @@ impl Store {
                     "id": c.id, "provider": c.provider, "address": c.address, "label": c.label.as_str(),
                     "enabled": c.enabled, "access": access_words(&c.scopes), "last_sync": c.last_sync,
                     "mail": c.scopes.split_whitespace().any(|s| s == "https://www.googleapis.com/auth/gmail.readonly"),
+                    "calendar": c.scopes.split_whitespace().any(|s| s == "https://www.googleapis.com/auth/calendar.events.readonly"),
                     "notes": c.provider == "notes",
                 })
             })

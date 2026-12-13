@@ -216,7 +216,9 @@ fn method_allowed(rule: Rule, m: Method) -> bool {
 fn query_keys(rule: Rule) -> &'static [&'static str] {
     match rule {
         Rule::GmailCollection | Rule::GmailOne => &["q", "pageToken", "maxResults", "startHistoryId", "historyTypes", "labelIds", "format"],
-        Rule::CalendarEvents | Rule::CalendarList => &["timeMin", "timeMax", "singleEvents", "orderBy", "pageToken", "maxResults"],
+        // `fields` narrows what Google sends back (#176): the calendar sync asks only for ids, times, a title
+        // and addresses, never a description, a place or a link.
+        Rule::CalendarEvents | Rule::CalendarList => &["timeMin", "timeMax", "singleEvents", "orderBy", "pageToken", "maxResults", "fields"],
         Rule::Tasks => &["updatedMin", "showDeleted", "showHidden", "showCompleted", "maxResults", "pageToken"],
         Rule::Task | Rule::TaskLists => &[],
     }
