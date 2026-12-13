@@ -32,6 +32,8 @@ pub struct PlanItem {
     /// An item the officer stopped on purpose (TD 2B). Always `false` from the store in M1, because only
     /// the run rules make one and TD 12 defers them.
     pub quiet: bool,
+    /// An occurrence of a schedule the officer confirmed (#261): the item's rule is `assistant_schedule`.
+    pub scheduled: bool,
 }
 
 /// A span of the day, in minutes after local midnight. `start` greater than `end` runs past midnight.
@@ -83,7 +85,7 @@ fn set_by_officer(item: &PlanItem) -> bool {
 /// An occurrence of a schedule the officer confirmed (#261): the time is theirs, so quiet hours and the daily
 /// cap on the assistant's own nudges leave it alone.
 fn scheduled_run(item: &PlanItem) -> bool {
-    item.owner == Owner::Assistant && item.subject.as_deref().is_some_and(|s| s.starts_with("schedule:"))
+    item.owner == Owner::Assistant && item.scheduled
 }
 
 /// An update (#181) never notifies, however it is dated or snoozed: the feed is read, not chased.

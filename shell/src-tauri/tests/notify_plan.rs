@@ -23,6 +23,7 @@ fn todo(id: i64, title: &str, due: Option<i64>) -> PlanItem {
         due_at: due,
         snooze_until: None,
         quiet: false,
+        scheduled: false,
     }
 }
 
