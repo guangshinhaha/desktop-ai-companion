@@ -749,3 +749,109 @@ fn a_bad_address_a_missing_key_or_too_many_addresses_hash_nothing() {
     assert_eq!(r.handle(&json!({"hash": "ana@example.com"})), json!({"ok": false, "error": "hash", "part": "invalid"}));
     assert_eq!(relay(&rec).handle(&json!({"hash": ["ana@example.com"]})), json!({"ok": false, "error": "hash", "part": "no_key"}));
 }
+
+// ---------------------------------------------------------------- the token goes nowhere but the request to Google
+
+fn tmp(name: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let d = std::env::temp_dir().join(format!("companion-relay-{name}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn contains(hay: &[u8], needle: &str) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle.as_bytes())
+}
+
+#[test]
+fn the_marker_tokens_appear_only_in_the_request_to_google() {
+    use companion_shell::store::{Fixed, Label, Store};
+    let dir = tmp("marker");
+    let mut store = Store::open(&dir.join("store.db"), &Fixed([3u8; 32])).unwrap();
+    store.add_connection(CONN, "google", "ana@example.com", Label::Personal, "openid email", 1_000).unwrap();
+    let ts = token_server();
+    let (tokens, _vault) = vault_tokens(&ts);
+    let rec = Recorder::default();
+    let allowed = {
+        // The gate the app uses is the store's.
+        let on = store.may_sync(CONN);
+        Box::new(move |_: &str| on)
+    };
+    let relay = Relay::new(Box::new(rec.clone()), Box::new(tokens), allowed).with_hash_key(HashKey::from_bytes([7u8; 32]));
+    assert!(relay.link_list(CONN, LIST));
+
+    // Everything the web view or the background process can be told.
+    let mut told: Vec<String> = Vec::new();
+    let lines = [
+        json!({"connection": CONN, "method": "GET", "host": "tasks.googleapis.com", "path": "tasks/v1/users/@me/lists"}),
+        json!({"connection": CONN, "method": "POST", "host": "tasks.googleapis.com", "path": format!("tasks/v1/lists/{LIST}/tasks"), "body": {"title": "made up"}}),
+        json!({"connection": CONN, "method": "DELETE", "host": "tasks.googleapis.com", "path": one()}),
+        json!({"connection": CONN, "method": "PUT", "host": "tasks.googleapis.com", "path": one(), "body": {"deleted": true}}),
+        json!({"connection": CONN, "method": "GET", "host": "oauth2.googleapis.com", "path": "token"}),
+        json!({"connection": CONN, "method": "GET", "host": "tasks.googleapis.com", "path": "tasks/v1/users/@me/lists", "headers": {"authorization": "x"}}),
+        json!({"hash": ["ana@example.com"]}),
+    ];
+    for l in &lines {
+        told.push(relay.handle(l).to_string());
+    }
+    *rec.reply.lock().unwrap() = Some(Err(TransportError::Failed));
+    told.push(relay.handle(&lines[0]).to_string());
+    *ts.mode.lock().unwrap() = "grant";
+    // Debug text of what the relay returns, too.
+    told.push(format!("{:?}", relay.send(&req("GET", "tasks.googleapis.com", "tasks/v1/users/@me/lists"))));
+    told.push(format!("{:?}", Outgoing { method: Method::Get, host: "tasks.googleapis.com", path: "p".into(), query: vec![], headers: vec![("authorization", format!("Bearer {ACCESS}"))], body: None }));
+    told.push(format!("{:?}", Secret { refresh_token: REFRESH.into(), client_id: "c".into(), client_secret: "s".into(), scopes: "x".into() }));
+    for t in &told {
+        assert!(!t.contains(ACCESS) && !t.contains(REFRESH), "a token reached a reply: {t}");
+    }
+
+    // The one place the access token goes: the Authorization header to Google.
+    let seen = rec.seen.lock().unwrap();
+    assert!(seen.iter().any(|s| s.headers.iter().any(|(k, v)| k == "authorization" && v.contains(ACCESS))));
+    assert!(seen.iter().all(|s| s.path.is_empty() || !s.path.contains(ACCESS) && s.query.iter().all(|(_, v)| !v.contains(ACCESS))));
+    assert!(seen.iter().all(|s| s.body.as_deref().map_or(true, |b| !b.contains(ACCESS) && !b.contains(REFRESH))));
+    drop(seen);
+
+    // The store and its audit trail.
+    let audit = store.export_audit().unwrap();
+    assert!(!audit.contains(ACCESS) && !audit.contains(REFRESH));
+    drop(store);
+    for e in std::fs::read_dir(&dir).unwrap() {
+        let bytes = std::fs::read(e.unwrap().path()).unwrap();
+        assert!(!contains(&bytes, ACCESS) && !contains(&bytes, REFRESH), "a token is in the store folder");
+    }
+
+    // The background process: started as the shell starts it (nothing from this process's environment), given
+    // a chat turn after all of the above, and its stdout and stderr searched.
+    let mut child = std::process::Command::new(companion_shell::service::NODE_PATH)
+        .arg(companion_shell::service::SCRIPT_PATH)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir("/")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{}", json!({"id": 1, "method": "chat", "params": {"classification": "synthetic", "messages": [{"role": "user", "content": "hi"}]}})).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(!contains(&out.stdout, ACCESS) && !contains(&out.stdout, REFRESH));
+    assert!(!contains(&out.stderr, ACCESS) && !contains(&out.stderr, REFRESH));
+    assert!(contains(&out.stdout, "mock reply"), "the service did not answer, so the search above proved nothing");
+}
+
+/// Real login keychain, so `#[ignore]`d like the vault's. Run on a signed-in Mac:
+///   cd shell/src-tauri && cargo test --features prototype --test google_relay -- --ignored hash_key_keychain
+#[test]
+#[ignore]
+fn hash_key_keychain_is_made_once_and_stays_the_same() {
+    let service = format!("sg.gov.grl.companion.test.address-hash.{}", std::process::id());
+    let a = HashKey::from_keychain_service(&service).unwrap();
+    let b = HashKey::from_keychain_service(&service).unwrap();
+    assert_eq!(a.hash("ana@example.com").unwrap(), b.hash("ana@example.com").unwrap());
+    let _ = security_framework::passwords::delete_generic_password(&service, "key");
+}

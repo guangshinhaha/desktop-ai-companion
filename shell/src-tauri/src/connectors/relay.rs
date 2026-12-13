@@ -728,12 +728,17 @@ impl HashKey {
     /// The key from the keychain, made on first use. Its own service name, apart from the account tokens'
     /// (whose `ids()` the orphan sweep walks) and the store key's.
     pub fn from_keychain() -> Result<HashKey, HashError> {
+        HashKey::from_keychain_service(HASH_SERVICE)
+    }
+
+    /// As `from_keychain`, under a service name of the caller's choosing: tests use a throwaway one.
+    pub fn from_keychain_service(service: &str) -> Result<HashKey, HashError> {
         use security_framework::passwords::{get_generic_password, set_generic_password};
-        match get_generic_password(HASH_SERVICE, "key") {
+        match get_generic_password(service, "key") {
             Ok(bytes) => <[u8; 32]>::try_from(bytes.as_slice()).map(HashKey).map_err(|_| HashError::NoKey),
             Err(e) if e.code() == -25300 => {
                 let fresh = super::oauth::random_bytes(32).map_err(|_| HashError::NoKey)?;
-                set_generic_password(HASH_SERVICE, "key", &fresh).map_err(|_| HashError::NoKey)?;
+                set_generic_password(service, "key", &fresh).map_err(|_| HashError::NoKey)?;
                 <[u8; 32]>::try_from(fresh.as_slice()).map(HashKey).map_err(|_| HashError::NoKey)
             }
             Err(_) => Err(HashError::NoKey),
