@@ -535,11 +535,12 @@ pub struct Relay {
     linked: Mutex<HashMap<String, String>>,
     approvals: Mutex<Vec<Approval>>,
     approval_ttl: Duration,
+    hash_key: Option<HashKey>,
 }
 
 impl Relay {
     pub fn new(transport: Box<dyn Transport>, tokens: Box<dyn TokenSource>, allowed: Box<dyn Fn(&str) -> bool + Send + Sync>) -> Relay {
-        Relay { transport, tokens, allowed, linked: Mutex::new(HashMap::new()), approvals: Mutex::new(Vec::new()), approval_ttl: APPROVAL_TTL }
+        Relay { transport, tokens, allowed, linked: Mutex::new(HashMap::new()), approvals: Mutex::new(Vec::new()), approval_ttl: APPROVAL_TTL, hash_key: None }
     }
 
     /// For tests: a shorter approval life.
@@ -547,6 +548,22 @@ impl Relay {
     pub fn with_approval_ttl(mut self, ttl: Duration) -> Relay {
         self.approval_ttl = ttl;
         self
+    }
+
+    /// The key for address hashes. Only the shell holds it.
+    pub fn with_hash_key(mut self, key: HashKey) -> Relay {
+        self.hash_key = Some(key);
+        self
+    }
+
+    /// Keyed hashes of addresses, in order. The background process gets these and never an address back.
+    /// One bad address fails the whole call, so the lists cannot be told apart by which entries came back.
+    pub fn hash_addresses(&self, addresses: &[String]) -> Result<Vec<String>, HashError> {
+        let key = self.hash_key.as_ref().ok_or(HashError::NoKey)?;
+        if addresses.len() > MAX_HASHES {
+            return Err(HashError::TooMany);
+        }
+        addresses.iter().map(|a| key.hash(a)).collect()
     }
 
     /// Records the list the user picked for a connection. False for an id that is not a plain id.
@@ -625,6 +642,14 @@ impl Relay {
     /// One request line from the background process, as JSON, and the answer line. The answer is the status
     /// and body, or one failure word.
     pub fn handle(&self, line: &Value) -> Value {
+        // `{"hash": ["ana@example.com", ..]}` asks for keyed address hashes.
+        if let Some(list) = line.as_object().filter(|o| o.len() == 1).and_then(|o| o.get("hash")) {
+            let addresses: Option<Vec<String>> = list.as_array().and_then(|a| a.iter().map(|x| x.as_str().map(str::to_string)).collect());
+            return match addresses.ok_or(HashError::Invalid).and_then(|a| self.hash_addresses(&a)) {
+                Ok(h) => serde_json::json!({ "ok": true, "hashes": h }),
+                Err(e) => serde_json::json!({ "ok": false, "error": "hash", "part": e.kind() }),
+            };
+        }
         let done = Request::from_json(line).map_err(Failure::Refused).and_then(|r| self.send(&r));
         match done {
             Ok(r) => serde_json::json!({ "ok": true, "status": r.status, "body": r.body }),
@@ -633,3 +658,88 @@ impl Relay {
         }
     }
 }
+
+// ---------------------------------------------------------------- keyed address hashes
+
+use sha2::{Digest, Sha256};
+
+const MAX_HASHES: usize = 200;
+
+/// HMAC-SHA-256 (RFC 2104) over the `sha2` crate already in the build. No new dependency.
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    const BLOCK: usize = 64;
+    let mut k = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        k[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Sha256::new();
+    inner.update(k.map(|b| b ^ 0x36));
+    inner.update(message);
+    let mut outer = Sha256::new();
+    outer.update(k.map(|b| b ^ 0x5c));
+    outer.update(inner.finalize());
+    outer.finalize().into()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HashError {
+    NoKey,
+    Invalid,
+    TooMany,
+}
+
+impl HashError {
+    pub fn kind(self) -> &'static str {
+        match self {
+            HashError::NoKey => "no_key",
+            HashError::Invalid => "invalid",
+            HashError::TooMany => "too_many",
+        }
+    }
+}
+
+/// An address as it is hashed: trimmed and lower-cased, one `@`, ASCII with no space or control character.
+fn normalise(address: &str) -> Option<String> {
+    let a = address.trim().to_lowercase();
+    let (user, domain) = a.split_once('@')?;
+    let fine = !user.is_empty() && !domain.is_empty() && !domain.contains('@') && a.len() <= 254 && a.bytes().all(|b| b.is_ascii_graphic());
+    fine.then_some(a)
+}
+
+/// The key the address hashes use. 32 random bytes the shell makes once and keeps in its own keychain item;
+/// no `Debug` value, and no way to read it back out of this type.
+pub struct HashKey([u8; 32]);
+
+impl HashKey {
+    pub fn from_bytes(bytes: [u8; 32]) -> HashKey {
+        HashKey(bytes)
+    }
+
+    /// The hex of the keyed hash of one address.
+    pub fn hash(&self, address: &str) -> Result<String, HashError> {
+        let a = normalise(address).ok_or(HashError::Invalid)?;
+        let mut msg = b"companion-address-v1\0".to_vec();
+        msg.extend_from_slice(a.as_bytes());
+        Ok(super::oauth::hex(&hmac_sha256(&self.0, &msg)))
+    }
+
+    /// The key from the keychain, made on first use. Its own service name, apart from the account tokens'
+    /// (whose `ids()` the orphan sweep walks) and the store key's.
+    pub fn from_keychain() -> Result<HashKey, HashError> {
+        use security_framework::passwords::{get_generic_password, set_generic_password};
+        match get_generic_password(HASH_SERVICE, "key") {
+            Ok(bytes) => <[u8; 32]>::try_from(bytes.as_slice()).map(HashKey).map_err(|_| HashError::NoKey),
+            Err(e) if e.code() == -25300 => {
+                let fresh = super::oauth::random_bytes(32).map_err(|_| HashError::NoKey)?;
+                set_generic_password(HASH_SERVICE, "key", &fresh).map_err(|_| HashError::NoKey)?;
+                <[u8; 32]>::try_from(fresh.as_slice()).map(HashKey).map_err(|_| HashError::NoKey)
+            }
+            Err(_) => Err(HashError::NoKey),
+        }
+    }
+}
+
+/// The keychain service for the address-hash key in the prototype build.
+pub const HASH_SERVICE: &str = "sg.gov.grl.companion.prototype.address-hash";

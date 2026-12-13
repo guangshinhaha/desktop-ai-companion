@@ -4,13 +4,14 @@
 #![cfg(all(feature = "prototype", not(feature = "no-keychain")))]
 
 use companion_shell::connectors::relay::{
-    check, Checked, Failure, Incoming, Method, Outgoing, Refused, Relay, Reply, Request, TokenError, TokenSource, Transport, TransportError, UreqTransport, VaultTokens, MAX_RESPONSE,
+    check, hmac_sha256, Checked, Failure, HashError, HashKey, Incoming, Method, Outgoing, Refused, Relay, Reply, Request, TokenError, TokenSource, Transport, TransportError, UreqTransport, VaultTokens, MAX_RESPONSE,
 };
 use companion_shell::connectors::vault::{MemoryVault, Secret, TokenVault};
 use companion_shell::connectors::Endpoints;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 const CONN: &str = "c0123456789abcdef0123456789abcdef";
 const LIST: &str = "MTIzNDU2Nzg5MA";
@@ -631,4 +632,120 @@ fn a_provider_that_is_down_is_unavailable_and_says_nothing_of_the_reply() {
     let (tokens, _vault) = vault_tokens(&ts);
     *ts.mode.lock().unwrap() = "down";
     assert_eq!(tokens.access_token(CONN), Err(TokenError::Unavailable));
+}
+
+// ---------------------------------------------------------------- the one-use delete approval
+
+fn one() -> String {
+    format!("tasks/v1/lists/{LIST}/tasks/{TASK}")
+}
+
+#[test]
+fn a_tasks_delete_needs_a_one_use_approval_and_a_second_use_is_refused() {
+    let rec = Recorder::default();
+    let r = relay(&rec);
+    let del = tasks("DELETE", &one());
+    assert_eq!(r.send(&del), Err(Failure::NoApproval));
+    assert_eq!(rec.count(), 0);
+    r.approve_delete(CONN, LIST, TASK);
+    assert_eq!(r.send(&del).unwrap().status, 200);
+    assert_eq!(rec.count(), 1);
+    assert_eq!(rec.seen.lock().unwrap()[0].method, Method::Delete);
+    // The same approval a second time.
+    assert_eq!(r.send(&del), Err(Failure::NoApproval));
+    assert_eq!(rec.count(), 1);
+}
+
+#[test]
+fn an_approval_is_for_one_task_of_one_connection_and_one_list() {
+    let rec = Recorder::default();
+    let r = relay(&rec);
+    r.approve_delete(CONN, LIST, "b3RoZXJ0YXNr");
+    assert_eq!(r.send(&tasks("DELETE", &one())), Err(Failure::NoApproval));
+    r.approve_delete("c00000000000000000000000000000001", LIST, TASK);
+    assert_eq!(r.send(&tasks("DELETE", &one())), Err(Failure::NoApproval));
+    r.approve_delete(CONN, "b3RoZXJsaXN0", TASK);
+    assert_eq!(r.send(&tasks("DELETE", &one())), Err(Failure::NoApproval));
+    // Approving the same task twice is still one use.
+    r.approve_delete(CONN, LIST, TASK);
+    r.approve_delete(CONN, LIST, TASK);
+    assert!(r.send(&tasks("DELETE", &one())).is_ok());
+    assert_eq!(r.send(&tasks("DELETE", &one())), Err(Failure::NoApproval));
+    assert_eq!(rec.count(), 1);
+}
+
+#[test]
+fn an_approval_runs_out_and_nothing_a_request_carries_can_make_one() {
+    let rec = Recorder::default();
+    let r = Relay::new(Box::new(rec.clone()), Box::new(FixedToken::new()), Box::new(|_| true)).with_approval_ttl(Duration::from_millis(30));
+    assert!(r.link_list(CONN, LIST));
+    r.approve_delete(CONN, LIST, TASK);
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(r.send(&tasks("DELETE", &one())), Err(Failure::NoApproval));
+    // A line that names an approval is a refused shape, not an approval.
+    let line = json!({"connection": CONN, "method": "DELETE", "host": "tasks.googleapis.com", "path": one(), "approved": true, "approval": "x"});
+    assert_eq!(r.handle(&line), json!({"ok": false, "error": "refused", "part": "shape"}));
+    // A DELETE with a body, or one that does not name the linked list, never reaches an approval.
+    r.approve_delete(CONN, LIST, TASK);
+    assert_eq!(r.send(&with_body(tasks("DELETE", &one()), json!({"title": "x"}))), Err(Failure::Refused(Refused::Body)));
+    assert_eq!(rec.count(), 0);
+    // Still there for the real request.
+    assert!(r.send(&tasks("DELETE", &one())).is_ok());
+}
+
+// ---------------------------------------------------------------- keyed address hashes
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+#[test]
+fn hmac_sha256_matches_the_rfc_4231_vectors() {
+    // (key, data, expected)
+    let cases: Vec<(Vec<u8>, Vec<u8>, &str)> = vec![
+        (vec![0x0b; 20], b"Hi There".to_vec(), "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"),
+        (b"Jefe".to_vec(), b"what do ya want for nothing?".to_vec(), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"),
+        (vec![0xaa; 20], vec![0xdd; 50], "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe"),
+        ((1u8..=25).collect(), vec![0xcd; 50], "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b"),
+        (vec![0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First".to_vec(), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"),
+        (
+            vec![0xaa; 131],
+            b"This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.".to_vec(),
+            "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2",
+        ),
+    ];
+    for (key, data, want) in cases {
+        assert_eq!(hex(&hmac_sha256(&key, &data)), want);
+    }
+}
+
+#[test]
+fn the_shell_hashes_addresses_and_hands_back_only_hashes() {
+    let rec = Recorder::default();
+    let r = relay(&rec).with_hash_key(HashKey::from_bytes([7u8; 32]));
+    let got = r.hash_addresses(&["Ana@Example.com ".into(), "ana@example.com".into(), "ben@example.com".into()]).unwrap();
+    assert_eq!(got[0], got[1], "case and spaces change the hash");
+    assert_ne!(got[0], got[2]);
+    assert_eq!(got[0].len(), 64);
+    assert!(!got.iter().any(|h| h.contains("ana") || h.contains("example")));
+    // A different key gives different hashes, so the hash is not a plain digest.
+    let other = relay(&rec).with_hash_key(HashKey::from_bytes([8u8; 32]));
+    assert_ne!(other.hash_addresses(&["ana@example.com".into()]).unwrap()[0], got[0]);
+    // The line the background process sends, and the answer: hashes only.
+    let out = r.handle(&json!({"hash": ["ana@example.com"]}));
+    assert_eq!(out, json!({"ok": true, "hashes": [got[0].clone()]}));
+    assert!(!out.to_string().contains("example.com"));
+}
+
+#[test]
+fn a_bad_address_a_missing_key_or_too_many_addresses_hash_nothing() {
+    let rec = Recorder::default();
+    assert_eq!(relay(&rec).hash_addresses(&["ana@example.com".into()]), Err(HashError::NoKey));
+    let r = relay(&rec).with_hash_key(HashKey::from_bytes([7u8; 32]));
+    for bad in ["", "ana", "@example.com", "ana@", "a@b@c", "ana @example.com", "ana@exa\nmple.com", "an\u{e9}@example.com"] {
+        assert_eq!(r.hash_addresses(&["ben@example.com".into(), bad.into()]), Err(HashError::Invalid), "{bad:?}");
+    }
+    assert_eq!(r.hash_addresses(&vec!["a@b.co".to_string(); 201]), Err(HashError::TooMany));
+    assert_eq!(r.handle(&json!({"hash": "ana@example.com"})), json!({"ok": false, "error": "hash", "part": "invalid"}));
+    assert_eq!(relay(&rec).handle(&json!({"hash": ["ana@example.com"]})), json!({"ok": false, "error": "hash", "part": "no_key"}));
 }
