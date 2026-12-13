@@ -81,10 +81,25 @@ pub fn run(store: &mut Store, service: &dyn Service, id: i64, title: &str, class
 /// Ends the task, trying once more if the write fails (a busy store). If both fail, the launch sweep sets the
 /// task failed next time, so it never stays `working` for good.
 pub fn finish(store: &mut Store, id: i64, end: WorkEnd, output: Option<&str>, why: Option<&str>, now: i64) {
-    if store.finish_work(id, end, output, why, now).is_err() {
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        let _ = store.finish_work(id, end, output, why, now);
+    let _ = retry_once(std::time::Duration::from_millis(500), || store.finish_work(id, end, output, why, now));
+}
+
+/// Runs `write`; if it fails, waits and runs it once more. Returns the last result.
+pub fn retry_once<T, E>(wait: std::time::Duration, mut write: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+    match write() {
+        Ok(v) => Ok(v),
+        Err(_) => {
+            std::thread::sleep(wait);
+            write()
+        }
     }
+}
+
+/// The key for a task the officer types. A clock before 1970 gives no unique key, and a repeated key would
+/// overwrite an earlier task, so it is an error, never 0.
+pub fn typed_key(clock: Result<std::time::Duration, std::time::SystemTimeError>) -> Result<String, String> {
+    let nanos = clock.map_err(|_| "the clock is not set".to_string())?.as_nanos();
+    Ok(format!("assistant:typed:{nanos}"))
 }
 
 /// The plain sentence for why a task failed.

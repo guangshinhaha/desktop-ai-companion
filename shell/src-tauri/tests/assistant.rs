@@ -195,7 +195,7 @@ fn only_the_start_button_builds_the_token() {
     for f in &files {
         let text = std::fs::read_to_string(f).unwrap();
         // The definition is in items.rs; a doc line may name it too.
-        let calls = text.lines().filter(|l| !l.trim_start().starts_with("//") && l.contains("from_start_button()") && !l.contains("fn from_start_button")).count();
+        let calls = text.lines().filter(|l| !l.trim_start().starts_with("//") && l.contains("from_start_button") && !l.contains("fn from_start_button")).count();
         let ctor = text.matches("UserStart(())").count() - text.matches("struct UserStart(())").count();
         if calls + ctor > 0 {
             users.push((f.file_name().unwrap().to_string_lossy().into_owned(), calls, ctor));
@@ -396,4 +396,86 @@ fn a_run_that_ends_after_the_officer_closed_the_task_does_not_postpone_its_purge
     assert_eq!(view(&s, id).work, Some(Work::Failed), "it does not stay working");
     // Closed at NOW+10: purged once 90 days have passed from then, not from NOW+500.
     assert_eq!(s.purge_items(NOW + 10 + 90 * 86_400 + 1, 90).unwrap(), 1);
+}
+
+// ---- the verifier's findings on #306 ----
+
+/// Start, close the task while it runs, and the run ends. `close` is the officer's action.
+fn closed_while_running(name: &str, close: &str, end: WorkEnd, note: Option<&str>) -> (PathBuf, Store, i64) {
+    let (d, mut s) = open(name);
+    let id = task(&mut s, "Draft the made-up note", "a");
+    begin(&mut s, id, press(), NOW).unwrap();
+    act(&mut s, id, close, None, NOW + 10).unwrap();
+    s.finish_work(id, end, if end == WorkEnd::Ready { Some("draft") } else { None }, note, NOW + 20).unwrap();
+    (d, s, id)
+}
+
+#[test]
+fn undo_reopens_a_task_dismissed_while_it_was_running() {
+    let (_d, mut s, id) = closed_while_running("undo-dismiss", "dismiss", WorkEnd::Ready, None);
+    assert_eq!(view(&s, id).state, State::Dismissed);
+    act(&mut s, id, "undo", None, NOW + 30).unwrap();
+    assert_eq!(view(&s, id).state, State::Open, "undo must reopen it, not move dismissed to dismissed");
+}
+
+#[test]
+fn undo_reopens_a_task_done_while_running_after_a_restart() {
+    let d = tmp("undo-restart");
+    {
+        let mut s = open_in(&d);
+        let id = task(&mut s, "Draft the made-up note", "a");
+        begin(&mut s, id, press(), NOW).unwrap();
+        act(&mut s, id, "done", None, NOW + 10).unwrap();
+    }
+    let mut s = open_in(&d);
+    s.fail_interrupted(NOW + 20).unwrap();
+    let id = s.list_items().unwrap()[0].id;
+    assert_eq!(view(&s, id).state, State::Done);
+    act(&mut s, id, "undo", None, NOW + 30).unwrap();
+    assert_eq!(view(&s, id).state, State::Open);
+}
+
+#[test]
+fn a_closed_task_shows_why_it_was_closed_not_how_its_run_ended() {
+    let (_d, s, id) = closed_while_running("why", "dismiss", WorkEnd::Failed, Some("unreachable"));
+    let why = row(&s, id)["closed_why"].as_str().map(String::from);
+    assert_eq!(why.as_deref(), Some("You dismissed this"));
+}
+
+#[test]
+fn a_ready_ending_keeps_the_closing_reason_of_a_task_done_while_running() {
+    let (_d, s, id) = closed_while_running("why-ready", "done", WorkEnd::Ready, None);
+    let control = {
+        let (_d2, mut c) = open("why-control");
+        let cid = task(&mut c, "Draft the made-up note", "a");
+        act(&mut c, cid, "done", None, NOW + 10).unwrap();
+        row(&c, cid)["closed_why"].clone()
+    };
+    assert_eq!(row(&s, id)["closed_why"], control);
+}
+
+#[test]
+fn the_ending_write_is_tried_twice() {
+    use companion_shell::assistant::retry_once;
+    let mut calls = 0;
+    let r: std::result::Result<u8, &str> = retry_once(std::time::Duration::ZERO, || {
+        calls += 1;
+        if calls == 1 { Err("busy") } else { Ok(7) }
+    });
+    assert_eq!((r, calls), (Ok(7), 2));
+    let mut calls = 0;
+    let r: std::result::Result<u8, &str> = retry_once(std::time::Duration::ZERO, || {
+        calls += 1;
+        Err("busy")
+    });
+    assert_eq!((r, calls), (Err("busy"), 2), "tried twice and no more");
+}
+
+#[test]
+fn a_clock_before_1970_gives_no_task_key() {
+    use companion_shell::assistant::typed_key;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    let before = UNIX_EPOCH.duration_since(SystemTime::now());
+    assert!(typed_key(before).is_err(), "a pre-1970 clock must not give a key");
+    assert_ne!(typed_key(Ok(Duration::from_nanos(1))), typed_key(Ok(Duration::from_nanos(2))));
 }

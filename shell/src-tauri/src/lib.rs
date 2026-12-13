@@ -282,9 +282,8 @@ async fn item_act(id: i64, action: String, until: Option<i64>) -> Result<serde_j
 #[tauri::command]
 async fn assistant_task_add(title: String, classification: String) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        // A clock before 1970 gives no unique key, and a repeated key would overwrite an earlier task.
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "the clock is not set")?.as_nanos();
-        let added = assistant::add_task(&mut open_store()?, &title, &classification, &format!("assistant:typed:{nanos}"), now_secs());
+        let key = assistant::typed_key(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))?;
+        let added = assistant::add_task(&mut open_store()?, &title, &classification, &key, now_secs());
         rules::run_now();
         added
     })
