@@ -9,6 +9,10 @@ use super::{Result, Store, StoreError};
 use rusqlite::{params, OptionalExtension};
 use std::collections::HashMap;
 
+/// The most threads one connection remembers. The service refuses more in one request, so the oldest are
+/// pruned (by newest message) rather than ever stopping the sync.
+pub const KNOWN_THREADS: i64 = 5000;
+
 /// What the sync remembers about one connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GmailState {
@@ -174,6 +178,13 @@ impl Store {
                 applied.noted += added;
             }
         }
+        // The process takes at most KNOWN_THREADS, so the table may not grow past it: the oldest go first. A
+        // pruned thread that gets a new message is read as a new thread; the dedupe key makes that a repeat.
+        tx.execute(
+            "DELETE FROM gmail_threads WHERE connection = ?1 AND thread NOT IN
+               (SELECT thread FROM gmail_threads WHERE connection = ?1 ORDER BY last_ms DESC, thread LIMIT ?2)",
+            params![connection, KNOWN_THREADS],
+        )?;
         tx.execute(
             "INSERT INTO gmail_state (connection, cursor, last_run) VALUES (?1, ?2, ?3)
              ON CONFLICT (connection) DO UPDATE SET

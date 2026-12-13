@@ -132,6 +132,9 @@ impl SyncHost for Host<'_> {
 struct Bound<'a> {
     inner: &'a dyn MailHost,
     connection: &'a str,
+    /// The user has confirmed the preview. Until then no model call starts, whatever the process asks (a second
+    /// layer: the process already makes none before it).
+    confirmed: bool,
 }
 
 impl SyncHost for Bound<'_> {
@@ -152,6 +155,9 @@ impl SyncHost for Bound<'_> {
     }
 
     fn model_call(&self, during: &mut dyn FnMut(&dyn Fn() -> bool)) -> Result<(), ModelRefusal> {
+        if !self.confirmed {
+            return Err(ModelRefusal { kind: "stopped", resumes_at: None });
+        }
         self.inner.model_call(during)
     }
 }
@@ -212,11 +218,13 @@ pub fn confirm(open: &dyn Fn() -> Result<Store, MailError>, service: &StdioServi
 
 /// [`confirm`] over any host, for a test that records what passes.
 pub fn confirm_with(open: &dyn Fn() -> Result<Store, MailError>, service: &StdioService, host: &dyn MailHost, connection: &str, zone: &dyn Zone) -> Result<Outcome, MailError> {
+    // The slot comes first: a refresh in flight must fail the confirm with the preview still there to confirm.
+    let held = InFlight::take(connection)?;
     let digests = take_preview(connection).ok_or(MailError::NoPreview)?;
     let mut store = open()?;
     store.gmail_confirm(connection).map_err(|_| MailError::Store)?;
     drop(store);
-    run(open, service, host, connection, true, Some(digests), zone)
+    run_held(held, open, service, host, connection, true, Some(digests), zone)
 }
 
 /// One sync of one connection. `manual` is the user's own refresh, which ignores the five-minute gap.
@@ -238,7 +246,21 @@ fn run(
     only_digests: Option<Vec<String>>,
     zone: &dyn Zone,
 ) -> Result<Outcome, MailError> {
-    let _one_at_a_time = InFlight::take(connection)?;
+    let held = InFlight::take(connection)?;
+    run_held(held, open, service, host, connection, manual, only_digests, zone)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_held(
+    _one_at_a_time: InFlight,
+    open: &dyn Fn() -> Result<Store, MailError>,
+    service: &StdioService,
+    host: &dyn MailHost,
+    connection: &str,
+    manual: bool,
+    only_digests: Option<Vec<String>>,
+    zone: &dyn Zone,
+) -> Result<Outcome, MailError> {
     let now = host.now();
     let (conn, state, threads, blocked) = {
         let store = open()?;
@@ -274,7 +296,7 @@ fn run(
         "connection": connection, "self_hash": self_hash, "since": since, "after": after, "user_domains": blocked,
         "confirmed": state.confirmed, "only_digests": only_digests, "threads": known, "limit": THREADS_PER_RUN,
     });
-    let bound = Bound { inner: host, connection };
+    let bound = Bound { inner: host, connection, confirmed: state.confirmed };
     let result = service.session("gmail_sync", &params, &bound).map_err(|_| MailError::Unavailable)?;
     let read = Read::from(&result, zone).ok_or(MailError::BadReply)?;
     if let Some(p) = read.preview {
@@ -457,10 +479,10 @@ mod bound_tests {
     fn a_reply_too_big_for_one_line_becomes_too_large_and_a_small_one_passes() {
         let line = json!({ "connection": "c1", "method": "GET" });
         let big = Big(MAX_ANSWER_BYTES + 1);
-        let b = Bound { inner: &big, connection: "c1" };
+        let b = Bound { inner: &big, connection: "c1", confirmed: true };
         assert_eq!(b.line(&line), json!({ "ok": false, "error": "too_large" }));
         let small = Big(100);
-        let b = Bound { inner: &small, connection: "c1" };
+        let b = Bound { inner: &small, connection: "c1", confirmed: true };
         assert_eq!(b.line(&line)["ok"], json!(true));
     }
 }

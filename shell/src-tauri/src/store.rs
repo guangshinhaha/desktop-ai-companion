@@ -27,7 +27,7 @@ pub use items::*;
 #[cfg(feature = "prototype")]
 pub use limits::{Spend, DAILY_SYNC_CAP};
 #[cfg(feature = "prototype")]
-pub use gmail::{dedupe_key as gmail_dedupe_key, Applied, FollowUp, GmailState, ThreadNote, RULE as GMAIL_RULE};
+pub use gmail::{dedupe_key as gmail_dedupe_key, Applied, FollowUp, GmailState, ThreadNote, KNOWN_THREADS, RULE as GMAIL_RULE};
 #[cfg(feature = "prototype")]
 pub use connections::{access_words, valid_connection_id, Connection as Account, Label};
 pub use notify::NotifyRun;

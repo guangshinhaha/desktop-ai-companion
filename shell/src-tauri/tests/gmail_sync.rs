@@ -469,6 +469,7 @@ fn model_run(hold_ms: u64) -> Value {
 fn every_model_call_passes_the_gate_and_the_cap_stops_the_next() {
     // One call allowed today, two asked for.
     let w = world("cap", json!([{ "steps": [{ "model": true }, { "model": true }], "result": empty_result() }]), 1);
+    open_at(&w.dir).gmail_confirm(&w.conn).unwrap(); // the preview was confirmed: only then may a call start
     w.sync(true).unwrap();
     let lines = w.lines();
     let ends: Vec<_> = lines.iter().filter(|l| l.get("end").is_some()).collect();
@@ -484,6 +485,7 @@ fn every_model_call_passes_the_gate_and_the_cap_stops_the_next() {
 #[test]
 fn a_cap_of_zero_lets_no_call_start() {
     let w = world("zero", json!([model_run(0)]), 0);
+    open_at(&w.dir).gmail_confirm(&w.conn).unwrap(); // the preview was confirmed: only then may a call start
     w.sync(true).unwrap();
     assert!(w.lines().iter().any(|l| l["refused"]["refused"] == json!("capped")));
     assert!(!w.lines().iter().any(|l| l.get("end").is_some()), "the process was never told to go");
@@ -493,6 +495,7 @@ fn a_cap_of_zero_lets_no_call_start() {
 #[test]
 fn a_switch_thrown_during_a_call_stops_it_and_the_reply_is_thrown_away() {
     let w = world("throw", json!([model_run(5_000)]), 40);
+    open_at(&w.dir).gmail_confirm(&w.conn).unwrap(); // the preview was confirmed: only then may a call start
     let dir = w.dir.clone();
     let thrower = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(400));
@@ -600,4 +603,57 @@ fn the_gate_is_the_only_caller_of_the_spend_and_the_mail_host_the_only_caller_of
     let mut gate = mentions(".model_call(");
     gate.sort();
     assert_eq!(gate, ["gmail.rs", "service.rs"], "the gate is reached from the mail host and the session that asks it");
+}
+
+// ---------------------------------------------------------------- round 2 of the #174 verification
+
+#[test]
+fn a_connection_that_follows_more_threads_than_the_process_takes_prunes_the_oldest_and_still_syncs() {
+    use companion_shell::store::{FollowUp, KNOWN_THREADS};
+    let dir = tmp("prune");
+    let conn = cid("prune");
+    let mut s = seeded(&dir, &conn);
+    let n = KNOWN_THREADS as usize + 3;
+    let ups: Vec<FollowUp> = (0..n)
+        .map(|i| FollowUp {
+            thread: format!("t{i}"),
+            message: format!("m{i}"),
+            title: format!("Follow up {i}"),
+            why: "You owe Ana".into(),
+            due_at: None,
+            external: "{}".into(),
+            internal_ms: 1_000 + i as i64,
+        })
+        .collect();
+    s.apply_gmail(&conn, &ups, &[], Some(1), NOW).unwrap();
+    let kept = s.gmail_threads(&conn).unwrap();
+    assert_eq!(kept.len(), KNOWN_THREADS as usize, "the service refuses more than this in one request");
+    assert!(!kept.iter().any(|(t, _, _)| t == "t0" || t == "t1" || t == "t2"), "the oldest went first");
+    assert!(kept.iter().any(|(t, _, _)| *t == format!("t{}", n - 1)), "the newest stayed");
+    // The items themselves are untouched: only the memory of the thread went.
+    assert_eq!(s.list_items().unwrap().len(), n);
+}
+
+#[test]
+fn a_confirm_that_meets_a_refresh_in_flight_fails_and_the_preview_is_still_there() {
+    let w = world("busy", json!([{ "result": preview_result() }, model_run(1_500), { "result": result_with(vec![proposal("t1", "m1")], vec![], 1_799_990_000) }]), 40);
+    assert!(matches!(w.sync(true).unwrap(), Outcome::Preview { .. }));
+    open_at(&w.dir).gmail_confirm(&w.conn).unwrap(); // so the slow refresh really makes its call and holds the slot
+    std::thread::scope(|sc| {
+        let slow = sc.spawn(|| w.sync_at(true, NOW + 1));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(w.confirm().unwrap_err(), MailError::Busy);
+        slow.join().unwrap().ok();
+    });
+    // The preview was not burned: the same confirm now goes through.
+    let done = w.confirm().unwrap();
+    assert!(matches!(done, Outcome::Done { created: 1, .. }), "{done:?}");
+}
+
+#[test]
+fn no_model_call_starts_before_the_preview_is_confirmed_even_if_the_process_asks() {
+    let w = world("unconfirmed", json!([model_run(0)]), 40);
+    w.sync(true).unwrap();
+    assert_eq!(w.used(), 0, "the shell refused the call itself");
+    assert!(!w.lines().iter().any(|l| l.get("end").is_some()), "the process was never told to go");
 }
