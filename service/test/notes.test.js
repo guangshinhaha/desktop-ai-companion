@@ -213,3 +213,34 @@ test("an owner is a whole word in the note, not a piece of another word", async 
   const one = await run([note()], { model: () => reply([item({ who: "a" })]) });
   assert.equal(one.r.proposals.length, 0);
 });
+
+// ---------------------------------------------------------------- verification round on #317
+
+test("a phrase that is not a name is not an owner", async () => {
+  const { r } = await run([note({ text: "We will send the budget by Friday. Ana to book the room." })], { model: () => reply([item({ who: "send the", quote: "will send the budget by Friday" })]) });
+  assert.equal(r.proposals.length, 0);
+  assert.equal(r.counts.rejected, 1);
+});
+
+test("one note that is gone or too big does not stop the sync: it is counted and marked read", async () => {
+  for (const kind of ["not_found", "too_large"]) {
+    const { r } = await run([note({ id: "bad", at: 2_000_000 }), note({ id: "n2", at: 3_000_000 })], { getFail: { bad: kind }, model: () => reply([item()]) });
+    assert.equal(r.stopped, null, kind);
+    assert.deepEqual(r.seen.map((x) => x.note), ["bad", "n2"]);
+    assert.equal(r.proposals.length, 1);
+    assert.equal(r.counts.rejected, 1);
+  }
+});
+
+test("a source that is off still stops the run", async () => {
+  const { r } = await run([note()], { getFail: { n1: "off" } });
+  assert.equal(r.stopped, "source:off");
+});
+
+test("a lone surrogate in a reply drops that proposal only, and the result stays readable", async () => {
+  const bad = item({ what: "Send the budget \ud800" });
+  const { r } = await run([note()], { model: () => reply([bad, item({ owed_by: "me", who: null, what: "Book the room", due: null, quote: "Ana to book the room" })]) });
+  assert.equal(r.proposals.length, 1);
+  assert.equal(r.proposals[0].what, "Book the room");
+  assert.ok(JSON.stringify(r).split("").every((c, i, a) => !(c === "\\" && a.slice(i, i + 6).join("").toLowerCase().startsWith("\\ud8"))));
+});

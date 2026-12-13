@@ -8,7 +8,7 @@ export function note({ id = "n1", title = "Planning", at = 2_000_000, attendees 
 }
 
 /** What `runNotesSync` is given besides the note source: the shell's answers and the gate, as fakes. */
-export function fakeIo({ notes = [], model = () => '{"items":[]}', refuse, endRefused, listFail } = {}) {
+export function fakeIo({ notes = [], model = () => '{"items":[]}', refuse, endRefused, listFail, getFail = {} } = {}) {
   const asks = [];
   const prompts = [];
   let slots = 0;
@@ -20,6 +20,7 @@ export function fakeIo({ notes = [], model = () => '{"items":[]}', refuse, endRe
         return { ok: true, notes: notes.filter((n) => n.at >= line.after_ms).map((n) => ({ id: n.id, at: n.at })) };
       }
       if (line.notes === "get") {
+        if (getFail[line.id]) return { ok: false, error: getFail[line.id] };
         const n = notes.find((x) => x.id === line.id);
         return n ? { ok: true, note: n } : { ok: false, error: "not_found" };
       }

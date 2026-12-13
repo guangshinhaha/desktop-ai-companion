@@ -98,6 +98,9 @@ async function shell(io: Io, connection: string, body: Record<string, unknown>):
 const clean = (s: string): string => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").replace(/\s+/g, " ").trim();
 /** At most `n` whole characters: never half of an emoji, which would leave a lone surrogate the shell cannot read. */
 const cut = (s: string, n: number): string => [...s.toWellFormed()].slice(0, n).join("");
+/** An owner is a name: one to four capitalised words, written exactly so, as whole words, in the note. "send the" is not. */
+const isName = (who: string, text: string): boolean =>
+  /^\p{Lu}[\p{L}'’.-]+(?: \p{Lu}[\p{L}'’.-]*){0,3}$/u.test(who) && wholeWord(collapse(text), who);
 const wholeWord = (body: string, w: string): boolean => w.length >= 2 && new RegExp(`(?<![\\p{L}\\p{N}])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "u").test(body);
 const collapse = (s: string): string => s.replace(/\s+/g, " ").trim();
 const digestOf = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -199,7 +202,15 @@ export async function runNotesSync(p: Params, io: Io): Promise<Result> {
   try {
     for (const h of heads) {
       if (p.known[h.id] !== undefined) { handled(h); continue; }
-      const n = readNote((await shell(io, p.connection, { notes: "get", id: h.id })).note, h.id);
+      let raw: Record<string, unknown>;
+      try {
+        raw = await shell(io, p.connection, { notes: "get", id: h.id });
+      } catch (e) {
+        // One note that is gone or too big must not stop every sync: count it, mark it read and move on.
+        if (e instanceof SourceError && (e.kind === "not_found" || e.kind === "too_large")) { result.counts.rejected++; handled(h); result.seen.push({ note: h.id, at: h.at }); continue; }
+        throw e;
+      }
+      const n = readNote(raw.note, h.id);
       // A note that cannot be read for sure cannot be shown to pass: over-dropping is the safe error.
       const why = n === null ? "marking" : textDrop([n.title, n.text, ...n.people], p.user_domains);
       if (why) { dropped[why]++; previewDropped[why]++; handled(h); result.seen.push({ note: h.id, at: h.at }); continue; }
@@ -230,12 +241,11 @@ export async function runNotesSync(p: Params, io: Io): Promise<Result> {
       handled(h);
       result.seen.push({ note: h.id, at: h.at });
       if (!items) { result.counts.rejected++; continue; }
-      const body = collapse(note.text).toLowerCase();
       let made = 0;
       for (const it of items) {
         const norm = collapse(it.quote);
         // A one-letter quote is in every note: it proves nothing. A named owner must be named in the note.
-        const ok = norm.length >= MIN_QUOTE && it.what !== "" && collapse(note.text).includes(norm) && (it.owed_by === "me" || it.who === null || wholeWord(body, it.who.toLowerCase()));
+        const ok = [it.what, it.quote, it.who ?? ""].every((x) => x.isWellFormed()) && norm.length >= MIN_QUOTE && it.what !== "" && collapse(note.text).includes(norm) && (it.owed_by === "me" || it.who === null || isName(it.who, note.text));
         if (!ok) { result.counts.rejected++; continue; }
         result.proposals.push({ note: h.id, what: it.what, owed_by: it.owed_by, who: it.owed_by === "me" ? null : it.who, due: it.due, quote: norm });
         made++;
