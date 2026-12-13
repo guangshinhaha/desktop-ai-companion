@@ -12,6 +12,7 @@ import { directChat } from "./chat-adapter.ts";
 import { decodeLine, FramingError, LineSplitter } from "./framing.ts";
 import { replyParts } from "./turn.ts";
 import { readParams, runGmailSync, SYSTEM_PROMPT, type Io } from "./gmail.ts";
+import { readParams as readNotesParams, runNotesSync, SYSTEM_PROMPT as NOTES_PROMPT, type Io as NotesIo } from "./notes.ts";
 
 const DEFAULT_IDLE_MS = 300_000;
 
@@ -141,7 +142,7 @@ async function collect(stream: AsyncIterable<string>): Promise<string> {
   return out;
 }
 
-function gmailIo(id: number): Io {
+function gmailIo(id: number, prompt: string = SYSTEM_PROMPT): Io & NotesIo {
   return {
     async ask(line) {
       const a = await ask(id, { line });
@@ -165,7 +166,7 @@ function gmailIo(id: number): Io {
       return e?.kept === true ? { kept: true, value } : { refused: "stopped" };
     },
     complete(text, signal) {
-      return collect(adapter.chat({ classification: "personal", messages: [{ role: "system", content: SYSTEM_PROMPT }, { role: "user", content: text }] }, signal));
+      return collect(adapter.chat({ classification: "personal", messages: [{ role: "system", content: prompt }, { role: "user", content: text }] }, signal));
     },
   };
 }
@@ -193,6 +194,29 @@ async function handleGmail(id: number, params: unknown): Promise<void> {
   }
 }
 
+async function handleNotes(id: number, params: unknown): Promise<void> {
+  const t0 = Date.now();
+  const ev: LogEvent = { route: adapter.routeName, classification: "personal", model: config.models[0]!, outcome: "ok", status: 200, messages: 0, requestBytes: 0, replyBytes: 0, ms: 0 };
+  try {
+    const p = readNotesParams(params);
+    if (!p) {
+      ev.outcome = "bad_request"; ev.status = 400;
+      await send({ id, error: { kind: "bad_request" } });
+      return;
+    }
+    const result = await runNotesSync(p, gmailIo(id, NOTES_PROMPT));
+    ev.messages = result.counts.model_calls;
+    await send({ id, result });
+    await send({ id, done: true });
+  } catch {
+    ev.outcome = "route_error"; ev.status = 500;
+    await send({ id, error: { kind: "route_failed" } });
+  } finally {
+    ev.ms = Date.now() - t0;
+    try { logEvent(ev); } catch { /* a broken log sink must not fail the request */ }
+  }
+}
+
 const idle = idleMs(process.argv.slice(2));
 let timer: NodeJS.Timeout | undefined;
 const arm = () => {
@@ -202,13 +226,14 @@ const arm = () => {
 arm();
 
 /** What a line is: an answer or stop for the running request, a gmail_sync request, or anything else. */
-function classify(line: Buffer): { kind: "answer"; seq: number; body: Record<string, unknown> } | { kind: "stop" } | { kind: "gmail"; id: number; params: unknown } | { kind: "other" } {
+function classify(line: Buffer): { kind: "answer"; seq: number; body: Record<string, unknown> } | { kind: "stop" } | { kind: "gmail"; id: number; params: unknown } | { kind: "notes"; id: number; params: unknown } | { kind: "other" } {
   let body: unknown;
   try { body = parseBody(decodeLine(line)); } catch { return { kind: "other" }; }
   if (!isObject(body)) return { kind: "other" };
   if (body.method === undefined && Number.isSafeInteger(body.answer)) return { kind: "answer", seq: body.answer as number, body };
   if (body.method === undefined && body.id === undefined && body.stop === true && Object.keys(body).length === 1) return { kind: "stop" };
   if (body.method === "gmail_sync" && Number.isSafeInteger(body.id)) return { kind: "gmail", id: body.id as number, params: body.params };
+  if (body.method === "notes_sync" && Number.isSafeInteger(body.id)) return { kind: "notes", id: body.id as number, params: body.params };
   return { kind: "other" };
 }
 
@@ -237,6 +262,9 @@ for await (const chunk of process.stdin) {
     } else if (c.kind === "gmail") {
       running = true;
       inflight = handleGmail(c.id, c.params).finally(() => { running = false; inflight = undefined; arm(); });
+    } else if (c.kind === "notes") {
+      running = true;
+      inflight = handleNotes(c.id, c.params).finally(() => { running = false; inflight = undefined; arm(); });
     } else {
       await handle(line);
     }

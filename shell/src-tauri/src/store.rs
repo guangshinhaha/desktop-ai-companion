@@ -15,6 +15,8 @@ mod connections;
 mod ideas;
 #[cfg(feature = "prototype")]
 mod gmail;
+#[cfg(feature = "prototype")]
+mod meeting_notes;
 mod items;
 #[cfg(feature = "prototype")]
 mod feed;
@@ -29,6 +31,8 @@ pub use keyfile::KeyFile;
 pub use items::*;
 #[cfg(feature = "prototype")]
 pub use limits::{Spend, DAILY_SYNC_CAP};
+#[cfg(feature = "prototype")]
+pub use meeting_notes::{dedupe_key as notes_dedupe_key, NoteTodo, NotesApplied, NotesState, KNOWN_NOTES, RULE as NOTES_RULE};
 #[cfg(feature = "prototype")]
 pub use gmail::{dedupe_key as gmail_dedupe_key, Applied, FollowUp, GmailState, ThreadNote, KNOWN_THREADS, RULE as GMAIL_RULE};
 #[cfg(feature = "prototype")]
@@ -399,6 +403,8 @@ impl Store {
         store.migrate_feed()?;
         #[cfg(feature = "prototype")]
         store.migrate_gmail()?;
+        #[cfg(feature = "prototype")]
+        store.migrate_meeting_notes()?;
         drop(lock);
         Ok(store)
     }
