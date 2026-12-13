@@ -1,6 +1,7 @@
 // The real process, spoken to the way the shell speaks to it, with a scripted fake shell. Made-up data only.
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -178,4 +179,19 @@ test("stdin ending mid-run ends the process without a hang", async () => {
   p.child.stdin.end();
   const code = await Promise.race([p.exited, new Promise((_, rej) => setTimeout(() => rej(new Error("hung")), 5000))]);
   assert.ok(code === 0 || code === 1);
+});
+
+// #312 item 4: every background model call goes through the shell's gate. In this process that means one
+// place makes it (`complete`, in main.ts), one place calls that (inside `slot`, in gmail.ts), and nothing
+// else in the mail code reaches the adapter.
+test("the only model call in the mail path is made inside the gate's slot", () => {
+  const src = (f) => fs.readFileSync(path.join(path.dirname(MAIN), f), "utf8");
+  const gmail = src("gmail.ts");
+  const calls = [...gmail.matchAll(/io\.complete\(/g)];
+  assert.equal(calls.length, 1);
+  assert.ok(/io\.slot\(\(signal\) => io\.complete\(text, signal\)\)/.test(gmail), "complete() is called only as the slot's body");
+  for (const f of ["gmail.ts", "gmail-filters.ts"]) assert.ok(!/adapter|\.chat\(/.test(src(f)), `${f} reaches the adapter itself`);
+  const main = src("main.ts");
+  assert.equal([...main.matchAll(/adapter\.chat\(/g)].length, 1, "main.ts has one adapter.chat in complete()");
+  assert.ok(!/chatAdapter\.chat/.test(main.slice(main.indexOf("function gmailIo"))), "the mail path does not use the chat engine");
 });

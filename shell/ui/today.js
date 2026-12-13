@@ -76,7 +76,10 @@
       notifyStatus: () => invoke("notify_status"),
       // The prototype's main window only (#173): the officer page never calls these.
       connections: () => invoke("connections_view"),
-      connect: (label) => invoke("connection_add", { label }),
+      connect: (label, mail) => invoke("connection_add", { label, mail }),
+      mailRefresh: (id) => invoke("gmail_refresh", { id }),
+      mailConfirm: (id) => invoke("gmail_confirm", { id }),
+      mailCancel: (id) => invoke("gmail_cancel", { id }),
       pause: (paused) => invoke("connections_pause", { paused }),
       disconnect: (id) => invoke("connection_remove", { id }),
     };
@@ -97,6 +100,8 @@
     let confirming = null; // the id whose "Disconnect and delete" is waiting for a second press
     let connectProblem = "";
     let removeNote = "";
+    let mailOn = false; // the "read mail" box beside the connect buttons
+    const mail = new Map(); // connection id -> { busy, preview: {texts, kept, dropped}, note, problem } (#174)
     let rows = null; // null until the list has been read
     let muted = []; // the series the officer has muted (#164), read with the list
     let view = "today";
@@ -156,6 +161,73 @@
       connsRead = true;
     }
 
+    function dropText(d) {
+      const parts = [["address", "work or school addresses"], ["marking", "classification markings"], ["bulk", "bulk mail"]]
+        .filter(([k]) => d && d[k] > 0)
+        .map(([k, w]) => `${d[k]} dropped for ${w}`);
+      return parts.length ? parts.join(", ") : "Nothing was dropped by the filters";
+    }
+
+    function mailDone(id, r) {
+      const m = mail.get(id) || {};
+      if (r.status === "preview") {
+        mail.set(id, { preview: { texts: r.texts || [], kept: r.kept || 0, dropped: r.dropped || {} } });
+        return;
+      }
+      if (r.status === "skipped") { mail.set(id, { note: "Checked a moment ago." }); return; }
+      let note = `${r.created} follow-up${r.created === 1 ? "" : "s"} suggested, ${r.noted} reply note${r.noted === 1 ? "" : "s"}. ${dropText(r.dropped)}.`;
+      const w = r.waiting;
+      if (w && w.why === "capped") note += ` Today's background model calls are used. Extraction waits until ${w.resumes_at ? D.format(w.resumes_at, now()) : "tomorrow"}.`;
+      else if (w && w.why === "stopped") note += " Background work is stopped, so extraction waited.";
+      else if (w) note += " Google could not be reached, or the sign-in ended. Try again, or sign in again.";
+      mail.set(id, { note, problem: m.problem && "" });
+    }
+
+    async function mailRun(c, call) {
+      if ((mail.get(c.id) || {}).busy) return;
+      mail.set(c.id, { busy: true });
+      draw();
+      try {
+        mailDone(c.id, await call(c.id));
+      } catch (e) {
+        mail.set(c.id, { problem: e && typeof e.message === "string" ? e.message : "Could not check mail right now." });
+      }
+      await loadConns();
+      await refresh(true);
+    }
+
+    const checkMail = (c) => mailRun(c, api.mailRefresh);
+    const confirmMail = (c) => mailRun(c, api.mailConfirm);
+    async function cancelMail(c) {
+      try { await api.mailCancel(c.id); } catch (e) { /* nothing was sent either way */ }
+      mail.delete(c.id);
+      draw();
+    }
+
+    function mailPanel(c) {
+      const m = mail.get(c.id);
+      if (!m) return [];
+      if (m.busy) return [el("p", "Checking mail…", { class: "facts", role: "status" })];
+      if (m.problem) return [el("p", m.problem, { class: "problem", role: "alert" })];
+      if (m.preview) {
+        const box = el("div", "", { class: "preview", role: "group", "aria-label": "Mail to be sent to the model" });
+        const kids = [
+          el("p", "Before anything goes to a model, read what would be sent.", { class: "title" }),
+          el("p", `${m.preview.kept} conversation${m.preview.kept === 1 ? "" : "s"} passed the filters. ${dropText(m.preview.dropped)}.`, { class: "facts" }),
+          ...m.preview.texts.map((t) => el("pre", t, { class: "mail-text" })),
+          el("p", m.preview.texts.length ? "Only this text is sent. Nothing leaves until you confirm." : "Nothing to send yet.", { class: "facts" }),
+        ];
+        const steps = el("div", "", { class: "steps" });
+        steps.replaceChildren(
+          ...(m.preview.texts.length ? [button("Send these and start", () => confirmMail(c), { "aria-label": `Send these and start: ${c.address}` })] : []),
+          button("Cancel", () => cancelMail(c), { "aria-label": `Cancel: mail preview for ${c.address}` }),
+        );
+        box.replaceChildren(...kids, steps);
+        return [box];
+      }
+      return m.note ? [el("p", m.note, { class: "facts", role: "status" })] : [];
+    }
+
     async function connect(label) {
       if (connecting) return;
       connecting = true;
@@ -163,7 +235,7 @@
       removeNote = "";
       draw();
       try {
-        await api.connect(label);
+        await api.connect(label, mailOn);
       } catch (e) {
         connectProblem = e && typeof e.message === "string" ? e.message : "Could not connect that account.";
       }
@@ -339,10 +411,14 @@
           button("Cancel", () => { confirming = null; draw(); }, { "aria-label": `Cancel: ${c.address}` }),
         );
       } else {
-        steps.replaceChildren(button("Disconnect", () => { confirming = c.id; draw(); }, { "aria-label": `Disconnect: ${c.address}` }));
+        const kids = [];
+        if (c.mail && c.enabled && !conns.paused) kids.push(button("Check mail now", () => checkMail(c), { "aria-label": `Check mail now: ${c.address}` }));
+        kids.push(button("Disconnect", () => { confirming = c.id; draw(); }, { "aria-label": `Disconnect: ${c.address}` }));
+        steps.replaceChildren(...kids);
       }
-      const li = el("li", "", { "data-state": c.enabled && !conns.paused ? "on" : "off" });
-      li.replaceChildren(words, steps);
+      const panel = mailPanel(c);
+      const li = el("li", "", { "data-state": c.enabled && !conns.paused ? "on" : "off", ...(panel.length ? { class: "has-panel" } : {}) });
+      li.replaceChildren(words, steps, ...panel);
       return li;
     }
 
@@ -370,6 +446,12 @@
       } else {
         body.push(el("p", "No accounts connected", { class: "empty" }));
       }
+      const mailBox = el("input", "", { type: "checkbox", id: "connect-mail" });
+      mailBox.checked = mailOn;
+      mailBox.addEventListener("change", () => { mailOn = mailBox.checked; });
+      const mailRow = el("div", "", { class: "setting" });
+      mailRow.replaceChildren(mailBox, el("label", "Also read this account's mail for follow-ups (read-only, nothing is sent or changed)", { for: "connect-mail" }));
+      body.push(mailRow);
       const row = el("div", "", { class: "setting" });
       const kids = [
         button("Connect a personal account", () => connect("personal"), connecting ? { disabled: "disabled" } : {}),
@@ -408,6 +490,7 @@
         if (state === "snoozed") facts.push(`Snoozed until ${D.format(r.snooze_until, now())}`);
         if (r.work) facts.push(WORK[r.work] || r.work);
         facts.push(r.closed_why || r.why);
+        if (r.note) facts.push(r.note);
       }
       const step = (label, action) => button(label, () => act(r, action), { "aria-label": `${label}: ${r.title}` });
       let steps;

@@ -343,24 +343,27 @@ fn connect_error(e: connectors::ConnectError) -> serde_json::Value {
 /// browser. A work account is stored off. Blocks until the sign-in ends, up to five minutes.
 #[cfg(feature = "prototype")]
 #[tauri::command]
-async fn connection_add(label: String) -> Result<serde_json::Value, serde_json::Value> {
+async fn connection_add(label: String, mail: Option<bool>) -> Result<serde_json::Value, serde_json::Value> {
     let label = store::Label::parse(&label).ok_or_else(|| serde_json::json!({ "kind": "bad_label", "message": "Choose personal or work." }))?;
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(feature = "no-keychain")]
         {
-            let _ = label;
+            let _ = (label, mail);
             Err(serde_json::json!({ "kind": "not_built", "message": "This build has no Google sign-in." }))
         }
         #[cfg(not(feature = "no-keychain"))]
         {
             let client = connectors::native::ask_client().ok_or_else(|| connect_error(connectors::ConnectError::Cancelled))?;
             let mut store = open_store().map_err(|_| connect_error(connectors::ConnectError::Store))?;
-            let got = connectors::sign_in(
+            // Mail is asked for only when the user turned it on for this account (decision 0017 section 4).
+            let scopes = if mail == Some(true) { connectors::MAIL_SIGN_IN_SCOPES } else { connectors::SIGN_IN_SCOPES };
+            let got = connectors::sign_in_with(
                 &mut store,
                 &connectors::vault::KeychainVault::google(),
                 &connectors::Endpoints::google(),
                 &client,
                 label,
+                scopes,
                 &connectors::native::open_in_browser,
                 connectors::oauth::SIGN_IN_DEADLINE,
                 now_secs(),
@@ -371,6 +374,94 @@ async fn connection_add(label: String) -> Result<serde_json::Value, serde_json::
     })
     .await
     .map_err(|_| connect_error(connectors::ConnectError::Store))?
+}
+
+/// What the mail follow-up sync needs, made once: the relay (which holds the only path to a token), the
+/// gate every background model call passes, and a process of its own, so a sync never holds up a chat.
+#[cfg(all(feature = "prototype", not(feature = "no-keychain")))]
+struct MailRuntime {
+    relay: connectors::relay::Relay,
+    gate: background::Gate,
+    service: service::StdioService,
+}
+
+#[cfg(all(feature = "prototype", not(feature = "no-keychain")))]
+fn mail_runtime() -> Result<&'static MailRuntime, connectors::gmail::MailError> {
+    use connectors::relay::{HashKey, Relay, UreqTransport, VaultTokens};
+    static RUNTIME: std::sync::OnceLock<Option<MailRuntime>> = std::sync::OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            let tokens = VaultTokens::new(std::sync::Arc::new(connectors::vault::KeychainVault::google()), connectors::Endpoints::google());
+            let allowed = Box::new(|id: &str| open_store().map(|s| s.may_sync(id)).unwrap_or(false));
+            let relay = Relay::new(Box::new(UreqTransport::https()), Box::new(tokens), allowed).with_hash_key(HashKey::from_keychain().ok()?);
+            Some(MailRuntime { relay, gate: background::Gate::device(|| open_store().map_err(|_| ())), service: service::StdioService::prototype() })
+        })
+        .as_ref()
+        .ok_or(connectors::gmail::MailError::Unavailable)
+}
+
+#[cfg(all(feature = "prototype", not(feature = "no-keychain")))]
+fn mail_error(e: connectors::gmail::MailError) -> serde_json::Value {
+    use connectors::gmail::MailError as E;
+    let message = match e {
+        E::Off => "Mail is off for this account.",
+        E::NoMailAccess => "This account was connected without mail. Disconnect it and connect it again with mail turned on.",
+        E::Busy => "Mail is already being checked.",
+        E::NoPreview => "There is nothing waiting to be confirmed.",
+        E::Unavailable => "Mail could not be checked right now.",
+        E::BadReply => "Mail could not be checked right now.",
+        E::Store => "Mail could not be saved.",
+    };
+    serde_json::json!({ "kind": e.kind(), "message": message })
+}
+
+/// Checks one account's mail for follow-ups now (a manual refresh, which always runs). Before the first model
+/// call for the account it returns the exact text it would send, and sends nothing until `gmail_confirm`.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn gmail_refresh(id: String) -> Result<serde_json::Value, serde_json::Value> {
+    mail_command(id, false).await
+}
+
+/// The user's yes to the preview. Sends only the text that was shown.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn gmail_confirm(id: String) -> Result<serde_json::Value, serde_json::Value> {
+    mail_command(id, true).await
+}
+
+/// The user closed the preview without confirming. Nothing was sent, and nothing is kept.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn gmail_cancel(id: String) -> Result<(), String> {
+    #[cfg(not(feature = "no-keychain"))]
+    connectors::gmail::drop_preview(&id);
+    #[cfg(feature = "no-keychain")]
+    let _ = id;
+    Ok(())
+}
+
+#[cfg(feature = "prototype")]
+async fn mail_command(id: String, confirm: bool) -> Result<serde_json::Value, serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(feature = "no-keychain")]
+        {
+            let _ = (id, confirm);
+            Err(serde_json::json!({ "kind": "not_built", "message": "This build has no Google sign-in." }))
+        }
+        #[cfg(not(feature = "no-keychain"))]
+        {
+            use connectors::gmail::{self, Host, MailError};
+            let rt = mail_runtime().map_err(mail_error)?;
+            let open = || open_store().map_err(|_| MailError::Store);
+            let host = Host { relay: &rt.relay, gate: &rt.gate, now: &now_secs };
+            let zone = gmail::local();
+            let done = if confirm { gmail::confirm(&open, &rt.service, &host, &id, &zone) } else { gmail::sync(&open, &rt.service, &host, &id, true, &zone) };
+            done.map(|o| o.to_json()).map_err(mail_error)
+        }
+    })
+    .await
+    .map_err(|_| serde_json::json!({ "kind": "unavailable", "message": "Mail could not be checked right now." }))?
 }
 
 /// Pause or resume every connection. Returns the new view.
@@ -401,6 +492,9 @@ async fn connection_remove(id: String) -> Result<serde_json::Value, serde_json::
             .map_err(|_| connectors::ConnectError::Store);
         #[cfg(not(feature = "no-keychain"))]
         let done = connectors::disconnect(&mut store, &connectors::vault::KeychainVault::google(), &connectors::Endpoints::google(), &id, now_secs());
+        // A preview of this account's mail that was on screen goes too.
+        #[cfg(not(feature = "no-keychain"))]
+        connectors::gmail::drop_preview(&id);
         let done = done.map_err(connect_error)?;
         // The items' pending and delivered banners go with them.
         rules::run_now();
@@ -1268,7 +1362,13 @@ pub fn run() {
             #[cfg(feature = "prototype")]
             connections_pause,
             #[cfg(feature = "prototype")]
-            connection_remove
+            connection_remove,
+            #[cfg(feature = "prototype")]
+            gmail_refresh,
+            #[cfg(feature = "prototype")]
+            gmail_confirm,
+            #[cfg(feature = "prototype")]
+            gmail_cancel
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]

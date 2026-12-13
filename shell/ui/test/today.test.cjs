@@ -32,9 +32,9 @@ class Node {
 const all = (n) => [n, ...n.children.flatMap(all)];
 const tick = () => new Promise((r) => setImmediate(r));
 
-async function setup(rows, { act, list, muted, repeat, focus, notify, status, notifySet, main, view: connView, connect, pause, disconnect } = {}) {
+async function setup(rows, { act, list, muted, repeat, focus, notify, status, notifySet, main, view: connView, connect, pause, disconnect, mail } = {}) {
   const box = new Node("section");
-  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], unmute: [], notifySet: [], scrolled: [], connections: 0, connect: [], pause: [], disconnect: [] };
+  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], unmute: [], notifySet: [], scrolled: [], connections: 0, connect: [], pause: [], disconnect: [], mail: [] };
   let connState = connView || { paused: false, connections: [] };
   const settings = notify || { hide_names: false, quiet_from: 1320, quiet_to: 480 };
   const api = {
@@ -47,7 +47,10 @@ async function setup(rows, { act, list, muted, repeat, focus, notify, status, no
     notifyStatus: async () => status || "on",
     notifySet: async (change) => { calls.notifySet.push(change); if (notifySet) return notifySet(change); return { hide_names: change.hideNames, quiet_from: change.quietFrom, quiet_to: change.quietTo }; },
     connections: async () => { calls.connections++; return connState; },
-    connect: async (label) => { calls.connect.push(label); if (connect) return connect(label); return { enabled: label === "personal" }; },
+    connect: async (label, mailOn) => { calls.connect.push(label); calls.mailOn = mailOn; if (connect) return connect(label); return { enabled: label === "personal" }; },
+    mailRefresh: async (id) => { calls.mail.push(["refresh", id]); return mail.refresh(id); },
+    mailConfirm: async (id) => { calls.mail.push(["confirm", id]); return mail.confirm(id); },
+    mailCancel: async (id) => { calls.mail.push(["cancel", id]); },
     pause: async (paused) => { calls.pause.push(paused); if (pause) return pause(paused); connState = { ...connState, paused }; return connState; },
     disconnect: async (id) => { calls.disconnect.push(id); if (disconnect) return disconnect(id); connState = { ...connState, connections: connState.connections.filter((c) => c.id !== id) }; return { deleted: 1, revoked: true }; },
     act: async (id, action, until) => { calls.act.push([id, action, until]); return act ? act(id, action) : { state: { done: "done", snooze: "snoozed", dismiss: "dismissed", accept: "open", undo: "open" }[action] }; },
@@ -480,13 +483,16 @@ test("the calls use the command names and argument names Rust takes", async () =
   const seen = [];
   const api = T.todayApi(async (...a) => { seen.push(a); });
   await api.connections();
-  await api.connect("work");
+  await api.connect("work", false);
   await api.pause(true);
   await api.disconnect("c1");
-  assert.deepEqual(seen, [["connections_view"], ["connection_add", { label: "work" }], ["connections_pause", { paused: true }], ["connection_remove", { id: "c1" }]]);
+  await api.mailRefresh("c1");
+  await api.mailConfirm("c1");
+  await api.mailCancel("c1");
+  assert.deepEqual(seen, [["connections_view"], ["connection_add", { label: "work", mail: false }], ["connections_pause", { paused: true }], ["connection_remove", { id: "c1" }], ["gmail_refresh", { id: "c1" }], ["gmail_confirm", { id: "c1" }], ["gmail_cancel", { id: "c1" }]]);
   const rust = fs.readFileSync(path.join(__dirname, "..", "..", "src-tauri", "src", "lib.rs"), "utf8");
-  for (const name of ["connections_view", "connection_add", "connections_pause", "connection_remove"]) assert.ok(rust.includes(`async fn ${name}(`), name);
-  assert.ok(rust.includes("async fn connection_add(label: String)") && rust.includes("async fn connections_pause(paused: bool)") && rust.includes("async fn connection_remove(id: String)"));
+  for (const name of ["connections_view", "connection_add", "connections_pause", "connection_remove", "gmail_refresh", "gmail_confirm", "gmail_cancel"]) assert.ok(rust.includes(`async fn ${name}(`), name);
+  assert.ok(rust.includes("async fn connection_add(label: String, mail: Option<bool>)") && rust.includes("async fn connections_pause(paused: bool)") && rust.includes("async fn connection_remove(id: String)"));
 });
 
 test("connect asks for a label, shows what it needs, and reads the accounts again", async () => {
@@ -582,4 +588,80 @@ test("a connections read that fails says so, and the rest of Settings still show
     return box;
   })();
   assert.ok(failing.textContent.includes("Could not read the connections") && failing.textContent.includes("Hide names in notifications"));
+});
+
+// ---- mail follow-ups (#174): a preview before the first model call, then the result
+
+const MAIL = (more = {}) => ACCOUNT({ mail: true, access: "Sign-in and email address, Read mail", ...more });
+const PREVIEW = { status: "preview", texts: ["Subject: Budget\nFrom: Ana (them)\nCan you send the budget by Friday?"], kept: 1, dropped: { address: 2, marking: 1, bulk: 3, window: 0 } };
+
+test("an account with mail offers Check mail now; one without does not", async () => {
+  const t = await setup([], { main: true, view: { paused: false, connections: [MAIL(), ACCOUNT({ id: "c" + "0".repeat(31) + "2", address: "ben@example.com" })] } });
+  await t.view("Settings");
+  assert.ok(t.buttons("ana@example.com").includes("Check mail now"));
+  assert.ok(!t.buttons("ben@example.com").includes("Check mail now"));
+});
+
+test("the first check shows exactly what would be sent and the counts dropped, and sends nothing until confirmed", async () => {
+  const t = await setup([], { main: true, view: { paused: false, connections: [MAIL()] }, mail: { refresh: async () => PREVIEW, confirm: async () => ({ status: "done", created: 1, noted: 0, rejected: 0, dropped: {}, waiting: null }) } });
+  await t.view("Settings");
+  await t.press("ana@example.com", "Check mail now");
+  await tick();
+  const text = t.box.textContent;
+  assert.ok(text.includes("Can you send the budget by Friday?"), text);
+  assert.ok(text.includes("2 dropped for work or school addresses") && text.includes("1 dropped for classification markings") && text.includes("3 dropped for bulk mail"), text);
+  assert.deepEqual(t.calls.mail, [["refresh", MAIL().id]], "the preview alone sends nothing");
+  await t.press("ana@example.com", "Send these and start");
+  await tick();
+  assert.deepEqual(t.calls.mail, [["refresh", MAIL().id], ["confirm", MAIL().id]]);
+  assert.ok(t.box.textContent.includes("1 follow-up suggested"), t.box.textContent);
+});
+
+test("cancelling the preview tells Rust and leaves nothing on screen", async () => {
+  const t = await setup([], { main: true, view: { paused: false, connections: [MAIL()] }, mail: { refresh: async () => PREVIEW } });
+  await t.view("Settings");
+  await t.press("ana@example.com", "Check mail now");
+  await tick();
+  await t.press("ana@example.com", "Cancel");
+  await tick();
+  assert.deepEqual(t.calls.mail, [["refresh", MAIL().id], ["cancel", MAIL().id]]);
+  assert.ok(!t.box.textContent.includes("Can you send the budget"));
+});
+
+test("a refused check says so in words and shows no mail", async () => {
+  const t = await setup([], { main: true, view: { paused: false, connections: [MAIL()] }, mail: { refresh: async () => { throw { message: "Mail is off for this account." }; } } });
+  await t.view("Settings");
+  await t.press("ana@example.com", "Check mail now");
+  await tick();
+  assert.ok(t.box.textContent.includes("Mail is off for this account."));
+});
+
+test("a done check says when extraction waits because the cap is used", async () => {
+  const resumes = at(2026, 11, 14, 0, 0);
+  const done = { status: "done", created: 0, noted: 0, rejected: 0, dropped: {}, waiting: { why: "capped", resumes_at: resumes } };
+  const t = await setup([], { main: true, view: { paused: false, connections: [MAIL()] }, mail: { refresh: async () => done } });
+  await t.view("Settings");
+  await t.press("ana@example.com", "Check mail now");
+  await tick();
+  assert.ok(t.box.textContent.includes("Extraction waits until"), t.box.textContent);
+});
+
+test("a later reply shows as a note on the follow-up and the follow-up stays open", async () => {
+  const t = await setup([row("Send Ana the budget", { kind: "follow_up", state: "proposed", note: "You replied. Is this done?" })]);
+  const li = t.item("Send Ana the budget");
+  assert.ok(li.textContent.includes("You replied. Is this done?"), li.textContent);
+  assert.ok(t.buttons("Send Ana the budget").includes("Accept"), "still waiting, not closed");
+});
+
+test("connect passes the read-mail box, off until it is ticked", async () => {
+  const t = await setup([], { main: true });
+  await t.view("Settings");
+  const press = async (label) => { all(t.box).find((n) => n.tag === "button" && n.textContent === label).click(); await tick(); await tick(); };
+  await press("Connect a personal account");
+  assert.equal(t.calls.mailOn, false);
+  const box = t.field("connect-mail");
+  box.checked = true;
+  box.on.change();
+  await press("Connect a personal account");
+  assert.equal(t.calls.mailOn, true);
 });

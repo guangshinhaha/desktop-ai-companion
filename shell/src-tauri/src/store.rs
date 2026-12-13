@@ -12,6 +12,8 @@ compile_error!("`no-keychain` keeps the store key in a file; `own-key` needs the
 
 #[cfg(feature = "prototype")]
 mod connections;
+#[cfg(feature = "prototype")]
+mod gmail;
 mod items;
 #[cfg(feature = "prototype")]
 mod limits;
@@ -24,6 +26,8 @@ pub use keyfile::KeyFile;
 pub use items::*;
 #[cfg(feature = "prototype")]
 pub use limits::{Spend, DAILY_SYNC_CAP};
+#[cfg(feature = "prototype")]
+pub use gmail::{dedupe_key as gmail_dedupe_key, Applied, FollowUp, GmailState, ThreadNote, RULE as GMAIL_RULE};
 #[cfg(feature = "prototype")]
 pub use connections::{access_words, valid_connection_id, Connection as Account, Label};
 pub use notify::NotifyRun;
@@ -386,6 +390,8 @@ impl Store {
         store.migrate_limits()?;
         #[cfg(feature = "prototype")]
         store.migrate_connections()?;
+        #[cfg(feature = "prototype")]
+        store.migrate_gmail()?;
         drop(lock);
         Ok(store)
     }

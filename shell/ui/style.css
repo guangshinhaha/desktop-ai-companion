@@ -35,6 +35,9 @@ button:focus-visible { outline: 2px solid Highlight; outline-offset: 1px; }
 #today .empty { margin-top: 16px; font-size: 14px; }
 #today .problem { margin-top: 8px; font-size: 14px; color: LinkText; }
 #today .steps { display: flex; gap: 4px; flex: none; }
+#today li.has-panel { flex-wrap: wrap; }
+#today li.has-panel > .preview, #today li.has-panel > .facts, #today li.has-panel > .problem { flex-basis: 100%; }
+#today .mail-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14em; overflow: auto; margin: 6px 0; padding: 8px; border: 1px solid GrayText; border-radius: 6px; font: 12px/1.4 ui-monospace, monospace; }
 #today li[data-state="done"] .title, #today li[data-state="dismissed"] .title { color: GrayText; }
 .tabs { display: flex; gap: 4px; }
 .tabs button[aria-pressed="true"] { border-color: Highlight; font-weight: 600; }

@@ -61,6 +61,8 @@ pub struct StdioService {
     idle: Duration,
     chunk_timeout: Duration,
     next_id: AtomicU64,
+    /// Where the child's stderr goes instead of this process's own. For a test that searches it.
+    stderr_to: Option<PathBuf>,
     state: Mutex<Option<Running>>,
 }
 
@@ -108,8 +110,15 @@ impl StdioService {
             idle,
             chunk_timeout,
             next_id: AtomicU64::new(1),
+            stderr_to: None,
             state: Mutex::new(None),
         }
+    }
+
+    /// Sends the child's stderr (metadata lines only) to a file, so a test can search it.
+    pub fn with_stderr_file(mut self, path: &Path) -> StdioService {
+        self.stderr_to = Some(path.to_path_buf());
+        self
     }
 
     /// The process id of the child this service holds, if it has started one.
@@ -141,7 +150,10 @@ impl StdioService {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // Metadata only, so it is safe to show where the shell's own stderr goes.
-            .stderr(Stdio::inherit())
+            .stderr(match self.stderr_to.as_ref().and_then(|p| std::fs::File::create(p).ok()) {
+                Some(f) => Stdio::from(f),
+                None => Stdio::inherit(),
+            })
             .spawn()
             .map_err(|_| SendError::Unreachable)?;
         let (stdin, stdout) = match (child.stdin.take(), child.stdout.take()) {
@@ -234,6 +246,192 @@ impl StdioService {
             if v.get("done") == Some(&Value::Bool(true)) {
                 return Reply::Done(proposal);
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- a session: the process asks the shell (#174)
+
+/// Why the shell would not let a background model call be made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelRefusal {
+    /// `stopped`, `capped` or `store`: the word the process reads.
+    pub kind: &'static str,
+    pub resumes_at: Option<i64>,
+}
+
+/// What the shell does for a process that is running a long request (decision 0017 sections 5 and 2). The
+/// process holds no token and makes no model call of its own accord: it asks.
+pub trait SyncHost {
+    /// One Google request or hash line, as `Relay::handle` takes it. The answer is whatever it returns.
+    fn line(&self, line: &Value) -> Value;
+    /// One background model call. `during` is handed a probe that turns true when the stop switch is thrown,
+    /// and runs only if the call is allowed (`background::Gate::model_call`). `Ok` means the call ran and its
+    /// reply may be used; a reply that came back after the switch was thrown is `Err`.
+    fn model_call(&self, during: &mut dyn FnMut(&dyn Fn() -> bool)) -> Result<(), ModelRefusal>;
+}
+
+/// How long the shell waits on one model call, in silences of `chunk_timeout`, before it gives up on the process.
+const MODEL_WAIT_FACTOR: u32 = 4;
+/// How often the shell looks at the stop switch while a model call runs.
+const PROBE_EVERY: Duration = Duration::from_millis(100);
+
+fn answer_line(seq: u64, mut body: Value) -> String {
+    body["answer"] = json!(seq);
+    body.to_string()
+}
+
+impl StdioService {
+    /// Runs one request that needs the shell's help, to its end, and returns its `result`. The process sends
+    /// `ask` lines (a Google request, or a model slot); the shell answers each with an `answer` line. Nothing
+    /// else crosses: no token, no key. A process that asks for anything else, speaks out of turn or goes quiet
+    /// is dropped, and the request fails.
+    pub fn session(&self, method: &str, params: &Value, host: &dyn SyncHost) -> Result<Value, SendError> {
+        let mut state = self.state.lock().map_err(|_| SendError::Unreachable)?;
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let line = json!({ "id": id, "method": method, "params": params }).to_string();
+        if line.len() > MAX_LINE {
+            return Err(SendError::TooLong);
+        }
+        for attempt in 0..2 {
+            if state.as_mut().is_some_and(|r| !matches!(r.child.try_wait(), Ok(None))) {
+                *state = None;
+            }
+            if state.is_none() {
+                *state = Some(self.spawn()?);
+            }
+            let run = state.as_mut().ok_or(SendError::Unreachable)?;
+            match self.write_line(run, &line) {
+                Wrote::Yes => {}
+                Wrote::TimedOut => {
+                    *state = None;
+                    return Err(SendError::Unreachable);
+                }
+                Wrote::No => {
+                    *state = None;
+                    if attempt == 0 {
+                        continue;
+                    }
+                    return Err(SendError::Unreachable);
+                }
+            }
+            return match self.read_session(run, id, host) {
+                Ok(v) => Ok(v),
+                Err((e, keep)) => {
+                    if !keep {
+                        *state = None;
+                    }
+                    Err(e)
+                }
+            };
+        }
+        Err(SendError::Unreachable)
+    }
+
+    /// `Err((why, keep))`: `keep` is whether the process is still fit for the next request.
+    fn read_session(&self, run: &mut Running, id: u64, host: &dyn SyncHost) -> Result<Value, (SendError, bool)> {
+        let dead = || (SendError::ReplyFailed, false);
+        let mut result: Option<Value> = None;
+        loop {
+            let line = match run.rx.recv_timeout(self.chunk_timeout) {
+                Ok(Msg::Line(l)) => l,
+                Ok(Msg::End) | Err(_) => return Err(dead()),
+            };
+            let v: Value = serde_json::from_str(&line).map_err(|_| dead())?;
+            if let Some(kind) = v.get("error").and_then(|e| e.get("kind")).and_then(Value::as_str) {
+                let ours = v.get("id").and_then(Value::as_u64) == Some(id);
+                let err = if kind == "bad_request" { SendError::BadMessages } else { SendError::ReplyFailed };
+                return Err((err, ours));
+            }
+            if v.get("id").and_then(Value::as_u64) != Some(id) {
+                return Err(dead());
+            }
+            if let Some(ask) = v.get("ask") {
+                let seq = ask.get("seq").and_then(Value::as_u64).ok_or_else(dead)?;
+                if let Some(line) = ask.get("line") {
+                    let reply = host.line(line);
+                    if !matches!(self.write_line(run, &answer_line(seq, json!({ "reply": reply }))), Wrote::Yes) {
+                        return Err(dead());
+                    }
+                } else if ask.get("model").and_then(Value::as_str) == Some("begin") {
+                    self.model_slot(run, id, seq, host)?;
+                } else {
+                    return Err(dead());
+                }
+            } else if let Some(r) = v.get("result") {
+                if result.replace(r.clone()).is_some() {
+                    return Err(dead());
+                }
+            } else if v.get("done") == Some(&Value::Bool(true)) {
+                return result.ok_or_else(dead);
+            } else {
+                return Err(dead());
+            }
+        }
+    }
+
+    /// One model slot: `begin` was asked. The gate decides; if it says go, the process makes the call and
+    /// says `end`; the shell then says whether the reply may be used. A switch thrown meanwhile sends `stop`.
+    fn model_slot(&self, run: &mut Running, id: u64, begin: u64, host: &dyn SyncHost) -> Result<(), (SendError, bool)> {
+        let dead = || (SendError::ReplyFailed, false);
+        let mut end: Option<u64> = None;
+        let mut broke = false;
+        let mut ran = false;
+        let wait = self.chunk_timeout * MODEL_WAIT_FACTOR;
+        let outcome = host.model_call(&mut |stopped| {
+            ran = true;
+            if !matches!(self.write_line(run, &answer_line(begin, json!({ "go": true }))), Wrote::Yes) {
+                broke = true;
+                return;
+            }
+            let t0 = Instant::now();
+            let mut stop_sent = false;
+            loop {
+                if !stop_sent && stopped() {
+                    stop_sent = true;
+                    if !matches!(self.write_line(run, &json!({ "stop": true }).to_string()), Wrote::Yes) {
+                        broke = true;
+                        return;
+                    }
+                }
+                match run.rx.recv_timeout(PROBE_EVERY) {
+                    Ok(Msg::Line(l)) => {
+                        let v: Option<Value> = serde_json::from_str(&l).ok();
+                        let ask = v.as_ref().filter(|v| v.get("id").and_then(Value::as_u64) == Some(id)).and_then(|v| v.get("ask"));
+                        match ask.filter(|a| a.get("model").and_then(Value::as_str) == Some("end")).and_then(|a| a.get("seq")).and_then(Value::as_u64) {
+                            Some(seq) => end = Some(seq),
+                            None => broke = true,
+                        }
+                        return;
+                    }
+                    Ok(Msg::End) | Err(RecvTimeoutError::Disconnected) => {
+                        broke = true;
+                        return;
+                    }
+                    Err(RecvTimeoutError::Timeout) => {
+                        if t0.elapsed() > wait {
+                            broke = true;
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        if broke {
+            return Err(dead());
+        }
+        let (seq, reply) = match (outcome, end) {
+            (Ok(()), Some(e)) => (e, json!({ "kept": true })),
+            // The call ran and the reply came back, but the switch was thrown: the process throws it away.
+            (Err(r), Some(e)) => (e, json!({ "refused": r.kind, "resumes_at": r.resumes_at })),
+            // The gate said no, so the process was never told to go.
+            (Err(r), None) if !ran => (begin, json!({ "refused": r.kind, "resumes_at": r.resumes_at })),
+            _ => return Err(dead()),
+        };
+        if matches!(self.write_line(run, &answer_line(seq, reply)), Wrote::Yes) {
+            Ok(())
+        } else {
+            Err(dead())
         }
     }
 }
