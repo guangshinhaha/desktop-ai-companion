@@ -75,7 +75,7 @@ What the build settled, where the text above is out of date or silent:
 
 ### Real Mac findings (Shin fills this in before the PR merges)
 
-Steps are in the PR description. Use a made-up key, OpenAI-compatible, base URL `https://example.invalid/v1`, model `none`, from `scripts/bundle-app.sh --own-key`.
+The steps are the table below. Merging waits for this table and for Shin (the scanner exemption above), and #168 stays open for the live check: its PR says `Refs #168`, never `Closes`. Use a made-up key, OpenAI-compatible, base URL `https://example.invalid/v1`, model `none`, from `scripts/bundle-app.sh --own-key`.
 
 | Step | Question | Finding |
 |---|---|---|

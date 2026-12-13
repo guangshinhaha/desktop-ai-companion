@@ -1,6 +1,6 @@
 //! The default build holds no key prompt, no key read and no route (#168, decision 0009). The test reads the bytes of
 //! the shell binary this crate just built and looks for three things only the own-key code carries: the prompt's
-//! title, the keychain item's service name and the date of Anthropic's version header. With `own-key` all three must
+//! title, the keychain item's service name and the tray item's label. With `own-key` all three must
 //! be there (the control that shows the probe can see); without it, none.
 //!
 //! Run it for both: `cargo test --test own_key_absent` and `cargo test --features own-key --test own_key_absent`.
@@ -12,7 +12,7 @@ use std::fs;
 const PROBES: [(&str, &str); 3] = [
     ("the prompt's title", "Your own key for a model, kept in your keychain"),
     ("the keychain service name", "sg.gov.grl.companion.prototype.model-key"),
-    ("Anthropic's version header date", "2023-06-01"),
+    ("the tray item's label", "Model key..."),
 ];
 
 fn contains(hay: &[u8], needle: &str) -> bool {

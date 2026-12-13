@@ -93,7 +93,7 @@ impl SendError {
             SendError::Unreachable => "Could not reach the companion service. Your text is still here. Try again in a moment.",
             SendError::ReplyFailed => "The reply stopped early. Your text is still here. Try again.",
             SendError::NotSaved => "The reply could not be saved to your chat history on this laptop.",
-            SendError::KeyUnavailable => "The model key could not be read from the keychain, so nothing was sent. Your text is still here. Allow the keychain prompt and try again.",
+            SendError::KeyUnavailable => "The model key could not be read from the keychain, so nothing was sent. Your text is still here. Allow the keychain prompt and try again. If no prompt appears, remove the key and set it again.",
             SendError::KeyRefused => "The model provider did not accept the key. Your text is still here. Remove the key and set a new one.",
             SendError::ProviderUnreachable => "Could not reach the model provider. Your text is still here. Try again in a moment.",
             SendError::NotAllowed => "That request holds something that is not sent with your own key, so it was not sent. Your text is still here.",
@@ -358,4 +358,15 @@ pub fn chat_turn(
     });
     let id = store.add_chat_turn(now, user, &reply, draft.as_ref()).map_err(|_| SendError::NotSaved)?;
     Ok(id.zip(title))
+}
+
+#[cfg(test)]
+mod key_notice_tests {
+    use super::*;
+
+    /// An unreadable stored item raises no keychain prompt, so the notice must tell the user the way out (#168 review).
+    #[test]
+    fn the_unreadable_key_notice_names_the_way_out() {
+        assert!(SendError::KeyUnavailable.plain().contains("remove the key and set it again"));
+    }
 }
