@@ -303,6 +303,25 @@ fn store_the_excerpt_of_a_14_day_old_done_card_is_gone() {
 }
 
 #[test]
+fn the_event_pass_expires_updates_at_14_days() {
+    // `rules::pass` is what every launch, wake and list event runs: if it stopped expiring updates, excerpts would stay.
+    let (d, mut s) = open("pass");
+    let src = source(&mut s, "https://feed.example/rss");
+    let now = at(10, 9);
+    s.add_updates(&[(src, vec![entry(1, Some(now))])], &ZONE, now).unwrap();
+    companion_shell::rules::pass(&mut s, now + 13 * DAY);
+    assert_eq!(count(&d, "SELECT count(*) FROM update_texts"), 1);
+    companion_shell::rules::pass(&mut s, now + 14 * DAY);
+    assert_eq!(count(&d, "SELECT count(*) FROM update_texts"), 0);
+}
+
+#[test]
+fn the_default_getter_is_https_only_and_public_only() {
+    let c = GetterConfig::default();
+    assert!(c.https_only && c.public_only, "the shipped getter must refuse http and private addresses");
+}
+
+#[test]
 fn store_purge_removes_the_excerpt_and_removing_a_source_keeps_its_cards() {
     let (d, mut s) = open("purgetext");
     let src = source(&mut s, "https://feed.example/rss");
