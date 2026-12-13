@@ -1,10 +1,12 @@
 //! Connections to Google accounts (#173, decision 0017). Prototype build only. Sign-in, the work-off rule,
 //! blocked domains, disconnect and the orphan sweep. The shell relay that sends Google requests, and token
-//! refresh, are #268. Nothing here prints, and no error carries a provider's reply or a token.
+//! refresh, are #268 (`relay`). Nothing here prints, and no error carries a provider's reply or a token.
 
 #[cfg(not(feature = "no-keychain"))]
 pub mod native;
 pub mod oauth;
+#[cfg(not(feature = "no-keychain"))]
+pub mod relay;
 pub mod vault;
 
 use crate::store::{Label, Store};
