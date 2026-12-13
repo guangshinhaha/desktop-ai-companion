@@ -3,8 +3,14 @@
 //! reaches the real network, and no account is real.
 #![cfg(all(feature = "prototype", not(feature = "no-keychain")))]
 
-use companion_shell::connectors::relay::{check, Checked, Method, Refused, Request};
+use companion_shell::connectors::relay::{
+    check, Checked, Failure, Incoming, Method, Outgoing, Refused, Relay, Reply, Request, TokenError, TokenSource, Transport, TransportError, UreqTransport, VaultTokens, MAX_RESPONSE,
+};
+use companion_shell::connectors::vault::{MemoryVault, Secret, TokenVault};
+use companion_shell::connectors::Endpoints;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 const CONN: &str = "c0123456789abcdef0123456789abcdef";
 const LIST: &str = "MTIzNDU2Nzg5MA";
@@ -317,4 +323,312 @@ fn a_request_with_a_field_this_relay_does_not_read_is_refused_not_ignored() {
     assert_eq!(Request::from_json(&v), Err(Refused::Shape));
     v["query"] = json!([["maxResults", "5"]]);
     assert_eq!(Request::from_json(&v).unwrap().query, vec![("maxResults".to_string(), "5".to_string())]);
+}
+
+// ---------------------------------------------------------------- the relay with a recording fake
+
+const ACCESS: &str = "MARKER-ACCESS-7f3a";
+const REFRESH: &str = "MARKER-REFRESH-2c9d";
+
+#[derive(Clone, Debug)]
+struct Seen {
+    method: Method,
+    host: String,
+    path: String,
+    query: Vec<(String, String)>,
+    headers: Vec<(String, String)>,
+    body: Option<String>,
+}
+
+/// Records every request that reaches it. A refused request must leave this empty.
+#[derive(Clone, Default)]
+struct Recorder {
+    seen: Arc<Mutex<Vec<Seen>>>,
+    reply: Arc<Mutex<Option<Result<(u16, Vec<u8>), TransportError>>>>,
+}
+
+impl Transport for Recorder {
+    fn send(&self, out: &Outgoing) -> Result<Incoming, TransportError> {
+        self.seen.lock().unwrap().push(Seen {
+            method: out.method,
+            host: out.host.to_string(),
+            path: out.path.clone(),
+            query: out.query.clone(),
+            headers: out.headers.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+            body: out.body.clone(),
+        });
+        match self.reply.lock().unwrap().clone() {
+            Some(Ok((status, body))) => Ok(Incoming { status, body }),
+            Some(Err(e)) => Err(e),
+            None => Ok(Incoming { status: 200, body: b"{\"items\":[]}".to_vec() }),
+        }
+    }
+}
+
+impl Recorder {
+    fn count(&self) -> usize {
+        self.seen.lock().unwrap().len()
+    }
+}
+
+struct FixedToken(Mutex<Result<String, TokenError>>, AtomicUsize);
+impl TokenSource for FixedToken {
+    fn access_token(&self, _: &str) -> Result<String, TokenError> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        self.0.lock().unwrap().clone()
+    }
+    fn forget(&self, _: &str) {}
+}
+impl FixedToken {
+    fn new() -> FixedToken {
+        FixedToken(Mutex::new(Ok(ACCESS.to_string())), AtomicUsize::new(0))
+    }
+}
+
+fn relay_with(rec: &Recorder, on: bool) -> Relay {
+    let r = Relay::new(Box::new(rec.clone()), Box::new(FixedToken::new()), Box::new(move |_| on));
+    assert!(r.link_list(CONN, LIST));
+    r
+}
+fn relay(rec: &Recorder) -> Relay {
+    relay_with(rec, true)
+}
+
+#[test]
+fn a_refused_request_sends_nothing_and_a_listed_one_does() {
+    let rec = Recorder::default();
+    let r = relay(&rec);
+    let one = format!("tasks/v1/lists/{LIST}/tasks/{TASK}");
+    // The PUT that sets deleted:true.
+    let put = with_body(tasks("PUT", &one), json!({"deleted": true}));
+    assert_eq!(r.send(&put), Err(Failure::Refused(Refused::Method)));
+    for p in ["tasks/v1/users/@me/lists/".to_string() + LIST, format!("tasks/v1/lists/{LIST}/clear"), format!("tasks/v1/lists/{LIST}/tasks/{TASK}/move"), "batch".into(), "batch/tasks/v1".into(), format!("tasks/v1/lists/{LIST}/tasks/../x")] {
+        for m in ["GET", "POST", "PATCH", "DELETE"] {
+            assert!(r.send(&with_body(tasks(m, &p), json!({"title": "x"}))).is_err());
+        }
+    }
+    assert!(r.send(&with_body(tasks("PATCH", &one), json!({"deleted": true}))).is_err());
+    assert!(r.send(&req("GET", "www.googleapis.com", &format!("tasks/v1/lists/{LIST}/tasks"))).is_err());
+    assert_eq!(rec.count(), 0, "a refused request left the shell");
+    let got = r.send(&tasks("GET", "tasks/v1/users/@me/lists")).unwrap();
+    assert_eq!(got, Reply { status: 200, body: "{\"items\":[]}".into() });
+    assert_eq!(rec.count(), 1);
+}
+
+#[test]
+fn the_shell_sets_every_header_and_the_caller_none() {
+    let rec = Recorder::default();
+    let r = relay(&rec);
+    // A line carrying a header is refused whole.
+    let line = json!({"connection": CONN, "method": "GET", "host": "tasks.googleapis.com", "path": "tasks/v1/users/@me/lists", "headers": {"X-HTTP-Method-Override": "DELETE", "Authorization": "Bearer other"}});
+    assert_eq!(r.handle(&line), json!({"ok": false, "error": "refused", "part": "shape"}));
+    assert_eq!(rec.count(), 0);
+    // A listed request: the headers are the shell's.
+    r.send(&with_body(tasks("POST", &format!("tasks/v1/lists/{LIST}/tasks")), json!({"title": "x"}))).unwrap();
+    let seen = rec.seen.lock().unwrap()[0].clone();
+    let names: Vec<&str> = seen.headers.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(names, ["authorization", "accept", "content-type"]);
+    assert_eq!(seen.headers[0].1, format!("Bearer {ACCESS}"));
+    assert!(!names.iter().any(|n| n.to_lowercase().contains("override")));
+    assert_eq!(seen.host, "tasks.googleapis.com");
+    assert_eq!(seen.method, Method::Post);
+    assert_eq!(seen.path, format!("tasks/v1/lists/{LIST}/tasks"));
+    assert!(seen.query.is_empty());
+    assert_eq!(seen.body.as_deref(), Some("{\"title\":\"x\"}"));
+}
+
+#[test]
+fn an_off_or_paused_connection_sends_nothing() {
+    let rec = Recorder::default();
+    let r = relay_with(&rec, false);
+    assert_eq!(r.send(&tasks("GET", "tasks/v1/users/@me/lists")), Err(Failure::Off));
+    assert_eq!(rec.count(), 0);
+}
+
+#[test]
+fn the_reply_is_status_and_body_and_a_failure_is_one_word() {
+    let rec = Recorder::default();
+    let r = relay(&rec);
+    *rec.reply.lock().unwrap() = Some(Ok((404, b"{\"error\":\"gone\"}".to_vec())));
+    assert_eq!(r.send(&tasks("GET", "tasks/v1/users/@me/lists")).unwrap().status, 404);
+    *rec.reply.lock().unwrap() = Some(Err(TransportError::TooLarge));
+    assert_eq!(r.handle(&json!({"connection": CONN, "method": "GET", "host": "tasks.googleapis.com", "path": "tasks/v1/users/@me/lists"})), json!({"ok": false, "error": "too_large"}));
+    *rec.reply.lock().unwrap() = Some(Err(TransportError::Failed));
+    assert_eq!(r.send(&tasks("GET", "tasks/v1/users/@me/lists")), Err(Failure::Transport));
+    let ok = {
+        *rec.reply.lock().unwrap() = None;
+        r.handle(&json!({"connection": CONN, "method": "GET", "host": "tasks.googleapis.com", "path": "tasks/v1/users/@me/lists"}))
+    };
+    assert_eq!(ok["ok"], true);
+    assert_eq!(ok["status"], 200);
+}
+
+// ---------------------------------------------------------------- the real transport against a fake on 127.0.0.1
+
+struct Server {
+    port: u16,
+    hits: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+    server: Arc<tiny_http::Server>,
+}
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.server.unblock();
+    }
+}
+
+/// `/redirect` answers 307 to `/elsewhere`; `/big` answers more than the limit; anything else answers 200 JSON.
+fn serve() -> Server {
+    let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+    let port = server.server_addr().to_ip().unwrap().port();
+    let hits = Arc::new(Mutex::new(Vec::new()));
+    let (s, h) = (server.clone(), hits.clone());
+    std::thread::spawn(move || {
+        for mut req in s.incoming_requests() {
+            let mut body = String::new();
+            let _ = req.as_reader().read_to_string(&mut body);
+            let url = req.url().to_string();
+            let headers = req.headers().iter().map(|x| (x.field.as_str().as_str().to_lowercase(), x.value.as_str().to_string())).collect();
+            h.lock().unwrap().push((req.method().to_string(), url.clone(), headers, body));
+            let _ = match url.split('?').next().unwrap_or("") {
+                "/redirect" => req.respond(tiny_http::Response::empty(307).with_header(tiny_http::Header::from_bytes("Location", "/elsewhere").unwrap()).with_header(tiny_http::Header::from_bytes("Set-Cookie", "sid=made-up").unwrap())),
+                "/big" => req.respond(tiny_http::Response::from_data(vec![b'x'; (MAX_RESPONSE + 10) as usize])),
+                "/elsewhere" => req.respond(tiny_http::Response::from_string("elsewhere")),
+                _ => req.respond(tiny_http::Response::from_string("{\"ok\":true}")),
+            };
+        }
+    });
+    Server { port, hits, server }
+}
+
+fn real_relay(srv: &Server) -> Relay {
+    let r = Relay::new(Box::new(UreqTransport::loopback_for_tests(srv.port)), Box::new(FixedToken::new()), Box::new(|_| true));
+    assert!(r.link_list(CONN, LIST));
+    r
+}
+
+#[test]
+fn the_real_transport_sends_only_the_shells_headers_and_the_checked_url() {
+    let srv = serve();
+    let r = real_relay(&srv);
+    let got = r.send(&with_query(req("GET", "gmail.googleapis.com", "gmail/v1/users/me/messages"), &[("q", "from:ana & x=y"), ("format", "metadata")])).unwrap();
+    assert_eq!((got.status, got.body.as_str()), (200, "{\"ok\":true}"));
+    let hits = srv.hits.lock().unwrap();
+    let (method, url, headers, _) = &hits[0];
+    assert_eq!(method, "GET");
+    // The query is encoded, so a value cannot add a key of its own.
+    let parsed = url::Url::parse(&format!("http://x{url}")).unwrap();
+    assert_eq!(parsed.path(), "/gmail/v1/users/me/messages");
+    assert_eq!(parsed.query_pairs().count(), 2);
+    assert!(headers.iter().any(|(k, v)| k == "authorization" && v == &format!("Bearer {ACCESS}")));
+    assert!(!headers.iter().any(|(k, _)| k.contains("override") || k == "cookie"));
+}
+
+#[test]
+fn a_redirect_is_not_followed_and_none_of_its_headers_come_back() {
+    let srv = serve();
+    let r = real_relay(&srv);
+    // The fake answers 307 on this path. The checked path cannot be `redirect`, so go through the transport.
+    let t = UreqTransport::loopback_for_tests(srv.port);
+    let out = Outgoing { method: Method::Get, host: "tasks.googleapis.com", path: "redirect".into(), query: vec![], headers: vec![("authorization", format!("Bearer {ACCESS}"))], body: None };
+    let got = t.send(&out).unwrap();
+    assert_eq!(got.status, 307);
+    assert!(got.body.is_empty());
+    assert!(srv.hits.lock().unwrap().iter().all(|(_, url, _, _)| url != "/elsewhere"), "the redirect was followed, with the token");
+    drop(r);
+}
+
+#[test]
+fn a_reply_over_the_limit_is_an_error_not_a_cut_off_body() {
+    let srv = serve();
+    let t = UreqTransport::loopback_for_tests(srv.port);
+    let out = Outgoing { method: Method::Get, host: "tasks.googleapis.com", path: "big".into(), query: vec![], headers: vec![], body: None };
+    assert!(matches!(t.send(&out), Err(TransportError::TooLarge)));
+}
+
+// ---------------------------------------------------------------- the access token
+
+struct TokenServer {
+    base: String,
+    hits: Arc<Mutex<Vec<Vec<(String, String)>>>>,
+    mode: Arc<Mutex<&'static str>>,
+    server: Arc<tiny_http::Server>,
+}
+impl Drop for TokenServer {
+    fn drop(&mut self) {
+        self.server.unblock();
+    }
+}
+
+fn token_server() -> TokenServer {
+    let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+    let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let hits = Arc::new(Mutex::new(Vec::new()));
+    let mode = Arc::new(Mutex::new("ok"));
+    let (s, h, m) = (server.clone(), hits.clone(), mode.clone());
+    std::thread::spawn(move || {
+        for mut req in s.incoming_requests() {
+            let mut body = String::new();
+            let _ = req.as_reader().read_to_string(&mut body);
+            h.lock().unwrap().push(url::form_urlencoded::parse(body.as_bytes()).map(|(k, v)| (k.into_owned(), v.into_owned())).collect());
+            let (code, text) = match *m.lock().unwrap() {
+                "grant" => (400, format!("{{\"error\":\"invalid_grant\",\"error_description\":\"{REFRESH} {ACCESS}\"}}")),
+                "down" => (503, "busy".to_string()),
+                _ => (200, format!("{{\"access_token\":\"{ACCESS}\",\"expires_in\":3600,\"token_type\":\"Bearer\"}}")),
+            };
+            let _ = req.respond(tiny_http::Response::from_string(text).with_status_code(code));
+        }
+    });
+    TokenServer { base, hits, mode, server }
+}
+
+fn vault_tokens(ts: &TokenServer) -> (VaultTokens, Arc<MemoryVault>) {
+    let vault = Arc::new(MemoryVault::new());
+    vault.add(CONN, &Secret { refresh_token: REFRESH.into(), client_id: "made-up-client".into(), client_secret: "made-up-secret".into(), scopes: "openid email".into() }).unwrap();
+    let ep = Endpoints { auth: String::new(), token: format!("{}/token", ts.base), userinfo: String::new(), revoke: String::new() };
+    (VaultTokens::new(vault.clone(), ep), vault)
+}
+
+#[test]
+fn the_access_token_is_refreshed_from_the_vault_and_kept_in_memory() {
+    let ts = token_server();
+    let (tokens, _vault) = vault_tokens(&ts);
+    assert_eq!(tokens.access_token(CONN).unwrap(), ACCESS);
+    assert_eq!(tokens.access_token(CONN).unwrap(), ACCESS);
+    let hits = ts.hits.lock().unwrap();
+    assert_eq!(hits.len(), 1, "a second request refreshed again");
+    let get = |k: &str| hits[0].iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
+    assert_eq!(get("grant_type").as_deref(), Some("refresh_token"));
+    assert_eq!(get("refresh_token").as_deref(), Some(REFRESH));
+    assert_eq!(get("client_id").as_deref(), Some("made-up-client"));
+    drop(hits);
+    // A refused token is forgotten, so the next request asks again.
+    tokens.forget(CONN);
+    tokens.access_token(CONN).unwrap();
+    assert_eq!(ts.hits.lock().unwrap().len(), 2);
+    assert_eq!(tokens.access_token("c00000000000000000000000000000000"), Err(TokenError::NotConnected));
+}
+
+#[test]
+fn invalid_grant_means_sign_in_again_with_no_retry_loop() {
+    let ts = token_server();
+    let (tokens, _vault) = vault_tokens(&ts);
+    *ts.mode.lock().unwrap() = "grant";
+    for _ in 0..4 {
+        assert_eq!(tokens.access_token(CONN), Err(TokenError::SignInAgain));
+    }
+    assert_eq!(ts.hits.lock().unwrap().len(), 1, "the relay kept asking Google after invalid_grant");
+    // Through the relay it is one word, with no provider text in it.
+    let rec = Recorder::default();
+    let relay = Relay::new(Box::new(rec.clone()), Box::new(tokens), Box::new(|_| true));
+    let out = relay.handle(&json!({"connection": CONN, "method": "GET", "host": "tasks.googleapis.com", "path": "tasks/v1/users/@me/lists"}));
+    assert_eq!(out, json!({"ok": false, "error": "sign_in_again"}));
+    assert_eq!(rec.count(), 0);
+}
+
+#[test]
+fn a_provider_that_is_down_is_unavailable_and_says_nothing_of_the_reply() {
+    let ts = token_server();
+    let (tokens, _vault) = vault_tokens(&ts);
+    *ts.mode.lock().unwrap() = "down";
+    assert_eq!(tokens.access_token(CONN), Err(TokenError::Unavailable));
 }

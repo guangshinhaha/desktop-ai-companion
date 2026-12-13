@@ -296,3 +296,340 @@ pub fn check(req: &Request, linked: Option<&str>) -> Result<Checked, Refused> {
     let delete = (method == Method::Delete).then(|| (segs[3].to_string(), segs[5].to_string()));
     Ok(Checked { connection: req.connection.clone(), method, host, path: segs.join("/"), query, body, delete })
 }
+
+// ---------------------------------------------------------------- sending
+
+use super::vault::TokenVault;
+use super::Endpoints;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// The most a reply may hold. A longer one is an error, never a cut-off body.
+pub const MAX_RESPONSE: u64 = 4 * 1024 * 1024;
+
+/// What goes on the wire: built here from a `Checked` and a token, nowhere else. No `Debug` value: it holds
+/// the access token.
+pub struct Outgoing {
+    pub method: Method,
+    pub host: &'static str,
+    pub path: String,
+    pub query: Vec<(String, String)>,
+    /// Every header, set by the shell. Nothing here comes from a caller.
+    pub headers: Vec<(&'static str, String)>,
+    pub body: Option<String>,
+}
+
+impl fmt::Debug for Outgoing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Outgoing(..)")
+    }
+}
+
+/// A reply with the status and body only. Headers (`Location`, `Set-Cookie`) never come back.
+pub struct Incoming {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportError {
+    Failed,
+    TooLarge,
+}
+
+/// How a request leaves the shell. Production is `UreqTransport`; tests give a recording fake, so no test
+/// request can leave the machine.
+pub trait Transport: Send + Sync {
+    fn send(&self, out: &Outgoing) -> Result<Incoming, TransportError>;
+}
+
+enum Origin {
+    Https,
+    Loopback(u16),
+}
+
+/// HTTPS to the host the check chose, no redirects followed, a size limit on the reply, and the proxy settings
+/// the machine has. There is no setting, argument or environment variable that points it elsewhere.
+pub struct UreqTransport {
+    origin: Origin,
+}
+
+impl UreqTransport {
+    pub fn https() -> UreqTransport {
+        UreqTransport { origin: Origin::Https }
+    }
+
+    /// For tests only: plain http to a fake on this machine, whatever host the request named.
+    #[doc(hidden)]
+    pub fn loopback_for_tests(port: u16) -> UreqTransport {
+        UreqTransport { origin: Origin::Loopback(port) }
+    }
+}
+
+impl Transport for UreqTransport {
+    fn send(&self, out: &Outgoing) -> Result<Incoming, TransportError> {
+        let mut url = match self.origin {
+            Origin::Https => format!("https://{}/{}", out.host, out.path),
+            Origin::Loopback(port) => format!("http://127.0.0.1:{port}/{}", out.path),
+        };
+        if !out.query.is_empty() {
+            url.push('?');
+            url.push_str(&url::form_urlencoded::Serializer::new(String::new()).extend_pairs(out.query.iter()).finish());
+        }
+        let agent = super::agent(&url);
+        let sent = match out.method {
+            Method::Get | Method::Delete => {
+                let mut b = if out.method == Method::Get { agent.get(&url) } else { agent.delete(&url) };
+                for (k, v) in &out.headers {
+                    b = b.header(*k, v.as_str());
+                }
+                b.call()
+            }
+            Method::Post | Method::Patch => {
+                let mut b = if out.method == Method::Post { agent.post(&url) } else { agent.patch(&url) };
+                for (k, v) in &out.headers {
+                    b = b.header(*k, v.as_str());
+                }
+                b.send(out.body.as_deref().unwrap_or("").as_bytes())
+            }
+        };
+        let mut resp = sent.map_err(|_| TransportError::Failed)?;
+        let status = resp.status().as_u16();
+        match resp.body_mut().with_config().limit(MAX_RESPONSE).read_to_vec() {
+            Ok(body) => Ok(Incoming { status, body }),
+            Err(ureq::Error::BodyExceedsLimit(_)) => Err(TransportError::TooLarge),
+            Err(_) => Err(TransportError::Failed),
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the access token
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenError {
+    /// No such connection in the vault.
+    NotConnected,
+    /// Google ended the grant (`invalid_grant`). The user signs in again; the relay does not retry.
+    SignInAgain,
+    Unavailable,
+}
+
+/// Where the access token comes from. The one implementation is `VaultTokens`; a test gives its own.
+pub trait TokenSource: Send + Sync {
+    fn access_token(&self, connection: &str) -> Result<String, TokenError>;
+    /// A reply said the token was refused: forget it, so the next request asks again.
+    fn forget(&self, connection: &str);
+}
+
+/// Refreshes an access token from the refresh token in the vault and keeps it in this process's memory only,
+/// until a minute before it expires. Nothing here is written anywhere.
+pub struct VaultTokens {
+    vault: Arc<dyn TokenVault + Send + Sync>,
+    endpoints: Endpoints,
+    cache: Mutex<HashMap<String, (String, Instant)>>,
+    /// Connections whose grant Google ended. No refresh is tried for them again.
+    dead: Mutex<HashSet<String>>,
+}
+
+impl VaultTokens {
+    pub fn new(vault: Arc<dyn TokenVault + Send + Sync>, endpoints: Endpoints) -> VaultTokens {
+        VaultTokens { vault, endpoints, cache: Mutex::new(HashMap::new()), dead: Mutex::new(HashSet::new()) }
+    }
+}
+
+impl TokenSource for VaultTokens {
+    fn access_token(&self, connection: &str) -> Result<String, TokenError> {
+        if self.dead.lock().map_err(|_| TokenError::Unavailable)?.contains(connection) {
+            return Err(TokenError::SignInAgain);
+        }
+        if let Some((token, until)) = self.cache.lock().map_err(|_| TokenError::Unavailable)?.get(connection) {
+            if Instant::now() < *until {
+                return Ok(token.clone());
+            }
+        }
+        let secret = self.vault.get(connection).map_err(|_| TokenError::Unavailable)?.ok_or(TokenError::NotConnected)?;
+        let (status, body) = super::post_form(
+            &self.endpoints.token,
+            &[
+                ("client_id", secret.client_id.as_str()),
+                ("client_secret", secret.client_secret.as_str()),
+                ("refresh_token", secret.refresh_token.as_str()),
+                ("grant_type", "refresh_token"),
+            ],
+        )
+        .ok_or(TokenError::Unavailable)?;
+        let reply: Value = serde_json::from_str(&body).map_err(|_| TokenError::Unavailable)?;
+        if status == 400 && reply.get("error").and_then(Value::as_str) == Some("invalid_grant") {
+            self.dead.lock().map_err(|_| TokenError::Unavailable)?.insert(connection.to_string());
+            return Err(TokenError::SignInAgain);
+        }
+        let token = super::json_str(&reply, "access_token").filter(|_| status == 200).ok_or(TokenError::Unavailable)?;
+        let life = reply.get("expires_in").and_then(Value::as_u64).unwrap_or(0).saturating_sub(60).min(3600);
+        self.cache.lock().map_err(|_| TokenError::Unavailable)?.insert(connection.to_string(), (token.clone(), Instant::now() + Duration::from_secs(life)));
+        Ok(token)
+    }
+
+    fn forget(&self, connection: &str) {
+        if let Ok(mut c) = self.cache.lock() {
+            c.remove(connection);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the relay
+
+/// Why a request did not get an answer from Google. Words only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    Refused(Refused),
+    /// The connection is off, paused or unknown (the work-off rule, `Store::may_sync`).
+    Off,
+    /// A Tasks delete with no one-use approval the shell issued.
+    NoApproval,
+    Token(TokenError),
+    Transport,
+    TooLarge,
+}
+
+impl Failure {
+    pub fn kind(self) -> &'static str {
+        match self {
+            Failure::Refused(_) => "refused",
+            Failure::Off => "off",
+            Failure::NoApproval => "no_approval",
+            Failure::Token(TokenError::NotConnected) => "not_connected",
+            Failure::Token(TokenError::SignInAgain) => "sign_in_again",
+            Failure::Token(TokenError::Unavailable) => "token_unavailable",
+            Failure::Transport => "transport",
+            Failure::TooLarge => "too_large",
+        }
+    }
+}
+
+/// What the background process gets back: a status and a body. No header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub status: u16,
+    pub body: String,
+}
+
+/// How long a delete approval lasts.
+pub const APPROVAL_TTL: Duration = Duration::from_secs(120);
+const MAX_APPROVALS: usize = 32;
+
+struct Approval {
+    connection: String,
+    list: String,
+    task: String,
+    until: Instant,
+}
+
+pub struct Relay {
+    transport: Box<dyn Transport>,
+    tokens: Box<dyn TokenSource>,
+    /// Whether a connection may send now: `Store::may_sync` in the app.
+    allowed: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    /// The Tasks list linked for each connection. Set by the shell, never read from a request.
+    linked: Mutex<HashMap<String, String>>,
+    approvals: Mutex<Vec<Approval>>,
+    approval_ttl: Duration,
+}
+
+impl Relay {
+    pub fn new(transport: Box<dyn Transport>, tokens: Box<dyn TokenSource>, allowed: Box<dyn Fn(&str) -> bool + Send + Sync>) -> Relay {
+        Relay { transport, tokens, allowed, linked: Mutex::new(HashMap::new()), approvals: Mutex::new(Vec::new()), approval_ttl: APPROVAL_TTL }
+    }
+
+    /// For tests: a shorter approval life.
+    #[doc(hidden)]
+    pub fn with_approval_ttl(mut self, ttl: Duration) -> Relay {
+        self.approval_ttl = ttl;
+        self
+    }
+
+    /// Records the list the user picked for a connection. False for an id that is not a plain id.
+    pub fn link_list(&self, connection: &str, list: &str) -> bool {
+        if !crate::store::valid_connection_id(connection) || !id_ok(list) {
+            return false;
+        }
+        self.linked.lock().map(|mut l| l.insert(connection.to_string(), list.to_string())).is_ok()
+    }
+
+    pub fn unlink_list(&self, connection: &str) {
+        if let Ok(mut l) = self.linked.lock() {
+            l.remove(connection);
+        }
+    }
+
+    /// The shell records the user's yes to deleting one task. Not a Tauri command and not a service call: only
+    /// shell code that has just shown the approval card calls it (#178). It covers one delete, for 120 seconds.
+    pub fn approve_delete(&self, connection: &str, list: &str, task: &str) {
+        if !crate::store::valid_connection_id(connection) || !id_ok(list) || !task_id_ok(task) {
+            return;
+        }
+        if let Ok(mut a) = self.approvals.lock() {
+            let now = Instant::now();
+            a.retain(|x| x.until > now && !(x.connection == connection && x.list == list && x.task == task));
+            if a.len() < MAX_APPROVALS {
+                a.push(Approval { connection: connection.into(), list: list.into(), task: task.into(), until: now + self.approval_ttl });
+            }
+        }
+    }
+
+    /// Uses up the approval for this delete, if there is a live one.
+    fn take_approval(&self, connection: &str, list: &str, task: &str) -> bool {
+        let Ok(mut a) = self.approvals.lock() else { return false };
+        let now = Instant::now();
+        a.retain(|x| x.until > now);
+        match a.iter().position(|x| x.connection == connection && x.list == list && x.task == task) {
+            Some(i) => {
+                a.remove(i);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Checks, then sends. A refused request has no `Checked`, so nothing reaches the transport for it.
+    pub fn send(&self, req: &Request) -> Result<Reply, Failure> {
+        let linked = self.linked.lock().ok().and_then(|l| l.get(&req.connection).cloned());
+        let checked = check(req, linked.as_deref()).map_err(Failure::Refused)?;
+        if !(self.allowed)(&checked.connection) {
+            return Err(Failure::Off);
+        }
+        let token = self.tokens.access_token(&checked.connection).map_err(Failure::Token)?;
+        if let Some((list, task)) = &checked.delete {
+            // Used up before the request leaves, so a second delete of the same task is refused.
+            if !self.take_approval(&checked.connection, list, task) {
+                return Err(Failure::NoApproval);
+            }
+        }
+        let mut headers = vec![("authorization", format!("Bearer {token}")), ("accept", "application/json".to_string())];
+        if checked.body.is_some() {
+            headers.push(("content-type", "application/json".to_string()));
+        }
+        let out = Outgoing { method: checked.method, host: checked.host, path: checked.path, query: checked.query, headers, body: checked.body };
+        let got = self.transport.send(&out).map_err(|e| match e {
+            TransportError::TooLarge => Failure::TooLarge,
+            TransportError::Failed => Failure::Transport,
+        })?;
+        if got.status == 401 {
+            self.tokens.forget(&checked.connection);
+        }
+        let body = String::from_utf8(got.body).map_err(|_| Failure::Transport)?;
+        Ok(Reply { status: got.status, body })
+    }
+
+    /// One request line from the background process, as JSON, and the answer line. The answer is the status
+    /// and body, or one failure word.
+    pub fn handle(&self, line: &Value) -> Value {
+        let done = Request::from_json(line).map_err(Failure::Refused).and_then(|r| self.send(&r));
+        match done {
+            Ok(r) => serde_json::json!({ "ok": true, "status": r.status, "body": r.body }),
+            Err(Failure::Refused(why)) => serde_json::json!({ "ok": false, "error": "refused", "part": why.kind() }),
+            Err(f) => serde_json::json!({ "ok": false, "error": f.kind() }),
+        }
+    }
+}
