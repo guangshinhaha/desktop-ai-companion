@@ -131,6 +131,8 @@ async function hashes(io: Io, addresses: string[]): Promise<Map<string, string |
 // ---------------------------------------------------------------- the thread as text
 
 const clean = (s: string): string => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").replace(/\s+/g, " ").trim();
+/** The shortest quote that counts as proof the mail says it. */
+const MIN_QUOTE = 12;
 const collapse = (s: string): string => s.replace(/\s+/g, " ").trim();
 
 type Thread = { id: string; msgs: Msg[]; newest: number; all: Msg[] };
@@ -289,7 +291,8 @@ export async function runGmailSync(p: Params, io: Io): Promise<Result> {
       if (!reading) { result.counts.rejected++; handled(t); continue; }
       if (reading.owed_by === "none") { handled(t); continue; }
       const norm = collapse(reading.quote);
-      const at = norm === "" || reading.what === "" ? undefined : t.msgs.find((m) => collapse(bodyText(m)).includes(norm));
+      // A one-letter quote is in every mail: it proves nothing.
+      const at = norm.length < MIN_QUOTE || reading.what === "" ? undefined : t.msgs.find((m) => collapse(bodyText(m)).includes(norm));
       if (!at) { result.counts.rejected++; handled(t); continue; }
       result.proposals.push({
         thread: t.id, message: at.id, what: reading.what, owed_by: reading.owed_by, due: reading.due, quote: norm,

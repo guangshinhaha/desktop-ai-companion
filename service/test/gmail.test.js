@@ -412,3 +412,56 @@ test("zero-width and soft-hyphen characters, full-width signs and quoted local p
     assert.equal(prompts.length, 0, m.id);
   }
 });
+
+// ---------------------------------------------------------------- round 2 of the #174 verification
+
+const b64u = (buf) => Buffer.from(buf).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+/** A mail whose one text part is `buf` with the given Content-Type. */
+const raw = (buf, contentType, mime = "text/plain") => {
+  const m = msg({ id: "m1", text: undefined });
+  m.payload.parts = [{ mimeType: mime, headers: [{ name: "Content-Type", value: contentType }], body: { size: buf.length, data: b64u(buf) } }];
+  return m;
+};
+
+test("a text part in UTF-16 is dropped, so a gov.sg address or a marking cannot hide behind NUL bytes", async () => {
+  const addr = raw(Buffer.from("please ask boss@mof.gov.sg to send the budget", "utf16le"), 'text/plain; charset="utf-16le"');
+  const { r, prompts } = await run({ t1: [addr] }, { model: () => OWE("send the budget") });
+  assert.equal(prompts.length, 0, "no model call");
+  assert.equal(Object.values(r.counts.dropped).reduce((a, b) => a + b, 0), 1);
+  const mark = raw(Buffer.from("RESTRICTED: please send me the budget", "utf16le"), "text/plain; charset=UTF-16LE");
+  const two = await run({ t1: [mark] }, { model: () => OWE("send me the budget") });
+  assert.equal(two.prompts.length, 0);
+  assert.equal(two.r.proposals.length, 0);
+  // NUL bytes with no charset named are refused too.
+  const nul = raw(Buffer.from("R\0E\0S\0T\0R\0I\0C\0T\0E\0D\0", "latin1"), "text/plain");
+  assert.equal((await run({ t1: [nul] }, { model: () => OWE("x") })).prompts.length, 0);
+  // Charsets that are read correctly still pass.
+  for (const cs of ["utf-8", "us-ascii", "ISO-8859-1"]) {
+    const good = await run({ t1: [raw(Buffer.from("please send me the budget by 20 Dec", "latin1"), `text/plain; charset=${cs}`)] }, { model: () => OWE("send me the budget") });
+    assert.equal(good.prompts.length, 1, cs);
+  }
+});
+
+test("an HTML tag inside a word does not hide a marking or an address when there is no plain part", async () => {
+  const html = (h) => msg({ id: "m1", html: h });
+  const a = await run({ t1: [html("<p>Restr<b>icted</b>: send me the budget</p>")] }, { model: () => OWE("send me the budget") });
+  assert.equal(a.prompts.length, 0);
+  assert.equal(a.r.counts.dropped.marking, 1);
+  const b = await run({ t1: [html("<p>cc boss@mof<span></span>.gov.sg please</p>")] }, { model: () => OWE("cc boss") });
+  assert.equal(b.prompts.length, 0);
+  assert.equal(b.r.counts.dropped.address, 1);
+  // A tag between two words is still a break, and a clean mail still passes.
+  await passes(html("<p>Please send me the budget by 20 Dec.</p>"));
+});
+
+test("a one-character quote proves nothing", async () => {
+  const one = await run({ t1: [ok()] }, { model: () => OWE("a") });
+  assert.equal(one.r.proposals.length, 0);
+  assert.equal(one.r.counts.rejected, 1);
+  const short = await run({ t1: [ok()] }, { model: () => OWE("please send") });
+  assert.equal(short.r.proposals.length, 0);
+});
+
+test("the marking filter reads the sender's display name too", async () => {
+  await dropped(msg({ id: "m1", text: BODY, from: '"RESTRICTED" <a@example.com>' }), "marking");
+});

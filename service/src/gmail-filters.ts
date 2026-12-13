@@ -15,21 +15,40 @@ export type Msg = {
   headers: Map<string, string[]>;
   /** Text parts, attachments left out. */
   texts: { html: boolean; text: string }[];
+  /** A text part this code cannot read for sure: a charset it does not decode, or NUL once decoded. The thread is dropped. */
+  unreadable: boolean;
 };
 
 export type Dropped = "address" | "marking" | "bulk";
 
 const MAX_TEXT = 200_000;
 
-function b64url(data: string): string {
+/** The charset a text part names, lower-cased, or "" when it names none (then UTF-8 is read). */
+function charsetOf(part: Part): string {
+  for (const h of part.headers ?? []) {
+    if (typeof h?.name !== "string" || h.name.toLowerCase() !== "content-type" || typeof h.value !== "string") continue;
+    const m = /charset\s*=\s*"?([^";\s]+)/i.exec(h.value);
+    if (m) return m[1]!.toLowerCase();
+  }
+  return "";
+}
+
+/** Decodes a part, or null when it cannot be read for sure. Only charsets read correctly here are accepted: every
+ *  other one (UTF-16 would hide `boss@mof.gov.sg` behind NUL bytes) and a NUL in the result drop the thread. */
+function b64url(data: string, charset: string): string | null {
+  let enc: "utf8" | "latin1";
+  if (charset === "" || charset === "utf-8" || charset === "utf8" || charset === "us-ascii" || charset === "ascii") enc = "utf8";
+  else if (charset === "iso-8859-1" || charset === "latin1" || charset === "windows-1252") enc = "latin1";
+  else return null;
   try {
-    return Buffer.from(data.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+    const text = Buffer.from(data.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString(enc);
+    return text.includes("\u0000") ? null : text;
   } catch {
-    return "";
+    return null;
   }
 }
 
-function collect(part: Part | undefined, out: Msg["texts"], depth = 0): void {
+function collect(part: Part | undefined, out: Msg["texts"], bad: { v: boolean }, depth = 0): void {
   if (!part || typeof part !== "object" || depth > 12) return;
   // An attachment is never read: not its data, and not its name.
   const attached = (typeof part.filename === "string" && part.filename !== "") || (part.body && typeof part.body === "object" && part.body.attachmentId !== undefined);
@@ -37,12 +56,14 @@ function collect(part: Part | undefined, out: Msg["texts"], depth = 0): void {
     const mt = typeof part.mimeType === "string" ? part.mimeType.toLowerCase() : "";
     const data = part.body && typeof part.body.data === "string" ? part.body.data : undefined;
     if (data !== undefined && (mt === "text/plain" || mt === "text/html")) {
-      out.push({ html: mt === "text/html", text: b64url(data).slice(0, MAX_TEXT) });
+      const text = b64url(data, charsetOf(part));
+      if (text === null) bad.v = true;
+      else out.push({ html: mt === "text/html", text: text.slice(0, MAX_TEXT) });
     }
   }
   // Nothing inside an attachment or a forwarded message is read: its inner headers are never checked.
   const inner = typeof part.mimeType === "string" && part.mimeType.toLowerCase().startsWith("message/");
-  if (!attached && !inner && Array.isArray(part.parts)) for (const p of part.parts) collect(p, out, depth + 1);
+  if (!attached && !inner && Array.isArray(part.parts)) for (const p of part.parts) collect(p, out, bad, depth + 1);
 }
 
 /** Reads a Gmail message resource. Null when it has no usable id or time. */
@@ -58,19 +79,21 @@ export function readMessage(m: unknown): Msg | null {
     headers.set(k, [...(headers.get(k) ?? []), h.value]);
   }
   const texts: Msg["texts"] = [];
-  collect(g.payload, texts);
+  const bad = { v: false };
+  collect(g.payload, texts, bad);
   const labels = Array.isArray(g.labelIds) ? g.labelIds.filter((x): x is string => typeof x === "string") : [];
-  return { id: g.id, at, labels, headers, texts };
+  return { id: g.id, at, labels, headers, texts, unreadable: bad.v };
 }
 
 export const header = (m: Msg, name: string): string | undefined => m.headers.get(name.toLowerCase())?.[0];
 
-/** HTML to plain text: script and style go, block ends become line breaks, tags go, entities are read. */
-export function htmlToText(html: string): string {
+/** HTML to plain text: script and style go, block ends become line breaks, tags go (to `glue`: a space for the
+ *  reader, nothing for the filters, so a tag inside a word does not split it), entities are read. */
+export function htmlToText(html: string, glue = " "): string {
   const s = html
     .replace(/<(script|style)\b[\s\S]*?<\/\1\s*>/gi, " ")
     .replace(/<br\s*\/?>|<\/(p|div|li|tr|h[1-6])\s*>/gi, "\n")
-    .replace(/<[^>]*>/g, " ");
+    .replace(/<[^>]*>/g, glue);
   return decodeEntities(s);
 }
 
@@ -134,7 +157,7 @@ function addressStrings(m: Msg): string[] {
   for (const t of m.texts) {
     out.push(t.text);
     // An address written with entities (`a&#64;gov.sg`) is read both ways.
-    if (t.html) out.push(decodeEntities(t.text));
+    if (t.html) out.push(decodeEntities(t.text), htmlToText(t.text, ""));
   }
   return out.flatMap((x) => [x, fold(x)]);
 }
@@ -154,7 +177,11 @@ const MARKINGS: RegExp[] = [
 ];
 
 export function markingDrop(m: Msg): boolean {
-  const places = [...(m.headers.get("subject") ?? []), ...m.texts.map((t) => t.text), ...m.texts.filter((t) => t.html).map((t) => htmlToText(t.text))];
+  // The subject and the sender's display name reach the model, so both are read.
+  const places = [
+    ...(m.headers.get("subject") ?? []), ...(m.headers.get("from") ?? []), ...m.texts.map((t) => t.text),
+    ...m.texts.filter((t) => t.html).flatMap((t) => [htmlToText(t.text), htmlToText(t.text, "")]),
+  ];
   return places.some((s) => MARKINGS.some((r) => r.test(s) || r.test(fold(s))));
 }
 
@@ -171,6 +198,8 @@ export function bulkDrop(m: Msg): boolean {
 
 /** Runs the three filters over every message. The first that drops, in this order, is named. */
 export function dropReason(messages: Msg[], userDomains: string[]): Dropped | null {
+  // A part that cannot be read for sure cannot be shown to pass: over-dropping is the safe error.
+  if (messages.some((m) => m.unreadable)) return "marking";
   if (messages.some((m) => addressDrop(m, userDomains))) return "address";
   if (messages.some(markingDrop)) return "marking";
   if (messages.some(bulkDrop)) return "bulk";
