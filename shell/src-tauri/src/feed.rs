@@ -194,13 +194,31 @@ fn link_ok(raw: &str) -> Option<String> {
     ok.then(|| raw.to_string())
 }
 
-/// RSS dates are RFC 2822, Atom dates RFC 3339. Anything else is no date.
+/// RSS dates are RFC 2822, Atom dates RFC 3339. Feeds also write `UTC`, `UT` or `Z` for the zone, a bare
+/// `YYYY-MM-DD`, or an offset like `+0800`; those are read too. Anything else is no date.
 fn date_of(raw: &str) -> Option<i64> {
     let raw = raw.trim();
-    OffsetDateTime::parse(raw, &Rfc3339)
-        .or_else(|_| OffsetDateTime::parse(raw, &Rfc2822))
-        .ok()
-        .map(OffsetDateTime::unix_timestamp)
+    let read = |s: &str| {
+        OffsetDateTime::parse(s, &Rfc3339).or_else(|_| OffsetDateTime::parse(s, &Rfc2822)).ok().map(OffsetDateTime::unix_timestamp)
+    };
+    if let Some(t) = read(raw) {
+        return Some(t);
+    }
+    for zone in [" UTC", " UT", " Z"] {
+        if let Some(head) = raw.strip_suffix(zone) {
+            return read(&format!("{head} +0000"));
+        }
+    }
+    let b = raw.as_bytes();
+    if b.len() == 10 && b[4] == b'-' && b[7] == b'-' {
+        return read(&format!("{raw}T00:00:00Z"));
+    }
+    // An RFC 3339 time whose offset has no colon: 2020-12-08T10:00:00+0800.
+    let n = raw.len();
+    if n > 5 && (raw.as_bytes()[n - 5] == b'+' || raw.as_bytes()[n - 5] == b'-') && raw[n - 4..].bytes().all(|c| c.is_ascii_digit()) && raw.contains('T') {
+        return read(&format!("{}:{}", &raw[..n - 2], &raw[n - 2..]));
+    }
+    None
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

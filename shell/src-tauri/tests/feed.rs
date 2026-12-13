@@ -369,6 +369,16 @@ fn parse_rss_reads_a_gmt_date() {
 }
 
 #[test]
+fn parse_dates_written_with_utc_a_bare_day_or_an_offset_with_no_colon_are_read() {
+    // 2026-12-07 00:00 UTC is 08:00 in the test zone.
+    for (n, raw) in ["Mon, 07 Dec 2026 00:00:00 UTC", "Mon, 07 Dec 2026 00:00:00 UT", "2026-12-07", "2026-12-07T08:00:00+0800", "2026-12-07T00:00:00Z"].iter().enumerate() {
+        let xml = rss(&format!(r#"<item><title>T</title><link>https://n.example/{n}</link><pubDate>{raw}</pubDate></item>"#));
+        let p = parse(xml.as_bytes()).unwrap();
+        assert_eq!(p.entries[0].published, Some(at(7, 8)), "{raw}");
+    }
+}
+
+#[test]
 fn parse_an_unreadable_date_is_no_date() {
     let p = parse(rss(r#"<item><title>T</title><link>https://n.example/1</link><pubDate>last Tuesday</pubDate></item>"#).as_bytes()).unwrap();
     assert_eq!(p.entries[0].published, None);

@@ -1562,6 +1562,7 @@ test("discuss: Discuss mid-reply of an ordinary chat does nothing, so the chat n
   await new Promise((r) => setImmediate(r));
   assert.equal(chat.startDiscussion(CARD), false);
   assert.equal(chat.state().discussing, null);
+  assert.match(ui.status.textContent, /Wait for the reply to finish first\./, "it says why, not nothing");
   release();
   await asked;
   assert.equal(chat.state().messages.length, 2);
@@ -1573,6 +1574,22 @@ test("discuss: a document waiting for a classification is dropped on start and n
   assert.equal(chat.state().pendingDoc, true);
   chat.startDiscussion(CARD);
   assert.equal(chat.state().pendingDoc, false);
+  ui.select.value = "personal";
+  await chat.classificationChanged();
+  assert.equal(calls.send.length + calls.discuss.length, 0, "the document went nowhere");
+});
+
+test("discuss: Discuss pressed while a dropped document is still being read leaves no document waiting", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const { chat, ui, calls } = setup({ attach: async () => { await gate; return { ok: true, name: "minutes.docx", text: "made-up minutes" }; } });
+  const dropped = chat.drop(["/tmp/minutes.docx"]);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(chat.startDiscussion(CARD), true);
+  release();
+  assert.equal(await dropped, false);
+  assert.equal(chat.state().pendingDoc, false, "nothing waits for a classification");
+  assert.match(ui.status.textContent, /Not summarising minutes\.docx/);
   ui.select.value = "personal";
   await chat.classificationChanged();
   assert.equal(calls.send.length + calls.discuss.length, 0, "the document went nowhere");
@@ -1633,3 +1650,4 @@ test("discuss: tauriApi sends chat_discuss with the item, the messages and a cha
   assert.deepEqual(sent, [["chat_discuss", ["item", "messages", "onEvent"]]]);
   assert.deepEqual([r.ok, got], [true, ["hi"]]);
 });
+

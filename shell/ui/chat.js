@@ -87,6 +87,7 @@
     let officer = null; // who approves steps in a run; asked once, kept in memory only
     let lastRequest = null; // which path the latest request took, for "what did you do?"
     let proposedTitle = null; // the to-do the latest chat reply suggested, if any (#170)
+    let reading = false; // a dropped file is being read: busy, but nothing is writing `messages`
     let discussing = null; // { id, title }: a talk about one feed card (#181), its own conversation
     let lastSent; // the card JSON last handed to opts.card.set, so streamed redraws do not repeat it
     const nodes = new WeakMap(); // a turn -> its node, so a streamed chunk updates the text and nothing is rebuilt
@@ -378,7 +379,12 @@
     // clears them, so article text never reaches an ordinary chat that can suggest a to-do. Both buttons do
     // nothing while a turn is in flight, because `turn` writes `messages` when the reply arrives.
     function startDiscussion(card) {
-      if (busy || !card || !Number.isInteger(card.id) || typeof card.title !== "string") return false;
+      if (!card || !Number.isInteger(card.id) || typeof card.title !== "string") return false;
+      // A reply in flight owns \`messages\`, so Discuss waits. A document being read does not: the discussion wins (see \`drop\`).
+      if (busy && !reading) {
+        say("Wait for the reply to finish first.", true);
+        return false;
+      }
       if (flow) {
         say("Finish or cancel the question above first.", true);
         return false;
@@ -844,6 +850,7 @@
         const name = String(paths[0]).split(/[\\/]/).filter(Boolean).pop() || "the file";
         // Reading can take a while for a PDF, so the window says so at once. Busy until the text is read.
         busy = true;
+        reading = true;
         say(`Reading ${name}…`);
         let r;
         try {
@@ -852,8 +859,16 @@
           r = { ok: false, message: String(e) };
         }
         busy = false;
+        reading = false;
         if (!r || !r.ok) {
           say((r && r.message) || NO_PATHS, true);
+          settleNote();
+          return false;
+        }
+        // Discuss was pressed while the document was being read: the discussion won, so the document is not kept
+        // to go out at the next classification change.
+        if (discussing) {
+          say(`Not summarising ${r.name}: you started a discussion. Drop it again after you stop discussing.`, false);
           settleNote();
           return false;
         }
