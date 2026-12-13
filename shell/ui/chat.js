@@ -67,7 +67,7 @@
     }
   }
 
-  const CARDS = ["todo_when", "todo_confirm", "todo_duplicate"];
+  const CARDS = ["todo_when", "todo_confirm", "todo_duplicate", "schedule_confirm"];
 
   function createChat(doc, api, ui, opts = {}) {
     // ui: { input, select, log, status }. opts: { now, onTodoAdded, onState, card, savedCard, orb }. `card` is { set } and
@@ -558,6 +558,69 @@
       return collect();
     }
 
+    // ---- scheduled runs (#261, decision 0023) ----
+    // "every Monday 8am, draft the weekly report" is parsed here from the officer's own words, with no model. The card
+    // shows all of it, and nothing is saved until Confirm. A confirmed schedule counts as the officer starting each run.
+
+    const DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    const clockText = (m) => `${m % 720 < 60 ? 12 : Math.floor((m % 720) / 60)}${m % 60 ? `:${String(m % 60).padStart(2, "0")}` : ""}${m < 720 ? "am" : "pm"}`;
+    const scheduleText = (f) => `Every ${DAY_NAMES[f.weekday]} at ${clockText(f.minute)}: ${f.title}`;
+
+    function startSchedule(s, text) {
+      lastRequest = { path: "schedule", state: "waiting" };
+      turns.push({ role: "user", text });
+      if (s.minute === null || !s.title) {
+        lastRequest.state = "dropped";
+        reply(s.minute === null
+          ? "What time? Say it again with a time, for example: every Monday 8am, draft the weekly report. Nothing was scheduled."
+          : "What should I do then? Say it again with the task, for example: every Monday 8am, draft the weekly report. Nothing was scheduled.");
+        return;
+      }
+      flow = { kind: "schedule_confirm", weekday: s.weekday, minute: s.minute, title: s.title };
+      reply(`Set up this schedule? ${scheduleText(flow)}. Each run counts as you starting it, makes a draft you read in the app, and sends nothing. I remind you at that time, and it runs the next time the app opens or wakes, and says if it ran late.`);
+    }
+
+    function dropSchedule() {
+      flow = null;
+      lastRequest.state = "dropped";
+      say("");
+      reply("OK. I did not schedule it.");
+    }
+
+    async function confirmSchedule(f) {
+      if (busy) return false;
+      if (!classification()) { say("Choose a classification for this schedule first. Nothing was saved.", true); return false; }
+      busy = true;
+      say("");
+      try {
+        await api.scheduleAdd({ title: f.title, classification: classification(), weekday: f.weekday, minute: f.minute });
+      } catch (e) {
+        busy = false;
+        say("Could not set that up. Nothing was scheduled.", true);
+        return false;
+      }
+      busy = false;
+      flow = null;
+      lastRequest = { path: "schedule", state: "added", text: scheduleText(f) };
+      reply(`Scheduled: ${scheduleText(f)}. You can pause or delete it in Settings.`);
+      if (opts.onScheduleAdded) opts.onScheduleAdded();
+      return true;
+    }
+
+    /** The officer typed instead of pressing a button. */
+    async function continueSchedule(text) {
+      const f = flow;
+      if (R.isYes(text)) { turns.push({ role: "user", text }); return confirmSchedule(f); }
+      if (R.norm(text) === "cancel" || R.isNo(text)) { turns.push({ role: "user", text }); dropSchedule(); return true; }
+      // Anything else is a new request: the card is dropped and nothing is scheduled.
+      flow = null;
+      lastRequest.state = "dropped";
+      reply("I did not schedule that.");
+      const ok = await ask(text);
+      if (!ok && !ui.input.value) ui.input.value = text;
+      return ok;
+    }
+
     // ---- typed to-dos ----
     // A to-do flow is { kind, title, due, dated }. `dated` is true once the officer has given a date
     // or chosen none.
@@ -668,6 +731,11 @@
     function card(f) {
       if (f.element) return f.element;
       const box = el("div", "", { class: "card" });
+      if (f.kind === "schedule_confirm") {
+        box.replaceChildren(button(f, "Confirm", () => confirmSchedule(f)), button(f, "Cancel", () => dropSchedule()));
+        f.element = box;
+        return box;
+      }
       const cancel = button(f, "Cancel", () => dropTodo("OK. I did not add it."));
       const end = lastRequest.typed ? [cancel, button(f, "Ask chat instead", () => askChat(f))] : [cancel];
       if (f.kind === "todo_when") {
@@ -754,6 +822,7 @@
         if (r.state === "added") return `I took the to-do path: I added it ${r.date ? `for ${r.date}` : "with no date"}. Nothing went to chat.`;
         return `I took the to-do path, but ${r.state === "waiting" ? "I have not added it yet" : "I did not add it"}. Nothing went to chat.`;
       }
+      if (r.path === "schedule") return r.state === "added" ? `I took the schedule path: you confirmed "${r.text}". Nothing runs until its time, and nothing went to chat.` : `I took the schedule path, but ${r.state === "waiting" ? "you have not confirmed it yet" : "I did not schedule it"}. Nothing went to chat.`;
       if (r.path === "discuss") return r.sent ? "I took the discuss path: your question went to chat about the article, with no tools and no suggestions. Nothing was started." : "I took the discuss path, but it was not sent.";
       if (r.path === "chat") return r.sent ? `I took the chat path: your request went to chat.${r.proposed ? " It suggested a to-do, which is in your list for you to accept. I did not start anything." : ""}` : "I took the chat path, but it was not sent.";
       if (r.path === "task") {
@@ -776,11 +845,12 @@
         if (ok) clear();
         return ok;
       }
-      if (flow) { clear(); return flow.kind.startsWith("todo_") ? continueTodo(text) : continueFlow(text); }
+      if (flow) { clear(); return flow.kind === "schedule_confirm" ? continueSchedule(text) : flow.kind.startsWith("todo_") ? continueTodo(text) : continueFlow(text); }
       let tasks = [];
       try { tasks = (await api.tasks()) || []; } catch (e) { tasks = []; }
       if (busy) { refuse(WAIT_ASK); return false; } // a file was dropped while the lookup ran; the typed text stays
-      const r = R.route(text, tasks, now());
+      const r = R.route(text, tasks, now(), { schedules: opts.schedules === true });
+      if (r.path === "schedule") { clear(); startSchedule(r.schedule, text); return true; }
       if (r.path === "todo") { clear(); startTodo(r.todo, text); return true; }
       if (r.path === "task") { clear(); offerTask(r.task, r.explicit, text); return true; }
       if (r.path === "none") {
@@ -919,6 +989,7 @@
     return {
       expand: () => invoke("expand_canvas"),
       todoAdd: ({ title, dueAt, classification, allowDuplicate }) => invoke("todo_add", { title, dueAt, classification, allowDuplicate }),
+      scheduleAdd: ({ title, classification, weekday, minute }) => invoke("schedule_add", { title, classification, weekday, minute }),
       async send(classification, messages, onChunk) {
         const ch = new Channel();
         ch.onmessage = (m) => m && typeof m.text === "string" && onChunk(m.text);
@@ -1026,6 +1097,8 @@
       const boot = await bootOpts(d, invoke);
       const chat = createChat(d, tauriApi(invoke, tauri.core.Channel), ui, {
         onTodoAdded: () => { if (panel) panel.caught(); today.refresh(); },
+        // Scheduled runs (#261) are the prototype main window's, which is the page with a sidebar.
+        ...(sidebar ? { schedules: true, onScheduleAdded: () => today.refresh() } : {}),
         ...(panel ? { onState: panel.state } : {}),
         ...(orb ? { orb } : {}),
         ...boot,

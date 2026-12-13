@@ -122,6 +122,8 @@ A rule is a pure function from a snapshot of the store and the current time to t
 
 **When rules run:** at app launch, when a run ends, when a list-run row changes state, when a task is saved or its verification state changes, when an item changes, when the canvas opens and when the Mac wakes. They never run on a repeating timer. Anything due in the future is computed at the time of the event and scheduled (Section 2C).
 
+**Scheduled assistant runs (#261, decision 0023, prototype).** A schedule the officer confirmed in chat is a standing instruction: each due occurrence starts its assistant task as the officer starting it, through the same one Start path, and makes a draft through the background model gate. It runs on these same events (no timer, no LaunchAgent): the reminder for the occurrence is held by the operating system (Section 2C), and the run starts at the next event after its time, marked late when that is more than 10 minutes on. One insert, unique on the schedule and the occurrence, claims a run, so a missed run runs once and never twice. A run that reaches a step needing approval pauses and waits; M1 has none.
+
 | Rule | Fires when | Item | Closes when |
 |---|---|---|---|
 | `unfinished_list` | A list run has not ended, is not going, and rows remain | `open`: "Finish <task>: 3 of 12 rows left" | The list run ends |
@@ -630,7 +632,7 @@ Each record is appended to the local `audit` table and synced to the companion s
 }
 ```
 
-Events: `run_started`, `approved`, `rejected`, `step_diverged`, `recovered`, `run_stopped`, `run_finished`, `item_marked_by_officer`, `task_saved`, `task_shared`, `task_handed_over`, and for connectors (prototype build, no values: the connection id, provider, label and counts) `connector_connected`, `connector_refused`, `connectors_paused`, `connectors_resumed`, `connector_removed`.
+Events: `run_started`, `approved`, `rejected`, `step_diverged`, `recovered`, `run_stopped`, `run_finished`, `item_marked_by_officer`, `task_saved`, `task_shared`, `task_handed_over`, and for connectors (prototype build, no values: the connection id, provider, label and counts) `connector_connected`, `connector_refused`, `connectors_paused`, `connectors_resumed`, `connector_removed`, and for scheduled assistant runs (prototype build, decision 0023: ids, the occurrence time, who set the schedule, whether it ran late and the outcome, never the task's words) `schedule_set`, `schedule_changed`, `schedule_run_started`, `schedule_run_ended`.
 
 Each record carries the hash of the one before it, so a missing or edited record breaks the chain and shows up on verification, unless whoever changed it also recomputed the hashes (see the limits below).
 

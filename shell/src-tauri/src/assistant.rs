@@ -1,11 +1,11 @@
 //! Tasks for the assistant (#171, TD 2A and 2I). The officer gives it a task and it waits. It starts only when
-//! the officer presses Start: [`Store::start_work`] needs a [`UserStart`], and only the Start command in
-//! `lib.rs` makes one. The draft goes through the chat adapter alone, with the item's own classification and
+//! the officer presses Start or a schedule the officer confirmed comes due (decision 0023): [`Store::start_work`]
+//! needs a [`UserStart`], and only [`begin`] makes one, for the Start command in `lib.rs` or a schedule's claim. The draft goes through the chat adapter alone, with the item's own classification and
 //! no tools, and is kept in the app. Nothing here sends or changes anything outside the app (M1 has no path
 //! that could). Item text is personal data: no error or note here carries it.
 
 use crate::chat::{self, SendError, Service};
-use crate::store::{Action, ItemDraft, Origin, Owner, State, Store, UserStart, Via, WorkEnd};
+use crate::store::{Action, ItemDraft, Origin, Owner, StartedBy, State, Store, UserStart, Via, WorkEnd};
 use serde_json::{json, Value};
 
 /// What the assistant is asked, around the officer's words. The reply is a draft the officer reads here.
@@ -44,16 +44,22 @@ pub fn add_task(store: &mut Store, title: &str, classification: &str, key: &str,
     Ok(json!({ "added": id }))
 }
 
-/// The officer pressed Start: the task is `working` now. Returns what the run needs. Refused for a task
-/// that is not open and not started, so a second press, a finished task and a closed task do nothing.
-pub fn begin(store: &mut Store, id: i64, press: UserStart, now: i64) -> Result<(String, String), String> {
+/// The officer started the task, by pressing Start or by a schedule they confirmed: it is `working` now. Returns
+/// what the run needs. This is the one place a [`UserStart`] is made. Refused for a task that is not open and not
+/// started, so a second press, a finished task and a closed task do nothing, and for a claim that names another task.
+pub fn begin(store: &mut Store, id: i64, by: StartedBy<'_>, now: i64) -> Result<(String, String), String> {
+    if let StartedBy::Schedule(claim) = by {
+        if claim.item() != id {
+            return Err("that claim is for another task".into());
+        }
+    }
     let item = store
         .list_items()
         .map_err(|e| e.to_string())?
         .into_iter()
         .find(|i| i.id == id && i.owner == Owner::Assistant && i.state == State::Open)
         .ok_or("no such open task")?;
-    store.start_work(id, press, now).map_err(|e| e.to_string())?;
+    store.start_work(id, UserStart::confirmed(by), now).map_err(|e| e.to_string())?;
     Ok((item.title, item.classification))
 }
 
@@ -61,21 +67,34 @@ fn note(e: &SendError) -> &'static str {
     e.kind()
 }
 
-/// Runs a started task through the chat adapter and ends it: `ready` with its draft, or `failed`. The only call
-/// it makes is `service.chat` (a test holds it to that). Whatever happens, even a panic in the service, the task
-/// leaves `working`: a crash shows failed, not working.
-pub fn run(store: &mut Store, service: &dyn Service, id: i64, title: &str, classification: &str, now: i64) {
+/// The one model call of a task: the chat adapter with the task's own classification and no tools. Returns the
+/// draft, or a short plain note for why there is none. A panic in the service is a note, not a crash.
+pub fn draft(service: &dyn Service, title: &str, classification: &str) -> Result<String, &'static str> {
     let body = json!({ "classification": classification, "messages": [{ "role": "user", "content": request(title) }] });
     let mut draft = String::new();
     let called = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| service.chat(&body, &mut |t| draft.push_str(t))));
     // The reply may carry a suggested to-do (chat does); a task ignores it. Only the draft is kept.
-    let (end, output, why) = match called {
-        Ok(Ok(_)) if !draft.trim().is_empty() => (WorkEnd::Ready, Some(draft.as_str()), None),
-        Ok(Ok(_)) => (WorkEnd::Failed, None, Some("empty_reply")),
-        Ok(Err(e)) => (WorkEnd::Failed, None, Some(note(&e))),
-        Err(_) => (WorkEnd::Failed, None, Some("interrupted")),
-    };
-    finish(store, id, end, output, why, now);
+    match called {
+        Ok(Ok(_)) if !draft.trim().is_empty() => Ok(draft),
+        Ok(Ok(_)) => Err("empty_reply"),
+        Ok(Err(e)) => Err(note(&e)),
+        Err(_) => Err("interrupted"),
+    }
+}
+
+/// Ends a started task with what [`draft`] returned: `ready` with its draft, or `failed`.
+pub fn settle(store: &mut Store, id: i64, drafted: Result<String, &'static str>, now: i64) {
+    match drafted {
+        Ok(text) => finish(store, id, WorkEnd::Ready, Some(&text), None, now),
+        Err(why) => finish(store, id, WorkEnd::Failed, None, Some(why), now),
+    }
+}
+
+/// Runs a started task through the chat adapter and ends it: `ready` with its draft, or `failed`. The only call
+/// it makes is `service.chat` (a test holds it to that). Whatever happens, even a panic in the service, the task
+/// leaves `working`: a crash shows failed, not working.
+pub fn run(store: &mut Store, service: &dyn Service, id: i64, title: &str, classification: &str, now: i64) {
+    settle(store, id, draft(service, title, classification), now);
 }
 
 /// Ends the task, trying once more if the write fails (a busy store). If both fail, the launch sweep sets the
@@ -108,6 +127,8 @@ pub fn failed_plain(note: &str) -> &'static str {
         "interrupted" => "The app closed while this was running, so it stopped. Nothing was sent anywhere.",
         "above_ceiling" => "This task is classified higher than the model is cleared for, so it was not sent.",
         "empty_reply" => "The assistant gave no draft.",
+        "stopped" => "The stop switch was on, so this did not run. Nothing was sent anywhere.",
+        "capped" => "Today's limit for background calls was used, so this did not run. Nothing was sent anywhere.",
         "unreachable" | "not_configured" => "Could not reach the assistant. Nothing was sent anywhere.",
         _ => "The assistant could not finish this. Nothing was sent anywhere.",
     }

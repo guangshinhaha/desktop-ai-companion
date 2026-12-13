@@ -89,8 +89,8 @@ fn row(s: &Store, id: i64) -> Value {
     list(s, NOW).unwrap().into_iter().find(|r| r["id"] == id).expect("listed")
 }
 
-fn press() -> UserStart {
-    UserStart::from_start_button()
+fn press() -> StartedBy<'static> {
+    StartedBy::Button
 }
 
 // ---- Done when 1: it shows Start, and nothing runs before Start ----
@@ -176,9 +176,11 @@ fn rules_notifications_and_wake_leave_a_waiting_task_waiting() {
 }
 
 #[test]
-fn only_the_start_button_builds_the_token() {
+fn only_one_function_builds_the_token_and_the_button_is_named_in_one_place() {
     // `UserStart` has a private field, so another crate cannot build one. Inside this crate, the one function that
-    // does is called from one place: the Start command in lib.rs (the officer's press).
+    // does is called from one place, `assistant::begin`, and `StartedBy::Button` (the officer's press) is named in
+    // one place, the Start command in lib.rs. A schedule's way in is a `Claim`, which only the store builds
+    // (#261, decision 0023). This is a text check: it catches a plain second call, not a determined one (#313).
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();
@@ -191,19 +193,35 @@ fn only_the_start_button_builds_the_token() {
     }
     let mut files = vec![];
     walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
-    let mut users = vec![];
+    let code = |text: &str| -> Vec<String> {
+        // Whole-line comments and doc lines are not code; a line ending in a comment keeps its code part only.
+        text.lines()
+            .map(|l| l.split("//").next().unwrap_or("").to_string())
+            .filter(|l| !l.trim().is_empty())
+            .collect()
+    };
+    let (mut mints, mut buttons, mut ctors, mut claims) = (vec![], vec![], vec![], vec![]);
     for f in &files {
-        let text = std::fs::read_to_string(f).unwrap();
-        // The definition is in items.rs; a doc line may name it too.
-        let calls = text.lines().filter(|l| !l.trim_start().starts_with("//") && l.contains("from_start_button") && !l.contains("fn from_start_button")).count();
-        let ctor = text.matches("UserStart(())").count() - text.matches("struct UserStart(())").count();
-        if calls + ctor > 0 {
-            users.push((f.file_name().unwrap().to_string_lossy().into_owned(), calls, ctor));
+        let name = f.file_name().unwrap().to_string_lossy().into_owned();
+        let lines = code(&std::fs::read_to_string(f).unwrap());
+        let n = |pat: &str, skip: &str| lines.iter().filter(|l| l.contains(pat) && (skip.is_empty() || !l.contains(skip))).count();
+        for (found, list) in [
+            (n("UserStart::confirmed(", "fn confirmed"), &mut mints),
+            (n("StartedBy::Button", "StartedBy::Button =>"), &mut buttons),
+            (n("UserStart(match", ""), &mut ctors),
+            (n("Claim { schedule:", ""), &mut claims),
+        ] {
+            if found > 0 {
+                list.push((name.clone(), found));
+            }
         }
     }
-    // lib.rs calls it once; items.rs builds the value inside the function itself (and nowhere else).
-    users.sort();
-    assert_eq!(users, vec![("items.rs".to_string(), 0, 1), ("lib.rs".to_string(), 1, 0)]);
+    assert_eq!(mints, vec![("assistant.rs".to_string(), 1)], "UserStart::confirmed is called in one place");
+    assert_eq!(buttons, vec![("lib.rs".to_string(), 1)], "StartedBy::Button is named in one place");
+    // items.rs builds the value inside the one function that makes it, and no other file builds one.
+    assert_eq!(ctors, vec![("items.rs".to_string(), 1)]);
+    // A Claim is built in one place, where the run's row is inserted.
+    assert_eq!(claims, vec![("schedules.rs".to_string(), 1)]);
 }
 
 // ---- Done when 2: the five states, a crash shows failed ----
@@ -376,7 +394,7 @@ fn the_task_path_reaches_nothing_but_the_chat_service() {
         uses,
         vec![
             "use crate::chat::{self, SendError, Service};",
-            "use crate::store::{Action, ItemDraft, Origin, Owner, State, Store, UserStart, Via, WorkEnd};",
+            "use crate::store::{Action, ItemDraft, Origin, Owner, StartedBy, State, Store, UserStart, Via, WorkEnd};",
             "use serde_json::{json, Value};",
         ]
     );

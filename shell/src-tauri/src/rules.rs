@@ -314,5 +314,9 @@ pub fn pass(store: &mut Store, now: i64) {
     let _ = store.task_due_pass(&LocalZone, now);
     let _ = store.idea_pass(now);
     let _ = store.expire_updates(now);
+    // Scheduled assistant runs (#261): keeps each next occurrence's reminder in place, and claims and starts the
+    // one that is due, if something is installed to make its draft. No timer: this is an event.
+    #[cfg(feature = "prototype")]
+    crate::scheduled::tick(store, &LocalZone, now);
     crate::notify::reconcile_now(store, now);
 }

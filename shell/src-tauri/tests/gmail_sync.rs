@@ -602,7 +602,9 @@ fn the_gate_is_the_only_caller_of_the_spend_and_the_mail_host_the_only_caller_of
     // `.model_call(` is the gate's method; chat is not background work and does not use it.
     let mut gate = mentions(".model_call(");
     gate.sort();
-    assert_eq!(gate, ["gmail.rs", "service.rs"], "the gate is reached from the mail host and the session that asks it");
+    // `scheduled.rs` is the run path of a scheduled assistant task (#261, decision 0023): a background draft, so it
+    // passes the same gate. It is a third caller, and tests/schedules.rs holds it to one call.
+    assert_eq!(gate, ["gmail.rs", "scheduled.rs", "service.rs"], "the gate is reached from the mail host, the scheduled run path and the session that asks it");
 }
 
 // ---------------------------------------------------------------- round 2 of the #174 verification

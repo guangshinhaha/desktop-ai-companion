@@ -253,13 +253,16 @@ for (const [name, label] of [["Today", "Today"], ["Tasks", "Tasks"], ["Settings"
     const a = listTree(popup);
     let b = listTree(main);
     if (label === "Settings") {
-      // Connections (#173) is the prototype main window's own section: the popup draws none, so compare without it.
-      const at = b.findIndex((n) => n.tag === "h2" && n.text === "Connections");
-      assert.ok(at >= 0, "the main window draws Connections");
-      assert.ok(!a.some((n) => n.tag === "h2" && n.text === "Connections"), "the popup draws no Connections");
-      let end = b.findIndex((n, i) => i > at && n.tag === "h2");
-      if (end < 0) end = b.length;
-      b = [...b.slice(0, at), ...b.slice(end)];
+      // Connections (#173) and Scheduled runs (#261) are the prototype main window's own sections: the popup draws
+      // none, so compare without them.
+      for (const heading of ["Connections", "Scheduled runs"]) {
+        const at = b.findIndex((n) => n.tag === "h2" && n.text === heading);
+        assert.ok(at >= 0, `the main window draws ${heading}`);
+        assert.ok(!a.some((n) => n.tag === "h2" && n.text === heading), `the popup draws no ${heading}`);
+        let end = b.findIndex((n, i) => i > at && n.tag === "h2");
+        if (end < 0) end = b.length;
+        b = [...b.slice(0, at), ...b.slice(end)];
+      }
     }
     assert.ok(a.length > 0, "the popup drew something");
     assert.ok(all(popup.$("today")).some((n) => n.attrs.class === "tabs"), "the popup still draws its tab row");
