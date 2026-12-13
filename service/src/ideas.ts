@@ -33,8 +33,11 @@ export type Io = {
 };
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-// Control, line, direction and zero-width characters: none belongs in a title or a reason.
-const ODD = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/;
+// Control characters, line and paragraph separators, and every Unicode format character (Cf): bidi marks,
+// zero-width characters, soft hyphen, the Arabic letter mark and the tag characters.
+const ODD = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\p{Cf}]/u;
+// The same set for replacing every occurrence. A global regex keeps state in `test`, so it is not used for that.
+const ODD_EVERY = new RegExp(ODD.source, "gu");
 
 /** The params, or null when they are not exactly the expected shape. */
 export function readParams(p: unknown): Params | null {
@@ -60,7 +63,7 @@ export const SYSTEM_PROMPT =
 
 /** The exact text a model is sent. Each title is one line of plain words, so it cannot start a line of its own. */
 export function renderTodos(todos: Params["todos"]): string {
-  return todos.map((t) => `${t.id}: ${t.title.replace(ODD, " ").replace(/\s+/g, " ").trim()}`).join("\n");
+  return todos.map((t) => `${t.id}: ${t.title.replace(ODD_EVERY, " ").replace(/\s+/g, " ").trim()}`).join("\n");
 }
 
 const plain = (v: unknown, max: number): string | null => {

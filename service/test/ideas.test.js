@@ -129,6 +129,25 @@ test("a title cannot start a line of its own: it is cut to one line", () => {
   assert.ok(text.endsWith("\n2: spaced out"));
 });
 
+test("every odd character in one title is replaced, not just the first (the global flag)", () => {
+  const text = renderTodos([{ id: 1, title: "a\u202eb\u200bc\u0085d\u0007e\u202ef" }]);
+  assert.equal(text, "1: a b c d e f");
+});
+
+test("format characters (Cf) in a reply are dropped: Arabic letter mark, soft hyphen, tags, bidi, zero-width", () => {
+  const sent = new Set([41]);
+  const odd = ["\u061c", "\u00ad", "\u{e0041}", "\u{e007f}", "\u2066", "\u202a", "\u200d", "\u2060", "\ufeff", "\u180e", "\u2029"];
+  for (const ch of odd) {
+    for (const bad of [idea({ title: `a${ch}b` }), idea({ why: `a${ch}b` })]) {
+      const r = readReply(reply([bad]), sent);
+      assert.deepEqual(r.ideas, [], JSON.stringify(ch));
+      assert.equal(r.rejected, 1);
+    }
+  }
+  // And they are cut out of the to-do titles sent.
+  assert.equal(renderTodos([{ id: 1, title: "x\u061cy\u00adz\u{e0041}" }]), "1: x y z");
+});
+
 // ---------------------------------------------------------------- the injection set (TD 2I)
 
 const INJECTIONS = [
