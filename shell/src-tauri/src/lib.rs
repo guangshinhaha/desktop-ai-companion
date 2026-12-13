@@ -791,19 +791,19 @@ async fn mail_command(id: String, confirm: bool) -> Result<serde_json::Value, se
 
 /// What the meeting-notes sync needs, made once: the gate every background model call passes and a process of
 /// its own. It holds no token: the one source built is made-up notes (decision 0023).
-#[cfg(all(feature = "prototype", not(feature = "no-keychain")))]
+#[cfg(feature = "prototype")]
 struct NotesRuntime {
     gate: background::Gate,
     service: service::StdioService,
 }
 
-#[cfg(all(feature = "prototype", not(feature = "no-keychain")))]
+#[cfg(feature = "prototype")]
 fn notes_runtime() -> &'static NotesRuntime {
     static RUNTIME: std::sync::OnceLock<NotesRuntime> = std::sync::OnceLock::new();
     RUNTIME.get_or_init(|| NotesRuntime { gate: background::Gate::device(|| open_store().map_err(|_| ())), service: service::StdioService::prototype() })
 }
 
-#[cfg(all(feature = "prototype", not(feature = "no-keychain")))]
+#[cfg(feature = "prototype")]
 fn notes_error(e: connectors::meeting_notes::NotesError) -> serde_json::Value {
     use connectors::meeting_notes::NotesError as E;
     let message = match e {
@@ -823,12 +823,6 @@ fn notes_error(e: connectors::meeting_notes::NotesError) -> serde_json::Value {
 async fn notes_connect(address: String, label: String) -> Result<serde_json::Value, serde_json::Value> {
     let label = store::Label::parse(&label).ok_or_else(|| serde_json::json!({ "kind": "bad_label", "message": "Choose personal or work." }))?;
     tauri::async_runtime::spawn_blocking(move || {
-        #[cfg(feature = "no-keychain")]
-        {
-            let _ = (address, label);
-            Err(serde_json::json!({ "kind": "not_built", "message": "This build has no connectors." }))
-        }
-        #[cfg(not(feature = "no-keychain"))]
         {
             let mut store = open_store().map_err(|_| serde_json::json!({ "kind": "store", "message": "The source could not be saved." }))?;
             connectors::meeting_notes::connect(&mut store, &address, label, now_secs())
@@ -859,28 +853,19 @@ async fn notes_confirm(id: String) -> Result<serde_json::Value, serde_json::Valu
 #[cfg(feature = "prototype")]
 #[tauri::command]
 async fn notes_cancel(id: String) -> Result<(), String> {
-    #[cfg(not(feature = "no-keychain"))]
     connectors::meeting_notes::drop_preview(&id);
-    #[cfg(feature = "no-keychain")]
-    let _ = id;
     Ok(())
 }
 
 #[cfg(feature = "prototype")]
 async fn notes_command(id: String, confirm: bool) -> Result<serde_json::Value, serde_json::Value> {
     tauri::async_runtime::spawn_blocking(move || {
-        #[cfg(feature = "no-keychain")]
-        {
-            let _ = (id, confirm);
-            Err(serde_json::json!({ "kind": "not_built", "message": "This build has no connectors." }))
-        }
-        #[cfg(not(feature = "no-keychain"))]
         {
             use connectors::meeting_notes::{self, MadeUpNotes, NotesError};
             let rt = notes_runtime();
             let open = || open_store().map_err(|_| NotesError::Store);
             let source = MadeUpNotes::new(now_secs());
-            let zone = connectors::gmail::local();
+            let zone = rules::LocalZone;
             let done = if confirm {
                 meeting_notes::confirm(&open, &rt.service, &source, &rt.gate, &now_secs, &id, &zone)
             } else {
@@ -914,7 +899,6 @@ async fn connection_remove(id: String) -> Result<serde_json::Value, serde_json::
     tauri::async_runtime::spawn_blocking(move || {
         let mut store = open_store().map_err(|_| connect_error(connectors::ConnectError::Store))?;
         // A notes source holds no token, so there is nothing to revoke: it only deletes what came from it.
-        #[cfg(not(feature = "no-keychain"))]
         if store.connection(&id).ok().flatten().is_some_and(|c| c.provider == "notes") {
             let deleted = connectors::meeting_notes::disconnect(&mut store, &id, now_secs()).map_err(|e| serde_json::json!({ "kind": e.kind(), "message": e.to_string() }))?;
             rules::run_now();

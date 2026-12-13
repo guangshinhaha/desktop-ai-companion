@@ -4,7 +4,7 @@
 //! and the shell's handling of a result by `meeting_notes.rs`. What this proves is the path: the filters run in
 //! the real process before any model call, the preview is the exact text, every call is gated and counted, and
 //! no note text or address reaches the store or the process's stderr.
-#![cfg(all(feature = "prototype", not(feature = "no-keychain")))]
+#![cfg(feature = "prototype")]
 
 use companion_shell::background::Gate;
 use companion_shell::connectors::meeting_notes::{self, MadeUpNotes, NotesError, Outcome};

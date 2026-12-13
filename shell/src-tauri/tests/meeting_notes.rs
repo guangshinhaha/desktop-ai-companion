@@ -1,8 +1,8 @@
-//! Meeting notes on the shell's side (#262, decision 0023, decision 0017). Prototype build only, no
-//! `no-keychain`. Made-up notes, addresses and a made-up source; the background process is a script that does
+//! Meeting notes on the shell's side (#262, decision 0023, decision 0017). Prototype build only (the `no-keychain` build too: it
+//! holds no key). Made-up notes, addresses and a made-up source; the background process is a script that does
 //! what each test says, so no request leaves the machine and no model is called. The real process runs in
 //! `meeting_notes_service.rs`, and the extraction itself in `service/test/notes.test.js`.
-#![cfg(all(feature = "prototype", not(feature = "no-keychain")))]
+#![cfg(feature = "prototype")]
 
 use companion_shell::background::Gate;
 use companion_shell::connectors::meeting_notes::{self, MadeUpNotes, NoteHead, NotesError, NotesHost, NotesSource, Outcome, SourceNote};

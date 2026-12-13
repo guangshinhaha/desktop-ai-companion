@@ -1,5 +1,6 @@
 //! Meeting notes: the shell's side of the sync (#262, decision 0023, decision 0017 sections 1, 2, 3 and 6, TD 2E
-//! and 2I). Prototype build only, and not compiled into a `no-keychain` build (it sits beside the Gmail sync).
+//! and 2I). Prototype build only. It holds no token and no key, so it is also in the `no-keychain` build (made-up
+//! data only, decision 0016); the officer build has none of it.
 //!
 //! A meeting-notes source is one more place that raises `proposed` items, like mail. The background process
 //! reads notes, filters them, asks the model and says what it found. This side lets it do three things and
@@ -11,7 +12,6 @@
 //! The only source built is made-up notes. A real one (Granola's API key route) is a later adapter behind
 //! `NotesSource` (decision 0023); real use waits for the officer-version checks and #195.
 
-use super::gmail::window_start;
 use super::{blocked, new_connection_id};
 use crate::background::{Gate, Refused as GateRefusal};
 use crate::rules::{Date, Zone};
@@ -21,6 +21,11 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Mutex;
+
+/// The start of the day the connection was made, local time: the read window (decision 0017 section 2).
+fn window_start(connected_at: i64, zone: &dyn Zone) -> i64 {
+    zone.at(zone.date_of(connected_at), 0)
+}
 
 /// An event-triggered sync is skipped if the connection synced less than this long ago (decision 0017
 /// section 3). A manual refresh always runs.

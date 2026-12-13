@@ -7,7 +7,6 @@ pub mod native;
 pub mod oauth;
 #[cfg(not(feature = "no-keychain"))]
 pub mod gmail;
-#[cfg(not(feature = "no-keychain"))]
 pub mod meeting_notes;
 #[cfg(not(feature = "no-keychain"))]
 pub mod relay;
