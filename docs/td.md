@@ -303,8 +303,6 @@ The process holds no token and makes no model call of its own accord. Every mode
 - The shell reads the result again: exactly the six fields on a proposal, from a note the result names as a source, lengths and shapes. A `me` item becomes a `todo` and a `them` item a `follow_up`, both `proposed` with no action. The why line reads "from the 3 Dec Planning note" and then the quote. The note's text, its attendees and its summary are never stored.
 - Disconnect deletes the items (found by the connection in `account` and in the dedupe key `notes:<connection>:<note>:<hash of what>`), the read-notes list and the cursor.
 
-**Calendar.** Read events for the next two days. Where an open item involves the same people, show it with the meeting. No model is needed.
-
 **Google Tasks, two-way from the start.** The companion's list is its own. Google Tasks syncs with it, so the list can later stand alone.
 
 | Change | What happens |

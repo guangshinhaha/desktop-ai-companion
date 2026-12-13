@@ -269,7 +269,7 @@ fn store_the_view_has_the_address_label_access_and_last_sync_and_nothing_else() 
     assert_eq!(v["connections"][1]["enabled"], false);
     assert_eq!(v["connections"][1]["access"], "Sign-in");
     let keys: Vec<&String> = v["connections"][0].as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 9);
+    assert_eq!(keys.len(), 10);
 }
 
 #[test]
