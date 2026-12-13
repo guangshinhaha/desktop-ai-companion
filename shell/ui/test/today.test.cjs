@@ -32,14 +32,15 @@ class Node {
 const all = (n) => [n, ...n.children.flatMap(all)];
 const tick = () => new Promise((r) => setImmediate(r));
 
-async function setup(rows, { act, list, muted, repeat, focus, notify, status, notifySet } = {}) {
+async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify, status, notifySet } = {}) {
   const box = new Node("section");
-  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], unmute: [], notifySet: [], scrolled: [] };
+  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], ideaRepeat: [], unmute: [], notifySet: [], scrolled: [] };
   const settings = notify || { hide_names: false, quiet_from: 1320, quiet_to: 480 };
   const api = {
     expand: () => { calls.expand++; },
     list: async () => { calls.list++; return list ? list(calls.list) : rows; },
     repeat: async (id, every) => { calls.repeat.push([id, every]); if (repeat) repeat(id, every); },
+    ideaRepeat: async (id, every) => { calls.ideaRepeat.push([id, every]); if (ideaRepeat) ideaRepeat(id, every); },
     muted: async () => { calls.muted++; return muted ? muted(calls.muted) : []; },
     unmute: async (rule, subject) => { calls.unmute.push([rule, subject]); },
     notifyGet: async () => settings,
@@ -402,4 +403,61 @@ test("the time helpers round-trip and refuse anything that is not HH:MM", () => 
   assert.equal(T.toTime(null), "");
   assert.equal(T.fromTime("08:05"), 485);
   for (const bad of ["", "8:05", "24:00", "12:60", "ab:cd", null]) assert.equal(T.fromTime(bad), null, String(bad));
+});
+
+// MARK: idea cards (#182)
+
+const idea = (title, more = {}) => row(title, { kind: "idea", state: "proposed", why: "You've added this 3 times", action: "set_schedule", action_ref: "9", ...more });
+
+test("an idea card shows in Proposals with one action button and Dismiss, and no Accept or discuss", async () => {
+  const t = await setup([idea("Repeat: Send Return")]);
+  assert.deepEqual(t.headings(), ["Proposals"]);
+  assert.deepEqual(t.buttons("Repeat: Send Return"), ["Make it repeat", "Dismiss"]);
+  assert.match(t.box.textContent, /You've added this 3 times/);
+});
+
+test("the button only opens the schedule step; nothing repeats until Every week or Every month is pressed", async () => {
+  const rows = [idea("Repeat: Send Return")];
+  const t = await setup(rows);
+  await t.press("Repeat: Send Return", "Make it repeat");
+  assert.deepEqual(t.buttons("Repeat: Send Return"), ["Every week", "Every month", "Back"]);
+  assert.deepEqual(t.calls.ideaRepeat, []);
+  await t.press("Repeat: Send Return", "Back");
+  assert.deepEqual(t.buttons("Repeat: Send Return"), ["Make it repeat", "Dismiss"]);
+  assert.deepEqual(t.calls.ideaRepeat, []);
+  await t.press("Repeat: Send Return", "Make it repeat");
+  const reads = t.calls.list;
+  await t.press("Repeat: Send Return", "Every month");
+  assert.deepEqual(t.calls.ideaRepeat, [[rows[0].id, "monthly"]]);
+  assert.equal(t.calls.list, reads + 1, "the list is read again");
+  assert.deepEqual(t.calls.act, [], "no accept call");
+});
+
+test("dismissing an idea card is the ordinary dismiss, with Undo", async () => {
+  const rows = [idea("Repeat: Send Return")];
+  const t = await setup(rows);
+  await t.press("Repeat: Send Return", "Dismiss");
+  assert.deepEqual(t.calls.act, [[rows[0].id, "dismiss", null]]);
+  assert.deepEqual(t.buttons("Repeat: Send Return"), ["Undo"]);
+});
+
+test("a refused idea repeat says so plainly and drops the schedule step", async () => {
+  const t = await setup([idea("Repeat: Send Return")], { ideaRepeat: () => { throw new Error("boom"); } });
+  await t.press("Repeat: Send Return", "Make it repeat");
+  await t.press("Repeat: Send Return", "Every week");
+  assert.match(t.box.textContent, /Could not make that repeat/);
+  assert.ok(!t.box.textContent.includes("boom"));
+  assert.deepEqual(t.buttons("Repeat: Send Return").slice(0, 1), ["Make it repeat"]);
+});
+
+test("an idea with no schedule action, or a follow-up, keeps the plain Accept", async () => {
+  const t = await setup([idea("Idea with nothing", { action: "none", action_ref: null }), row("a follow", { kind: "follow_up", state: "proposed" })]);
+  assert.deepEqual(t.buttons("Idea with nothing"), ["Accept", "Dismiss"]);
+  assert.deepEqual(t.buttons("a follow"), ["Accept", "Dismiss"]);
+});
+
+test("the page's api calls idea_repeat with the card and the choice", async () => {
+  const calls = [];
+  await T.todayApi(async (...a) => { calls.push(a); }).ideaRepeat(4, "weekly");
+  assert.deepEqual(calls, [["idea_repeat", { id: 4, every: "weekly" }]]);
 });

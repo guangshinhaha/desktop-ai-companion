@@ -257,3 +257,16 @@ fn accept_an_idea_whose_to_do_is_gone_changes_nothing() {
     assert!(s.accept_repeat_idea(idea, Every::Weekly, &ZONE, NOW + 12).is_err());
     assert_eq!(ideas(&s)[0].state, State::Proposed, "the idea is left as it was");
 }
+
+#[test]
+fn list_an_idea_reaches_the_canvas_with_its_closed_action_and_target() {
+    let mut s = open("list");
+    let ids: Vec<i64> = (0..3).map(|n| type_in(&mut s, "Send Return", n, NOW + n as i64)).collect();
+    s.idea_pass(NOW + 10).unwrap();
+    let rows = companion_shell::today::list(&s, NOW + 11).unwrap();
+    let idea = rows.iter().find(|r| r["kind"] == "idea").unwrap();
+    assert_eq!((idea["action"].as_str(), idea["action_ref"].as_str()), (Some("set_schedule"), Some(ids[2].to_string().as_str())));
+    let todo = rows.iter().find(|r| r["kind"] == "todo").unwrap();
+    assert_eq!(todo["action"], "none");
+    assert!(todo["action_ref"].is_null());
+}
