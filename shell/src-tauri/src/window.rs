@@ -55,6 +55,8 @@ pub const QUICK: &str = "quick";
 pub const QUICK_SPEC: MainSpec = MainSpec {
     width: 560.0,
     height: 440.0,
+    min_width: 560.0,
+    min_height: 440.0,
     decorations: false,
     resizable: false,
     always_on_top: true,

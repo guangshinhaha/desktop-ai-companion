@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-events",
-  "description": "The prototype's main window may listen for events from Rust (focus-item, items-changed, chat-line, drag-drop). Nothing else. The officer build has no window called main, so it gains nothing (#255).",
+  "description": "The main window may listen for events, so it hears a file dropped on it (#286). Nothing else, and no other window.",
   "windows": ["main"],
   "permissions": ["core:event:allow-listen"]
 }
