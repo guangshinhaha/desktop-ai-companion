@@ -126,6 +126,27 @@ impl SyncHost for Host<'_> {
     }
 }
 
+/// The host as the process sees it for one sync: a request that names another connection is refused, so a
+/// process started for one account cannot read another's mail (a work account is off, but a second personal
+/// account is not). Hash lines carry no connection and pass.
+struct Bound<'a> {
+    inner: &'a dyn MailHost,
+    connection: &'a str,
+}
+
+impl SyncHost for Bound<'_> {
+    fn line(&self, line: &Value) -> Value {
+        match line.get("connection") {
+            Some(Value::String(c)) if c != self.connection => json!({ "ok": false, "error": "refused", "part": "connection" }),
+            _ => self.inner.line(line),
+        }
+    }
+
+    fn model_call(&self, during: &mut dyn FnMut(&dyn Fn() -> bool)) -> Result<(), ModelRefusal> {
+        self.inner.model_call(during)
+    }
+}
+
 /// One sync at a time per connection, and the digests of the preview the user is looking at. Memory only.
 static RUNNING: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 static PREVIEWS: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
@@ -241,7 +262,8 @@ fn run(
         "connection": connection, "self_hash": self_hash, "since": since, "after": after, "user_domains": blocked,
         "confirmed": state.confirmed, "only_digests": only_digests, "threads": known, "limit": THREADS_PER_RUN,
     });
-    let result = service.session("gmail_sync", &params, host).map_err(|_| MailError::Unavailable)?;
+    let bound = Bound { inner: host, connection };
+    let result = service.session("gmail_sync", &params, &bound).map_err(|_| MailError::Unavailable)?;
     let read = Read::from(&result, zone).ok_or(MailError::BadReply)?;
     if let Some(p) = read.preview {
         remember_preview(connection, p.digests);

@@ -540,6 +540,8 @@ fn the_process_can_only_do_what_the_relay_allows_and_never_sees_a_token() {
         json!({"connection": conn, "method": "DELETE", "host": "tasks.googleapis.com", "path": "tasks/v1/lists/L/tasks/T"}),
         json!({"connection": conn, "method": "GET", "host": "gmail.googleapis.com", "path": "gmail/v1/users/me/threads", "headers": {"authorization": "x"}}),
         json!({"hash": ["ana@example.com", "not an address", "\u{4f8b}@\u{4f8b}.jp"]}),
+        // Another account's mail: not this sync's connection.
+        json!({"connection": OTHER, "method": "GET", "host": "gmail.googleapis.com", "path": "gmail/v1/users/me/threads"}),
     ];
     let steps: Vec<Value> = lines.iter().map(|l| json!({ "line": l })).collect();
     let w = world("relay", json!([{ "steps": steps, "result": empty_result() }]), 40);
@@ -553,7 +555,7 @@ fn the_process_can_only_do_what_the_relay_allows_and_never_sees_a_token() {
     let replies: Vec<Value> = w.lines().into_iter().filter_map(|l| l.get("reply").cloned()).collect();
     assert_eq!(replies.len(), lines.len());
     assert_eq!(replies[0]["reply"]["ok"], json!(true));
-    for r in &replies[1..6] {
+    for r in replies[1..6].iter().chain(replies.get(7)) {
         assert_eq!(r["reply"]["ok"], json!(false), "{r}");
     }
     // Hashes only, a null for the entry that is not an address, and a hash for a non-ASCII one.

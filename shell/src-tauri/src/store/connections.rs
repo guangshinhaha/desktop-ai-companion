@@ -9,6 +9,8 @@ use rusqlite::{params, OptionalExtension};
 const WHO: &str = "prototype";
 /// The settings row holding the pause flag.
 pub(super) const PAUSED: &str = "connections_paused";
+/// The settings row counting how many times the switch has been thrown.
+const PAUSE_EPOCH: &str = "connections_pause_epoch";
 
 /// What an account is for. Only `Personal` can be on: nothing in M2 turns a work account on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +187,13 @@ impl Store {
         Ok(value.as_deref() == Some("1"))
     }
 
+    /// How many times the switch has been thrown. A call that sees it change while it ran was stopped, even if
+    /// the switch is off again by the time it ends (#312 item 2).
+    pub fn pause_epoch(&self) -> Result<i64> {
+        let v: Option<String> = self.conn.query_row("SELECT value FROM settings WHERE key = ?1", [PAUSE_EPOCH], |r| r.get(0)).optional()?;
+        Ok(v.and_then(|v| v.parse().ok()).unwrap_or(0))
+    }
+
     /// Pause or resume every connection. The flag and its audit record go in one transaction, and a call
     /// that changes nothing writes nothing.
     pub fn set_paused(&mut self, paused: bool, now: i64) -> Result<()> {
@@ -198,6 +207,14 @@ impl Store {
             "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![PAUSED, if paused { "1" } else { "0" }],
         )?;
+        if paused {
+            // Every time the switch is thrown, however briefly, a call that was running when it was thrown
+            // is thrown away (TD 2E "Limits"): the epoch tells a call that the switch went on and off again.
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, '1') ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
+                [PAUSE_EPOCH],
+            )?;
+        }
         let count: i64 = tx.query_row("SELECT count(*) FROM connections", [], |r| r.get(0))?;
         audit(&tx, now, if paused { "connectors_paused" } else { "connectors_resumed" }, serde_json::json!({ "connections": count }))?;
         tx.commit()?;
