@@ -32,9 +32,9 @@ class Node {
 const all = (n) => [n, ...n.children.flatMap(all)];
 const tick = () => new Promise((r) => setImmediate(r));
 
-async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify, status, notifySet, main, view: connView, connect, pause, disconnect, taskStart, taskOutput, taskAdd, level, mail, sched } = {}) {
+async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify, status, notifySet, main, view: connView, connect, pause, disconnect, taskStart, taskOutput, taskAdd, level, mail, notes, sched } = {}) {
   const box = new Node("section");
-  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], ideaRepeat: [], unmute: [], notifySet: [], scrolled: [], connections: 0, connect: [], pause: [], disconnect: [], start: [], output: [], add: [], mail: [], sched: [] };
+  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], ideaRepeat: [], unmute: [], notifySet: [], scrolled: [], connections: 0, connect: [], pause: [], disconnect: [], start: [], output: [], add: [], mail: [], notes: [], sched: [] };
   let schedState = sched || [];
   let connState = connView || { paused: false, connections: [] };
   const settings = notify || { hide_names: false, quiet_from: 1320, quiet_to: 480 };
@@ -56,6 +56,10 @@ async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify
     mailRefresh: async (id) => { calls.mail.push(["refresh", id]); return mail.refresh(id); },
     mailConfirm: async (id) => { calls.mail.push(["confirm", id]); return mail.confirm(id); },
     mailCancel: async (id) => { calls.mail.push(["cancel", id]); },
+    notesConnect: async (address) => { calls.notes.push(["connect", address]); if (notes && notes.connect) return notes.connect(address); return { enabled: true }; },
+    notesRefresh: async (id) => { calls.notes.push(["refresh", id]); return notes.refresh(id); },
+    notesConfirm: async (id) => { calls.notes.push(["confirm", id]); return notes.confirm(id); },
+    notesCancel: async (id) => { calls.notes.push(["cancel", id]); },
     pause: async (paused) => { calls.pause.push(paused); if (pause) return pause(paused); connState = { ...connState, paused }; return connState; },
     disconnect: async (id) => { calls.disconnect.push(id); if (disconnect) return disconnect(id); connState = { ...connState, connections: connState.connections.filter((c) => c.id !== id) }; return { deleted: 1, revoked: true }; },
     schedules: async () => schedState.map((x) => ({ ...x })),
@@ -1190,4 +1194,72 @@ test("the officer popup draws no schedules and never reads them", async () => {
   const t = await setup([], { sched: [SCHED()] });
   await t.view("Settings");
   assert.ok(!t.headings().includes("Scheduled runs"));
+
+// ---- meeting notes (#262): a source that raises proposed to-dos like mail does
+
+const NOTES = (more = {}) => ACCOUNT({ id: "c" + "0".repeat(31) + "7", provider: "notes", notes: true, address: "ana@notes.example", access: "Read meeting notes", ...more });
+const NOTES_PREVIEW = { status: "preview", texts: ["Meeting: Planning\nDate: 2026-12-03\n---\nPriya will send the budget by Friday."], kept: 1, dropped: { address: 1, marking: 1, window: 0 } };
+
+test("a notes source offers Check notes now, and mail accounts do not", async () => {
+  const t = await setup([], { main: true, view: { paused: false, connections: [NOTES(), MAIL()] } });
+  await t.view("Settings");
+  assert.ok(t.buttons("ana@notes.example").includes("Check notes now"));
+  assert.ok(!t.buttons("ana@notes.example").includes("Check mail now"));
+  assert.ok(!t.buttons("ana@example.com").includes("Check notes now"));
+});
+
+test("the first notes check shows exactly what would be sent, then confirm runs it", async () => {
+  const t = await setup([], { main: true, view: { paused: false, connections: [NOTES()] }, notes: { refresh: async () => NOTES_PREVIEW, confirm: async () => ({ status: "done", created: 2, rejected: 0, dropped: {}, waiting: null }) } });
+  await t.view("Settings");
+  await t.press("ana@notes.example", "Check notes now");
+  await tick();
+  const text = t.box.textContent;
+  assert.ok(text.includes("Priya will send the budget by Friday."), text);
+  assert.ok(text.includes("1 note passed the filters") && text.includes("1 dropped for work or school addresses") && text.includes("1 dropped for classification markings"), text);
+  assert.deepEqual(t.calls.notes, [["refresh", NOTES().id]], "the preview alone sends nothing");
+  assert.deepEqual(t.calls.mail, [], "mail is not touched");
+  await t.press("ana@notes.example", "Send these and start");
+  await tick();
+  assert.deepEqual(t.calls.notes, [["refresh", NOTES().id], ["confirm", NOTES().id]]);
+  assert.ok(t.box.textContent.includes("2 to-dos suggested from your notes"), t.box.textContent);
+});
+
+test("cancelling a notes preview tells Rust and leaves nothing on screen", async () => {
+  const t = await setup([], { main: true, view: { paused: false, connections: [NOTES()] }, notes: { refresh: async () => NOTES_PREVIEW } });
+  await t.view("Settings");
+  await t.press("ana@notes.example", "Check notes now");
+  await tick();
+  await t.press("ana@notes.example", "Cancel");
+  await tick();
+  assert.deepEqual(t.calls.notes, [["refresh", NOTES().id], ["cancel", NOTES().id]]);
+  assert.ok(!t.box.textContent.includes("Priya will send"));
+});
+
+test("connecting meeting notes sends the typed address, and a refusal shows its words", async () => {
+  const refusal = { message: "That account is not allowed here: its address is a work or school address." };
+  const t = await setup([], { main: true, notes: { connect: async (a) => { if (a.endsWith("gov.sg")) throw refusal; return { enabled: true }; } } });
+  await t.view("Settings");
+  const press = async (label) => { all(t.box).find((n) => n.tag === "button" && n.textContent === label).click(); await tick(); await tick(); };
+  const type = (v) => { const f = t.field("notes-address"); f.value = v; f.on.input(); };
+  type("lee@agency.gov.sg");
+  await press("Connect meeting notes");
+  assert.deepEqual(t.calls.notes, [["connect", "lee@agency.gov.sg"]]);
+  assert.ok(t.box.textContent.includes("not allowed here"), t.box.textContent);
+  type("ana@notes.example");
+  await press("Connect meeting notes");
+  assert.deepEqual(t.calls.notes.at(-1), ["connect", "ana@notes.example"]);
+  assert.ok(!t.box.textContent.includes("not allowed here"));
+});
+
+test("the notes calls use the command names and argument names Rust takes", async () => {
+  const seen = [];
+  const api = T.todayApi(async (...a) => { seen.push(a); });
+  await api.notesConnect("ana@notes.example");
+  await api.notesRefresh("c1");
+  await api.notesConfirm("c1");
+  await api.notesCancel("c1");
+  assert.deepEqual(seen, [["notes_connect", { address: "ana@notes.example", label: "personal" }], ["notes_refresh", { id: "c1" }], ["notes_confirm", { id: "c1" }], ["notes_cancel", { id: "c1" }]]);
+  const rust = fs.readFileSync(path.join(__dirname, "..", "..", "src-tauri", "src", "lib.rs"), "utf8");
+  for (const name of ["notes_connect", "notes_refresh", "notes_confirm", "notes_cancel"]) assert.ok(rust.includes(`async fn ${name}(`), name);
+  assert.ok(rust.includes("async fn notes_connect(address: String, label: String)") && rust.includes("async fn notes_refresh(id: String)"));
 });

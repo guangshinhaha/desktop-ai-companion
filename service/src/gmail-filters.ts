@@ -215,3 +215,23 @@ export function sender(m: Msg): { name: string; address: string | null } {
   const address = angled ? angled[2]!.trim() : (/[^\s<>"',;]+@[^\s<>"',;]+/.exec(raw)?.[0] ?? null);
   return { name: angled ? angled[1]!.trim() : "", address: address && address.length <= 254 ? address : null };
 }
+
+// ---------------------------------------------------------------- plain text (meeting notes, #262)
+
+/** A note is often Markdown or loose text: drop the marks that hide an address or a marking (`**`, `~`, backticks, tags,
+ *  full-width dots, `%40`), turn `_` into a space (`\\b` does not break at it) and close up spaces around `@` and `.`. */
+function tidy(x: string): string {
+  let s = fold(decodeEntities(x)).replace(/<[^<>]{0,200}>/g, "").replace(/[*~`]/g, "").replace(/_/g, " ").replace(/[。．｡]/g, ".");
+  s = s.replace(/%40/gi, "@").replace(/%2e/gi, ".");
+  s = s.replace(/\s*@\s*/g, "@").replace(/@([\p{L}\p{N}.\-]+)\s*\.\s*([\p{L}\p{N}])/gu, "@$1.$2");
+  return s.replace(/\b(?:\p{L}\s){3,}\p{L}\b/gu, (m) => m.replace(/\s/g, "")).replace(/official\s*[\/:]\s*closed/gi, "official closed");
+}
+
+/** Plain strings that would reach a model (a note's title, text and every attendee): the address and marking
+ *  filters of decision 0017 section 2, read the same ways as a mail part, with no bulk test. Address first. */
+export function textDrop(strings: string[], userDomains: string[]): "address" | "marking" | null {
+  const all = strings.flatMap((x) => [x, fold(x), decodeEntities(x), fold(decodeEntities(x)), tidy(x)]);
+  if (all.some((s) => domainsIn(s).some((d) => blockedDomain(d, userDomains)))) return "address";
+  if (all.some((s) => MARKINGS.some((r) => r.test(s)))) return "marking";
+  return null;
+}

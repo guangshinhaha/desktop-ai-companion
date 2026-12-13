@@ -872,6 +872,95 @@ async fn mail_command(id: String, confirm: bool) -> Result<serde_json::Value, se
     .map_err(|_| serde_json::json!({ "kind": "unavailable", "message": "Mail could not be checked right now." }))?
 }
 
+/// What the meeting-notes sync needs, made once: the gate every background model call passes and a process of
+/// its own. It holds no token: the one source built is made-up notes (decision 0023).
+#[cfg(feature = "prototype")]
+struct NotesRuntime {
+    gate: background::Gate,
+    service: service::StdioService,
+}
+
+#[cfg(feature = "prototype")]
+fn notes_runtime() -> &'static NotesRuntime {
+    static RUNTIME: std::sync::OnceLock<NotesRuntime> = std::sync::OnceLock::new();
+    RUNTIME.get_or_init(|| NotesRuntime { gate: background::Gate::device(|| open_store().map_err(|_| ())), service: service::StdioService::prototype() })
+}
+
+#[cfg(feature = "prototype")]
+fn notes_error(e: connectors::meeting_notes::NotesError) -> serde_json::Value {
+    use connectors::meeting_notes::NotesError as E;
+    let message = match e {
+        E::Off => "Meeting notes are off for this source.",
+        E::Busy => "Notes are already being checked.",
+        E::NoPreview => "There is nothing waiting to be confirmed.",
+        E::Unavailable | E::BadReply => "Notes could not be checked right now.",
+        E::Store => "Notes could not be saved.",
+    };
+    serde_json::json!({ "kind": e.kind(), "message": message })
+}
+
+/// Connects a meeting-notes source for the user's own address (#262). Made-up notes only. A work label or a
+/// work or school address is refused, with a record, and nothing is stored.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn notes_connect(address: String, label: String) -> Result<serde_json::Value, serde_json::Value> {
+    let label = store::Label::parse(&label).ok_or_else(|| serde_json::json!({ "kind": "bad_label", "message": "Choose personal or work." }))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        {
+            let mut store = open_store().map_err(|_| serde_json::json!({ "kind": "store", "message": "The source could not be saved." }))?;
+            connectors::meeting_notes::connect(&mut store, &address, label, now_secs())
+                .map(|_| serde_json::json!({ "enabled": true }))
+                .map_err(|e| serde_json::json!({ "kind": e.kind(), "message": e.to_string() }))
+        }
+    })
+    .await
+    .map_err(|_| serde_json::json!({ "kind": "store", "message": "The source could not be saved." }))?
+}
+
+/// Checks one notes source for to-dos now (a manual refresh, which always runs). Before the first model call
+/// for it, it returns the exact text it would send, and sends nothing until `notes_confirm`.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn notes_refresh(id: String) -> Result<serde_json::Value, serde_json::Value> {
+    notes_command(id, false).await
+}
+
+/// The user's yes to the preview. Sends only the text that was shown.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn notes_confirm(id: String) -> Result<serde_json::Value, serde_json::Value> {
+    notes_command(id, true).await
+}
+
+/// The user closed the preview without confirming. Nothing was sent, and nothing is kept.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn notes_cancel(id: String) -> Result<(), String> {
+    connectors::meeting_notes::drop_preview(&id);
+    Ok(())
+}
+
+#[cfg(feature = "prototype")]
+async fn notes_command(id: String, confirm: bool) -> Result<serde_json::Value, serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        {
+            use connectors::meeting_notes::{self, MadeUpNotes, NotesError};
+            let rt = notes_runtime();
+            let open = || open_store().map_err(|_| NotesError::Store);
+            let source = MadeUpNotes::new(now_secs());
+            let zone = rules::LocalZone;
+            let done = if confirm {
+                meeting_notes::confirm(&open, &rt.service, &source, &rt.gate, &now_secs, &id, &zone)
+            } else {
+                meeting_notes::sync(&open, &rt.service, &source, &rt.gate, &now_secs, &id, true, &zone)
+            };
+            done.map(|o| o.to_json()).map_err(notes_error)
+        }
+    })
+    .await
+    .map_err(|_| serde_json::json!({ "kind": "unavailable", "message": "Notes could not be checked right now." }))?
+}
+
 /// Pause or resume every connection. Returns the new view.
 #[cfg(feature = "prototype")]
 #[tauri::command]
@@ -892,6 +981,12 @@ async fn connections_pause(paused: bool) -> Result<serde_json::Value, String> {
 async fn connection_remove(id: String) -> Result<serde_json::Value, serde_json::Value> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut store = open_store().map_err(|_| connect_error(connectors::ConnectError::Store))?;
+        // A notes source holds no token, so there is nothing to revoke: it only deletes what came from it.
+        if store.connection(&id).ok().flatten().is_some_and(|c| c.provider == "notes") {
+            let deleted = connectors::meeting_notes::disconnect(&mut store, &id, now_secs()).map_err(|e| serde_json::json!({ "kind": e.kind(), "message": e.to_string() }))?;
+            rules::run_now();
+            return Ok(serde_json::json!({ "deleted": deleted, "revoked": serde_json::Value::Null }));
+        }
         // A no-keychain build holds no Google token, so there is nothing to revoke.
         #[cfg(feature = "no-keychain")]
         let done = store
@@ -1837,7 +1932,15 @@ pub fn run() {
             #[cfg(feature = "prototype")]
             schedule_pause,
             #[cfg(feature = "prototype")]
-            schedule_delete
+            schedule_delete,
+            #[cfg(feature = "prototype")]
+            notes_connect,
+            #[cfg(feature = "prototype")]
+            notes_refresh,
+            #[cfg(feature = "prototype")]
+            notes_confirm,
+            #[cfg(feature = "prototype")]
+            notes_cancel
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]

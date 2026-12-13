@@ -602,9 +602,25 @@ fn the_gate_is_the_only_caller_of_the_spend_and_the_mail_host_the_only_caller_of
     // `.model_call(` is the gate's method; chat is not background work and does not use it.
     let mut gate = mentions(".model_call(");
     gate.sort();
-    // `scheduled.rs` is the run path of a scheduled assistant task (#261, decision 0023): a background draft, so it
-    // passes the same gate. It is a third caller, and tests/schedules.rs holds it to one call.
-    assert_eq!(gate, ["gmail.rs", "scheduled.rs", "service.rs"], "the gate is reached from the mail host, the scheduled run path and the session that asks it");
+    // Per file, with the count: the gate is reached from the mail host, the notes host, the scheduled run path
+    // (#261, decision 0023: a background draft, so it passes the same gate) and the session that asks it.
+    // `scheduled.rs` holds exactly one call, so a second path to a model there fails here.
+    let counts: Vec<(String, usize)> = gate
+        .iter()
+        .map(|name| {
+            let n: usize = files
+                .iter()
+                .filter(|f| f.file_name().unwrap().to_string_lossy() == name.as_str())
+                .map(|f| std::fs::read_to_string(f).unwrap().matches(".model_call(").count())
+                .sum();
+            (name.clone(), n)
+        })
+        .collect();
+    assert_eq!(
+        counts,
+        [("gmail.rs".to_string(), 2), ("meeting_notes.rs".to_string(), 1), ("scheduled.rs".to_string(), 1), ("service.rs".to_string(), 1)],
+        "the gate is reached from the mail host, the notes host, the scheduled run path and the session that asks it, and from nowhere else"
+    );
 }
 
 // ---------------------------------------------------------------- round 2 of the #174 verification
