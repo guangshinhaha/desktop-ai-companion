@@ -215,3 +215,14 @@ export function sender(m: Msg): { name: string; address: string | null } {
   const address = angled ? angled[2]!.trim() : (/[^\s<>"',;]+@[^\s<>"',;]+/.exec(raw)?.[0] ?? null);
   return { name: angled ? angled[1]!.trim() : "", address: address && address.length <= 254 ? address : null };
 }
+
+// ---------------------------------------------------------------- plain text (meeting notes, #262)
+
+/** Plain strings that would reach a model (a note's title, text and every attendee): the address and marking
+ *  filters of decision 0017 section 2, read the same ways as a mail part, with no bulk test. Address first. */
+export function textDrop(strings: string[], userDomains: string[]): "address" | "marking" | null {
+  const all = strings.flatMap((x) => [x, fold(x), decodeEntities(x), fold(decodeEntities(x))]);
+  if (all.some((s) => domainsIn(s).some((d) => blockedDomain(d, userDomains)))) return "address";
+  if (all.some((s) => MARKINGS.some((r) => r.test(s)))) return "marking";
+  return null;
+}
