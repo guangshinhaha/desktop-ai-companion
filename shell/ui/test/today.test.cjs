@@ -835,3 +835,21 @@ test("feed: leaving the Feed drops a card's result, so it is not shown again on 
   await tick(); await tick(); await tick();
   assert.equal(f.card("gone news"), undefined);
 });
+
+test("feed: a second Add while the first one's fetch runs is taken", async () => {
+  const hold = gate();
+  let calls = 0;
+  const f = await feedSetup([], { refresh: async () => { calls += 1; if (calls === 2) await hold.wait; return { fetched: 1 }; } });
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  f.field().value = "https://a.example/rss";
+  await f.press(f.box, "Add");
+  await tick(); await tick();
+  f.field().value = "https://b.example/rss";
+  await f.press(f.box, "Add");
+  await tick(); await tick();
+  assert.deepEqual(f.calls.add, ["https://a.example/rss", "https://b.example/rss"], "the second address was added while the first was being checked");
+  hold.go();
+  for (let i = 0; i < 6; i++) await tick();
+  assert.ok(calls >= 3, "and it is fetched too");
+});

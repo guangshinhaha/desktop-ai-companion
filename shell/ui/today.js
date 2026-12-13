@@ -504,15 +504,17 @@
         problem = "";
         if (addressField) addressField.value = "";
         await refresh();
-        // Adding checks the address: a feed that cannot be read is said so now, not when the Feed is next opened.
-        await check();
       } catch (e) {
         // The shell's reason is plain words about the address, never about anything read.
         addProblem = typeof e === "string" && e ? e : "Could not add that address.";
         draw();
+        return;
       } finally {
         busy.delete("source:add");
       }
+      // Adding checks the address: a feed that cannot be read is said so now, not when the Feed is next opened.
+      // The guard is released first, so a second Add during this fetch is taken; check() queues behind a running one.
+      await check();
     }
 
     async function removeSource(s) {

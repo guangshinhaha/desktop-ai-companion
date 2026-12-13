@@ -230,10 +230,13 @@
 
     /** "Discussing: TITLE" and the way out. The title is the card's, drawn as text. */
     function discussBanner() {
+      // One node per discussion, so a streamed chunk's redraw does not rebuild it.
+      if (discussing.node) return discussing.node;
       const box = el("div", "", { class: "card", "data-discuss": "true" });
       const stop = el("button", "Stop discussing", { type: "button" });
       stop.addEventListener("click", () => stopDiscussion());
       box.replaceChildren(el("p", `Discussing: ${discussing.title}`), stop);
+      discussing.node = box;
       return box;
     }
 

@@ -73,7 +73,7 @@ fn decode_entities(raw: &str) -> String {
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         let tail = &rest[at + 1..];
-        let decoded = tail.find(';').filter(|&end| end <= 10).and_then(|end| {
+        let decoded = tail.as_bytes().iter().take(11).position(|&b| b == b';').and_then(|end| {
             let name = &tail[..end];
             let c = if let Some(num) = name.strip_prefix('#') {
                 let code = match num.strip_prefix(['x', 'X']) {
@@ -191,7 +191,9 @@ fn link_ok(raw: &str) -> Option<String> {
         && url.host().is_some()
         && url.username().is_empty()
         && url.password().is_none();
-    ok.then(|| raw.to_string())
+    // The parsed address's own string: line breaks and direction-changing characters are removed or escaped, and a
+    // look-alike host is shown in its punycode form. Keep a raw feed string and it could write past the quote in a discussion.
+    ok.then(|| url.to_string())
 }
 
 /// RSS dates are RFC 2822, Atom dates RFC 3339. Feeds also write `UTC`, `UT` or `Z` for the zone, a bare
