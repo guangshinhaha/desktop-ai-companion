@@ -264,6 +264,24 @@ A connector returns candidate items. It writes through the same upsert as the ru
 
 The filter is a guard, not a guarantee. Forwarded or pasted work text with no address or marking gets through. The author checks each mailbox before connecting it.
 
+**How the sync runs on the Mac (#174, decision 0017 sections 2 and 5).** The sync is one request to a background process of its own, so it never holds up a chat. The process reads, filters and extracts, and asks the shell for the three things it cannot do itself. Lines are JSON, one per line, on stdin and stdout:
+
+| Direction | Line | Meaning |
+|---|---|---|
+| shell to process | `{id, method: "gmail_sync", params}` | `connection` (opaque id), `self_hash` (a keyed hash of the account's own address), `since` (the read window: the start of the connect day), `after` (where the list starts: the cursor), `user_domains`, `confirmed`, `only_digests`, `threads` (threads that already have a follow-up), `limit` |
+| process to shell | `{id, ask: {seq, line}}` | a Google request or `{hash: [...]}`, as `Relay::handle` takes it. The shell answers `{answer: seq, reply}`. The reply holds a status and body or a failure word, and hashes only |
+| process to shell | `{id, ask: {seq, model: "begin"}}` | asks for one background model call. The shell asks `background::Gate::model_call`, and answers `{answer, go: true}` or `{answer, refused: stopped \| capped \| store, resumes_at}` |
+| process to shell | `{id, ask: {seq, model: "end"}}` | the call is over. The shell answers `{answer, kept: true}`, or `{answer, refused: "stopped"}` if the switch was thrown meanwhile, and the process throws the reply away unread |
+| shell to process | `{stop: true}` | the switch was thrown during a call: abort it, then say `end` |
+| process to shell | `{id, result}` then `{id, done: true}` | proposals, notes on later replies, the cursor, counts, and why it stopped early, if it did |
+
+The process holds no token and makes no model call of its own accord. Every model call goes through the gate, which counts it and refuses it when the switch is on or the cap is used. The shell reads the result again before anything is stored: exactly the nine fixed fields on a proposal, lengths and shapes, plain ids. A proposal that does not fit is counted and dropped. What is stored is a `proposed` follow-up with no action; the shell never takes an action, an address or a link from mail.
+
+- **Preview.** While a connection has not confirmed its first batch, a sync makes no model call and returns up to five candidates: the exact text that would be sent, with the counts dropped by each filter. The text lives only in the shell's memory while the page shows it. On "Send these and start" the shell records the confirmation and runs the sync again, passing the digests of what was shown, and the process sends only those threads. Others wait for the next sync.
+- **Later replies.** A thread that already has a follow-up never makes a second one. A later message in it adds a note ("You replied. Is this done?" or "They replied.") shown beside the item, and changes nothing else. Notes live in `item_notes`, apart from the item's history, so an undo never reads one.
+- **Cursor.** Each sync lists mail after the newest message it fully handled (`after:`), never earlier than the connect day. It does not use Gmail's `historyId` yet; decision 0017 section 3 names the `after:` query as the fallback.
+- **Triggers.** A manual refresh always runs. An event-triggered sync is skipped within five minutes of the last. Launch, canvas open and wake do not call it yet.
+
 **Calendar.** Read events for the next two days. Where an open item involves the same people, show it with the meeting. No model is needed.
 
 **Google Tasks, two-way from the start.** The companion's list is its own. Google Tasks syncs with it, so the list can later stand alone.

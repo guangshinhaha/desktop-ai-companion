@@ -34,10 +34,11 @@ impl Gate {
         Gate::new(open, DAILY_SYNC_CAP)
     }
 
-    fn stopped(&self) -> bool {
-        // A store that cannot be read says stop.
+    /// Whether the switch is on now, or has been thrown since `epoch` was read. A store that cannot be read
+    /// says stop.
+    fn stopped(&self, epoch: Option<i64>) -> bool {
         match (self.open)() {
-            Ok(store) => !matches!(store.paused(), Ok(false)),
+            Ok(store) => !matches!(store.paused(), Ok(false)) || epoch.is_some_and(|e| store.pause_epoch().map_or(true, |now| now != e)),
             Err(()) => true,
         }
     }
@@ -47,6 +48,8 @@ impl Gate {
     /// If the switch was thrown while `call` ran, its result is dropped and `Stopped` returned.
     pub fn model_call<T>(&self, now: i64, call: impl FnOnce(&dyn Fn() -> bool) -> T) -> Result<T, Refused> {
         let mut store = (self.open)().map_err(|()| Refused::Store)?;
+        // Read before the call is counted: a switch thrown from here on stops it, even if it goes off again.
+        let epoch = store.pause_epoch().map_err(|_| Refused::Store)?;
         match store.spend_sync_call(now, self.cap) {
             Ok(Spend::Allowed { .. }) => {}
             Ok(Spend::Stopped) => return Err(Refused::Stopped),
@@ -54,8 +57,8 @@ impl Gate {
             Err(_) => return Err(Refused::Store),
         }
         drop(store);
-        let out = call(&|| self.stopped());
-        if self.stopped() {
+        let out = call(&|| self.stopped(Some(epoch)));
+        if self.stopped(Some(epoch)) {
             return Err(Refused::Stopped);
         }
         Ok(out)

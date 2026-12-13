@@ -6,6 +6,8 @@
 pub mod native;
 pub mod oauth;
 #[cfg(not(feature = "no-keychain"))]
+pub mod gmail;
+#[cfg(not(feature = "no-keychain"))]
 pub mod relay;
 pub mod vault;
 
@@ -56,6 +58,13 @@ impl fmt::Debug for Client {
 /// The scopes this issue asks for: who the account is, and nothing else. Mail, calendar and tasks come
 /// with #174, #176 and #177.
 pub const SIGN_IN_SCOPES: &str = "openid email";
+
+/// Read-only mail, for the follow-up sync (#174). Asked for only when the user turns mail on: Google's
+/// installed-app flow has no incremental grant, so mail means a sign-in with this scope in the set.
+pub const GMAIL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.readonly";
+
+/// What a sign-in with mail turned on asks for.
+pub const MAIL_SIGN_IN_SCOPES: &str = "openid email https://www.googleapis.com/auth/gmail.readonly";
 
 /// Why a sign-in or disconnect did not finish. Words only: never a provider's reply, an address or a token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,6 +206,21 @@ pub fn sign_in(
     deadline: Duration,
     now: i64,
 ) -> Result<SignedIn, ConnectError> {
+    sign_in_with(store, vault, ep, client, label, SIGN_IN_SCOPES, open_browser, deadline, now)
+}
+
+/// [`sign_in`] asking for `scopes`: [`SIGN_IN_SCOPES`] or [`MAIL_SIGN_IN_SCOPES`], nothing the caller types.
+pub fn sign_in_with(
+    store: &mut Store,
+    vault: &dyn TokenVault,
+    ep: &Endpoints,
+    client: &Client,
+    label: Label,
+    scopes: &str,
+    open_browser: &dyn Fn(&str) -> bool,
+    deadline: Duration,
+    now: i64,
+) -> Result<SignedIn, ConnectError> {
     let (challenge, verifier, state) = oauth::pkce().map_err(|_| ConnectError::Store)?;
     let listener = oauth::bind().map_err(|_| ConnectError::Browser)?;
     let redirect_uri = format!("http://127.0.0.1:{}", listener.port());
@@ -206,7 +230,7 @@ pub fn sign_in(
             ("client_id", client.id.as_str()),
             ("redirect_uri", redirect_uri.as_str()),
             ("response_type", "code"),
-            ("scope", SIGN_IN_SCOPES),
+            ("scope", scopes),
             ("state", state.as_str()),
             ("code_challenge", challenge.as_str()),
             ("code_challenge_method", "S256"),

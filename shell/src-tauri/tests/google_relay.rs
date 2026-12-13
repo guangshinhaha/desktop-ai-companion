@@ -656,6 +656,36 @@ fn a_tasks_delete_needs_a_one_use_approval_and_a_second_use_is_refused() {
     assert_eq!(rec.count(), 1);
 }
 
+/// Counts every call for an access token, so a test can tell that none was made.
+struct CountingToken(Arc<AtomicUsize>);
+impl TokenSource for CountingToken {
+    fn access_token(&self, _: &str) -> Result<String, TokenError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(ACCESS.to_string())
+    }
+    fn forget(&self, _: &str) {}
+}
+
+#[test]
+fn an_unapproved_delete_never_asks_for_a_token() {
+    // #314 item 1: the refusal comes before the token fetch, so no refresh token and client secret leave the
+    // shell for a request that was never going to be sent.
+    let rec = Recorder::default();
+    let fetched = Arc::new(AtomicUsize::new(0));
+    let r = Relay::new(Box::new(rec.clone()), Box::new(CountingToken(fetched.clone())), Box::new(|_| true));
+    assert!(r.link_list(CONN, LIST));
+    for _ in 0..3 {
+        assert_eq!(r.send(&tasks("DELETE", &one())), Err(Failure::NoApproval));
+    }
+    assert_eq!(fetched.load(Ordering::SeqCst), 0, "no token fetched for a refused delete");
+    assert_eq!(rec.count(), 0);
+    // An approved one fetches once and sends once.
+    r.approve_delete(CONN, LIST, TASK);
+    assert_eq!(r.send(&tasks("DELETE", &one())).unwrap().status, 200);
+    assert_eq!(fetched.load(Ordering::SeqCst), 1);
+    assert_eq!(rec.count(), 1);
+}
+
 #[test]
 fn an_approval_is_for_one_task_of_one_connection_and_one_list() {
     let rec = Recorder::default();
@@ -724,13 +754,14 @@ fn the_shell_hashes_addresses_and_hands_back_only_hashes() {
     let rec = Recorder::default();
     let r = relay(&rec).with_hash_key(HashKey::from_bytes([7u8; 32]));
     let got = r.hash_addresses(&["Ana@Example.com ".into(), "ana@example.com".into(), "ben@example.com".into()]).unwrap();
+    let got: Vec<String> = got.into_iter().map(|h| h.expect("a good address hashes")).collect();
     assert_eq!(got[0], got[1], "case and spaces change the hash");
     assert_ne!(got[0], got[2]);
     assert_eq!(got[0].len(), 64);
     assert!(!got.iter().any(|h| h.contains("ana") || h.contains("example")));
     // A different key gives different hashes, so the hash is not a plain digest.
     let other = relay(&rec).with_hash_key(HashKey::from_bytes([8u8; 32]));
-    assert_ne!(other.hash_addresses(&["ana@example.com".into()]).unwrap()[0], got[0]);
+    assert_ne!(other.hash_addresses(&["ana@example.com".into()]).unwrap()[0].as_deref(), Some(got[0].as_str()));
     // The line the background process sends, and the answer: hashes only.
     let out = r.handle(&json!({"hash": ["ana@example.com"]}));
     assert_eq!(out, json!({"ok": true, "hashes": [got[0].clone()]}));
@@ -742,11 +773,22 @@ fn a_bad_address_a_missing_key_or_too_many_addresses_hash_nothing() {
     let rec = Recorder::default();
     assert_eq!(relay(&rec).hash_addresses(&["ana@example.com".into()]), Err(HashError::NoKey));
     let r = relay(&rec).with_hash_key(HashKey::from_bytes([7u8; 32]));
-    for bad in ["", "ana", "@example.com", "ana@", "a@b@c", "ana @example.com", "ana@exa\nmple.com", "an\u{e9}@example.com"] {
-        assert_eq!(r.hash_addresses(&["ben@example.com".into(), bad.into()]), Err(HashError::Invalid), "{bad:?}");
+    // One address that is not an address costs only its own entry; the rest of the batch still hashes (#314).
+    for bad in ["", "ana", "@example.com", "ana@", "a@b@c", "ana @example.com", "ana@exa\nmple.com"] {
+        let got = r.hash_addresses(&["ben@example.com".into(), bad.into(), "cy@example.com".into()]).unwrap();
+        assert!(got[0].is_some() && got[1].is_none() && got[2].is_some(), "{bad:?}");
     }
+    // A non-ASCII address hashes, in lower case, and differs from its ASCII look-alike.
+    let uni = r.hash_addresses(&["An\u{e9}@Example.com".into(), "an\u{e9}@example.com".into(), "ane@example.com".into(), "ana@\u{4f8b}\u{3048}.jp".into()]).unwrap();
+    assert!(uni.iter().all(Option::is_some));
+    assert_eq!(uni[0], uni[1]);
+    assert_ne!(uni[1], uni[2]);
     assert_eq!(r.hash_addresses(&vec!["a@b.co".to_string(); 201]), Err(HashError::TooMany));
     assert_eq!(r.handle(&json!({"hash": "ana@example.com"})), json!({"ok": false, "error": "hash", "part": "invalid"}));
+    // On the line, a bad entry is a null in its place.
+    let out = r.handle(&json!({"hash": ["ana@example.com", "not an address", "\u{4f8b}@\u{4f8b}.jp"]}));
+    assert_eq!(out["ok"], json!(true));
+    assert!(out["hashes"][0].is_string() && out["hashes"][1].is_null() && out["hashes"][2].is_string());
     assert_eq!(relay(&rec).handle(&json!({"hash": ["ana@example.com"]})), json!({"ok": false, "error": "hash", "part": "no_key"}));
 }
 

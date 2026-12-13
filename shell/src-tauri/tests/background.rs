@@ -265,3 +265,25 @@ fn gate_fails_closed_when_the_store_cannot_be_opened() {
     assert_eq!(g.model_call(1, |_| ran.set(true)), Err(Refused::Store));
     assert!(!ran.get());
 }
+
+#[test]
+fn gate_throws_away_the_reply_even_when_the_switch_went_on_and_off_again_during_the_call() {
+    // #312 item 2: pause, then resume, while a call runs. The switch is off again when the call ends, but it
+    // was thrown, so the reply is dropped, as TD 2E says.
+    let d = tmp("gate-blink");
+    let g = gate(&d);
+    let now = sgt_midnight(20_000) + 1;
+    let probe = Cell::new(false);
+    let out = g.model_call(now, |stopped| {
+        let mut s = open(&d);
+        s.set_paused(true, now + 1).unwrap();
+        s.set_paused(false, now + 2).unwrap();
+        assert!(!s.paused().unwrap(), "the switch is off again");
+        probe.set(stopped());
+        "a reply that must not be used"
+    });
+    assert_eq!(out, Err(Refused::Stopped));
+    assert!(probe.get(), "the probe says stop too, so the call ends early");
+    // A call after the blink starts a new epoch and is kept.
+    assert_eq!(g.model_call(now + 10, |_| "next"), Ok("next"));
+}

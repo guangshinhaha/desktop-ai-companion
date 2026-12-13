@@ -50,7 +50,8 @@ impl Date {
         format!("{:04}-{:02}-{:02}", self.y, self.m, self.d)
     }
 
-    fn parse(text: &str) -> Option<Date> {
+    /// `YYYY-MM-DD` read back, or None for anything that is not a real calendar date.
+    pub fn parse(text: &str) -> Option<Date> {
         let mut parts = text.split('-');
         let y: i32 = parts.next()?.parse().ok()?;
         let m: u32 = parts.next()?.parse().ok()?;
