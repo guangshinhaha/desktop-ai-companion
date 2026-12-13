@@ -141,6 +141,11 @@ impl SyncHost for Bound<'_> {
     fn line(&self, line: &Value) -> Value {
         match line.get("connection") {
             Some(Value::String(c)) if c != self.connection => json!({ "ok": false, "error": "refused", "part": "connection" }),
+            // The mail process reads mail and nothing else. An account that also granted the calendar must not
+            // let it read events: they carry no filter on this path and the process calls a model (#176).
+            _ if line.get("connection").is_some() && line.get("host").and_then(Value::as_str) != Some(super::relay::GMAIL_HOST) => {
+                json!({ "ok": false, "error": "refused", "part": "host" })
+            }
             _ => {
                 let reply = self.inner.line(line);
                 // The process reads a line of at most 1,000,000 bytes and dies on a longer one, which would
@@ -477,12 +482,26 @@ mod bound_tests {
 
     #[test]
     fn a_reply_too_big_for_one_line_becomes_too_large_and_a_small_one_passes() {
-        let line = json!({ "connection": "c1", "method": "GET" });
+        let line = json!({ "connection": "c1", "method": "GET", "host": "gmail.googleapis.com" });
         let big = Big(MAX_ANSWER_BYTES + 1);
         let b = Bound { inner: &big, connection: "c1", confirmed: true };
         assert_eq!(b.line(&line), json!({ "ok": false, "error": "too_large" }));
         let small = Big(100);
         let b = Bound { inner: &small, connection: "c1", confirmed: true };
         assert_eq!(b.line(&line)["ok"], json!(true));
+    }
+
+    #[test]
+    fn the_mail_process_cannot_read_the_calendar_or_tasks_through_its_own_connection() {
+        let any = Big(10);
+        let b = Bound { inner: &any, connection: "c1", confirmed: true };
+        for host in ["www.googleapis.com", "tasks.googleapis.com", "oauth2.googleapis.com", "example.com"] {
+            let line = json!({ "connection": "c1", "method": "GET", "host": host, "path": "calendar/v3/calendars/primary/events" });
+            assert_eq!(b.line(&line), json!({ "ok": false, "error": "refused", "part": "host" }), "{host}");
+        }
+        // A request with no host is the relay's to refuse as a bad shape; it is not passed as a mail request.
+        assert_eq!(b.line(&json!({ "connection": "c1", "method": "GET" }))["ok"], json!(false));
+        // Hash lines carry no connection and pass.
+        assert_eq!(b.line(&json!({ "hash": ["ana@example.com"] }))["ok"], json!(true));
     }
 }
