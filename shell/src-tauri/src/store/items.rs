@@ -442,7 +442,7 @@ pub(super) fn apply_in(
             return Err(refused("only a done or dismissed item can be undone"));
         }
         let earlier: String = tx.query_row(
-            "SELECT from_state FROM item_events WHERE item = ?1 AND to_state = ?2 ORDER BY id DESC LIMIT 1",
+            "SELECT from_state FROM item_events WHERE item = ?1 AND to_state = ?2 AND substr(event, 1, 5) <> 'work_' ORDER BY id DESC LIMIT 1",
             params![id, word],
             |r| r.get(0),
         )?;
@@ -645,7 +645,7 @@ impl Store {
             "SELECT id, kind, title, why, rule, account, owner, work, state, due_at, snooze_until,
                action, action_ref, classification,
                CASE WHEN state IN ('done', 'dismissed', 'expired') THEN
-                 (SELECT reason FROM item_events e WHERE e.item = items.id AND e.to_state = items.state
+                 (SELECT reason FROM item_events e WHERE e.item = items.id AND e.to_state = items.state AND substr(e.event, 1, 5) <> 'work_'
                   ORDER BY e.id DESC LIMIT 1) END
              FROM items WHERE purged_at IS NULL ORDER BY id",
         )?;
