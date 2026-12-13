@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Decision 0017 section 5.5 and 5.6: the Google relay and the mail follow-up sync are compiled into the prototype build only. A
+# Decision 0017 section 5.5 and 5.6: the Google relay and the mail follow-up sync and the calendar sync are compiled into the prototype build only. A
 # `no-keychain` build and the officer build must contain none of it. The check builds the shell library each
 # way and searches the compiled library for strings only the relay holds. The prototype build is the positive
 # control: if the strings are missing there, the search proves nothing and the check fails.
@@ -8,7 +8,7 @@ set -eu
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root/shell/src-tauri"
 lib="$(cargo metadata --format-version 1 --no-deps | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).target_directory')/debug/libcompanion_shell.rlib"
-needles=("tasks.googleapis.com" "gmail.googleapis.com" "companion-address-v1" "prototype.address-hash" "gmail_sync")
+needles=("tasks.googleapis.com" "gmail.googleapis.com" "companion-address-v1" "prototype.address-hash" "gmail_sync" "items(id,status,summary")
 
 has() { grep -a -q -F -- "$1" "$lib"; }
 

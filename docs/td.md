@@ -282,7 +282,13 @@ The process holds no token and makes no model call of its own accord. Every mode
 - **Cursor.** Each sync lists mail after the newest message it fully handled (`after:`), never earlier than the connect day. It does not use Gmail's `historyId` yet; decision 0017 section 3 names the `after:` query as the fallback.
 - **Triggers.** A manual refresh always runs. An event-triggered sync is skipped within five minutes of the last. Launch, canvas open and wake do not call it yet.
 
-**Calendar.** Read events for the next two days. Where an open item involves the same people, show it with the meeting. No model is needed.
+**Calendar (#176, decision 0017).** Read events for the next two days. Where an open item involves the same people, show it with the meeting. No model is needed, and none is reachable: the sync runs in the shell, beside the relay, and has no gate, process or adapter in it (a test checks the source).
+
+- **Read.** One `GET calendars/primary/events` for now to now plus 48 hours, up to three pages of 100, with a `fields` mask so Google sends only ids, times, a title, the organizer, the creator and attendee addresses. No description, place, link or attendee name is asked for. All-day and cancelled events are left out: they are not meetings.
+- **Filter.** The address filter runs on the organizer, the creator and every attendee. A meeting with any blocked address (`gov.sg`, `edu.sg`, the user's list) is dropped whole and never stored. There is no marking filter on a title, because the title is never sent to a model (decision 0017 section 2 asks for the address filter only).
+- **Kept.** Event id, start, end, title and the keyed hash of each other attendee's address, per connection. The set is replaced at each sync, an event that has ended is not shown or kept, and a disconnect deletes the lot.
+- **Match.** Made when the page asks, in the store, with no stored link: an open item of the same account whose sender hash (`external.from_hash`, put there by the mail sync) is among the meeting's attendees shows beside it, three at most. A proposed, snoozed or closed item does not. Items from Google Tasks (#177) will match the same way once they carry a person.
+- **Triggers.** A manual refresh always runs. The Today page, when it opens, reads each calendar that is on, and the shell skips a read within five minutes of the last. Wake from sleep is not wired.
 
 **Google Tasks, two-way from the start.** The companion's list is its own. Google Tasks syncs with it, so the list can later stand alone.
 
