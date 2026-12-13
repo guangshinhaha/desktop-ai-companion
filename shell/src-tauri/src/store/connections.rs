@@ -8,7 +8,7 @@ use rusqlite::{params, OptionalExtension};
 /// The one audit officer name the connection events carry: nobody signed in for them.
 const WHO: &str = "prototype";
 /// The settings row holding the pause flag.
-const PAUSED: &str = "connections_paused";
+pub(super) const PAUSED: &str = "connections_paused";
 
 /// What an account is for. Only `Personal` can be on: nothing in M2 turns a work account on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

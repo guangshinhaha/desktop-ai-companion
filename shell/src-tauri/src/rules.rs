@@ -304,6 +304,14 @@ pub fn run_now() {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
+    pass(&mut store, now);
+}
+
+/// What one event runs, on an open store. Split from `run_now` so a test can run it on a throwaway store:
+/// the feed's 14-day expiry (#181) rides on this pass.
+pub fn pass(store: &mut Store, now: i64) {
     let _ = store.task_due_pass(&LocalZone, now);
-    crate::notify::reconcile_now(&mut store, now);
+    let _ = store.idea_pass(now);
+    let _ = store.expire_updates(now);
+    crate::notify::reconcile_now(store, now);
 }

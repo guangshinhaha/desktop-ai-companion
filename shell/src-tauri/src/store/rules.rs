@@ -55,7 +55,7 @@ fn snapshot(tx: &Transaction<'_>) -> Result<Snapshot> {
 }
 
 /// The whole pass, inside the caller's transaction.
-fn pass_in(tx: &Transaction<'_>, zone: &dyn Zone, now: i64) -> Result<()> {
+pub(super) fn pass_in(tx: &Transaction<'_>, zone: &dyn Zone, now: i64) -> Result<()> {
     let snap = snapshot(tx)?;
     let desired = task_due(&snap, zone, now);
     for want in &desired.upserts {
@@ -82,6 +82,51 @@ fn pass_in(tx: &Transaction<'_>, zone: &dyn Zone, now: i64) -> Result<()> {
     Ok(())
 }
 
+/// The body of [`Store::set_schedule`], inside a transaction the caller holds.
+pub(super) fn set_schedule_in(tx: &Transaction<'_>, item: i64, every: Every, zone: &dyn Zone, now: i64) -> Result<()> {
+    let found: Option<(String, String, String, String, Option<i64>)> = tx
+        .query_row(
+            "SELECT kind, owner, state, title, due_at FROM items WHERE id = ?1 AND purged_at IS NULL",
+            [item],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?;
+    let (kind, owner, state, title, due_at) = found.ok_or_else(|| refused("no such item"))?;
+    if kind != Kind::Todo.as_str() || owner != Owner::Me.as_str() || !matches!(state.as_str(), "open" | "snoozed") {
+        return Err(refused("only an open to-do of yours can repeat"));
+    }
+    let classification: String =
+        tx.query_row("SELECT classification FROM items WHERE id = ?1", [item], |r| r.get(0))?;
+    let subject = format!("todo:{item}");
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM rule_state WHERE rule = ?1 AND subject = ?2)",
+        params![RULE, subject],
+        |r| r.get(0),
+    )?;
+    if exists {
+        return Err(refused("this to-do already repeats"));
+    }
+    let (anchor, minute) = match due_at {
+        Some(t) => {
+            let day = zone.date_of(t);
+            (day, ((t - zone.at(day, 0)) / 60).clamp(0, 24 * 60 - 1) as u32)
+        }
+        None => {
+            let today = zone.date_of(now);
+            let day = if zone.at(today, 540) >= now { today } else { Date::from_days(today.days() + 1) };
+            (day, 540)
+        }
+    };
+    let schedule = Schedule { every, anchor, minute, title, classification };
+    tx.execute(
+        "INSERT INTO rule_state (rule, subject, schedule, dismiss_streak, muted) VALUES (?1, ?2, ?3, 0, 0)",
+        params![RULE, subject, schedule.to_json()],
+    )?;
+    apply_in(tx, item, ItemEvent::Expire, Via::Shell, Some(every.now_repeats()), now)?;
+    pass_in(tx, zone, now)?;
+Ok(())
+}
+
 impl Store {
     /// Writes the items the series should have now and expires the ones an earlier period left open, in one
     /// transaction.
@@ -96,46 +141,7 @@ impl Store {
     /// first period item in the same transaction, so it never disappears without one.
     pub fn set_schedule(&mut self, item: i64, every: Every, zone: &dyn Zone, now: i64) -> Result<()> {
         let tx = self.write_tx()?;
-        let found: Option<(String, String, String, String, Option<i64>)> = tx
-            .query_row(
-                "SELECT kind, owner, state, title, due_at FROM items WHERE id = ?1 AND purged_at IS NULL",
-                [item],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )
-            .optional()?;
-        let (kind, owner, state, title, due_at) = found.ok_or_else(|| refused("no such item"))?;
-        if kind != Kind::Todo.as_str() || owner != Owner::Me.as_str() || !matches!(state.as_str(), "open" | "snoozed") {
-            return Err(refused("only an open to-do of yours can repeat"));
-        }
-        let classification: String =
-            tx.query_row("SELECT classification FROM items WHERE id = ?1", [item], |r| r.get(0))?;
-        let subject = format!("todo:{item}");
-        let exists: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM rule_state WHERE rule = ?1 AND subject = ?2)",
-            params![RULE, subject],
-            |r| r.get(0),
-        )?;
-        if exists {
-            return Err(refused("this to-do already repeats"));
-        }
-        let (anchor, minute) = match due_at {
-            Some(t) => {
-                let day = zone.date_of(t);
-                (day, ((t - zone.at(day, 0)) / 60).clamp(0, 24 * 60 - 1) as u32)
-            }
-            None => {
-                let today = zone.date_of(now);
-                let day = if zone.at(today, 540) >= now { today } else { Date::from_days(today.days() + 1) };
-                (day, 540)
-            }
-        };
-        let schedule = Schedule { every, anchor, minute, title, classification };
-        tx.execute(
-            "INSERT INTO rule_state (rule, subject, schedule, dismiss_streak, muted) VALUES (?1, ?2, ?3, 0, 0)",
-            params![RULE, subject, schedule.to_json()],
-        )?;
-        apply_in(&tx, item, ItemEvent::Expire, Via::Shell, Some(every.now_repeats()), now)?;
-        pass_in(&tx, zone, now)?;
+        set_schedule_in(&tx, item, every, zone, now)?;
         tx.commit()?;
         Ok(())
     }
