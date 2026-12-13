@@ -1194,6 +1194,7 @@ test("the officer popup draws no schedules and never reads them", async () => {
   const t = await setup([], { sched: [SCHED()] });
   await t.view("Settings");
   assert.ok(!t.headings().includes("Scheduled runs"));
+});
 
 // ---- meeting notes (#262): a source that raises proposed to-dos like mail does
 
