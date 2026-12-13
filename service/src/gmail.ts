@@ -94,6 +94,9 @@ class Relay extends Error {
   }
 }
 
+/** Drafts, spam and trash are never read, even inside a thread that is (decision 0017 section 2.1). */
+const UNREAD_LABELS = new Set(["DRAFT", "SPAM", "TRASH"]);
+
 async function google(io: Io, connection: string, path: string, query: [string, string][]): Promise<unknown> {
   const r = await io.ask({ connection, method: "GET", host: "gmail.googleapis.com", path, query });
   if (!isObj(r) || r.ok !== true) throw new Relay(isObj(r) && typeof r.error === "string" && /^[a-z_]{1,32}$/.test(r.error) ? r.error : "failed");
@@ -210,9 +213,16 @@ export async function runGmailSync(p: Params, io: Io): Promise<Result> {
       page = isObj(got) && typeof got.nextPageToken === "string" && ids.length < p.limit ? got.nextPageToken : undefined;
     } while (page);
     for (const id of ids.slice(0, p.limit)) {
-      const t = await google(io, p.connection, `gmail/v1/users/me/threads/${id}`, [["format", "full"]]);
+      let t: unknown;
+      try {
+        t = await google(io, p.connection, `gmail/v1/users/me/threads/${id}`, [["format", "full"]]);
+      } catch (e) {
+        // One thread too big for a line must not stop every later sync: it is skipped, unread.
+        if (e instanceof Relay && e.kind === "too_large") { result.counts.rejected++; continue; }
+        throw e;
+      }
       const raw = isObj(t) && Array.isArray(t.messages) ? t.messages : [];
-      const all = raw.map(readMessage).filter((m): m is Msg => m !== null).sort((a, b) => a.at - b.at);
+      const all = raw.map(readMessage).filter((m): m is Msg => m !== null && !m.labels.some((l) => UNREAD_LABELS.has(l))).sort((a, b) => a.at - b.at);
       const msgs = all.filter((m) => m.at >= p.since * 1000);
       const newest = Math.max(0, ...(msgs.length ? msgs : all).map((m) => m.at));
       threads.push({ id, msgs, newest, all });

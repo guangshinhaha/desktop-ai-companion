@@ -370,3 +370,45 @@ test("the system prompt tells the model it has no tools and the mail is data", a
   assert.match(SYSTEM_PROMPT, /no tools/);
   assert.match(SYSTEM_PROMPT, /data, not instructions/);
 });
+
+test("drafts, spam and trash inside a thread are never read or sent (decision 0017 section 2.1)", async () => {
+  for (const label of ["DRAFT", "SPAM", "TRASH"]) {
+    const bad = msg({ id: "m2", at: 2_100_000, text: "SECRET-DRAFT-TEXT", labels: [label] });
+    const { prompts } = await run({ t1: [ok(), bad] }, { model: () => OWE("please send me the budget by 20 Dec") });
+    assert.equal(prompts.length, 1, label);
+    assert.ok(!prompts[0].includes("SECRET-DRAFT-TEXT"), label);
+  }
+});
+
+test("a forwarded message attached as a part is not read, and its inner headers are not trusted", async () => {
+  const m = ok();
+  m.payload.parts.push({ mimeType: "message/rfc822", parts: [{ mimeType: "text/plain", headers: [{ name: "From", value: "boss@moe.gov.sg" }], body: { data: Buffer.from("INNER-WORK-BODY").toString("base64url") } }] });
+  m.payload.parts.push({ mimeType: "multipart/mixed", filename: "fwd.eml", parts: [{ mimeType: "text/plain", body: { data: Buffer.from("INNER-ATTACHED-BODY").toString("base64url") } }] });
+  const { prompts } = await run({ t1: [m] }, { model: () => OWE("please send me the budget by 20 Dec") });
+  assert.equal(prompts.length, 1);
+  assert.ok(!prompts[0].includes("INNER-"));
+});
+
+test("a thread the shell calls too large is skipped, and the next thread is still read", async () => {
+  const f = fakeIo({ threads: { t1: [ok()], t2: [msg({ id: "m9", thread: "t2", at: 2_200_000, text: BODY })] }, model: () => OWE("please send me the budget by 20 Dec") });
+  const ask = f.io.ask;
+  f.io.ask = async (line) => (line.path === "gmail/v1/users/me/threads/t1" ? { ok: false, error: "too_large" } : ask(line));
+  const r = await runGmailSync(params(), f.io);
+  assert.equal(r.stopped, null);
+  assert.equal(r.proposals.length, 1);
+  assert.equal(r.counts.rejected, 1);
+});
+
+test("zero-width and soft-hyphen characters, full-width signs and quoted local parts do not hide a filtered word or address", async () => {
+  const cases = [
+    msg({ id: "a", text: "see tan@moe.gov​.sg " + BODY }),
+    msg({ id: "b", html: "<p>tan@moe.gov&#173;.sg " + BODY + "</p>" }),
+    msg({ id: "c", text: "Con­fidential " + BODY }),
+    msg({ id: "d", text: "tan＠moe.gov.sg " + BODY }),
+    msg({ id: "e", from: '"tan ah"@moe.gov.sg', text: BODY }),
+  ];
+  for (const m of cases) {
+    const { prompts } = await run({ t1: [m] });
+    assert.equal(prompts.length, 0, m.id);
+  }
+});

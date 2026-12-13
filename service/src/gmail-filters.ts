@@ -40,7 +40,9 @@ function collect(part: Part | undefined, out: Msg["texts"], depth = 0): void {
       out.push({ html: mt === "text/html", text: b64url(data).slice(0, MAX_TEXT) });
     }
   }
-  if (Array.isArray(part.parts)) for (const p of part.parts) collect(p, out, depth + 1);
+  // Nothing inside an attachment or a forwarded message is read: its inner headers are never checked.
+  const inner = typeof part.mimeType === "string" && part.mimeType.toLowerCase().startsWith("message/");
+  if (!attached && !inner && Array.isArray(part.parts)) for (const p of part.parts) collect(p, out, depth + 1);
 }
 
 /** Reads a Gmail message resource. Null when it has no usable id or time. */
@@ -96,7 +98,11 @@ export function bodyText(m: Msg): string {
 
 // ---------------------------------------------------------------- address
 
-const ADDRESS = /[\p{L}\p{N}._%+'\-]+@[\p{L}\p{N}.\-_]+/gu;
+// Any `@` and the domain after it: whatever sits before it (a quoted local part, odd characters) does not matter.
+const ADDRESS = /@[\p{L}\p{N}.\-_]+/gu;
+
+/** Invisible format characters (zero-width, soft hyphen) go, and full-width forms fold, so neither hides a word. */
+const fold = (s: string): string => s.normalize("NFKC").replace(/\p{Cf}/gu, "");
 const ADDRESS_HEADERS = ["from", "sender", "reply-to", "to", "cc", "bcc"];
 
 /** Every address-shaped string in `s`, domain only, lower-cased, trailing dots dropped. */
@@ -130,7 +136,7 @@ function addressStrings(m: Msg): string[] {
     // An address written with entities (`a&#64;gov.sg`) is read both ways.
     if (t.html) out.push(decodeEntities(t.text));
   }
-  return out;
+  return out.flatMap((x) => [x, fold(x)]);
 }
 
 export function addressDrop(m: Msg, user: string[]): boolean {
@@ -149,7 +155,7 @@ const MARKINGS: RegExp[] = [
 
 export function markingDrop(m: Msg): boolean {
   const places = [...(m.headers.get("subject") ?? []), ...m.texts.map((t) => t.text), ...m.texts.filter((t) => t.html).map((t) => htmlToText(t.text))];
-  return places.some((s) => MARKINGS.some((r) => r.test(s)));
+  return places.some((s) => MARKINGS.some((r) => r.test(s) || r.test(fold(s))));
 }
 
 // ---------------------------------------------------------------- bulk

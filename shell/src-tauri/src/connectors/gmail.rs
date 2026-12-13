@@ -138,7 +138,16 @@ impl SyncHost for Bound<'_> {
     fn line(&self, line: &Value) -> Value {
         match line.get("connection") {
             Some(Value::String(c)) if c != self.connection => json!({ "ok": false, "error": "refused", "part": "connection" }),
-            _ => self.inner.line(line),
+            _ => {
+                let reply = self.inner.line(line);
+                // The process reads a line of at most 1,000,000 bytes and dies on a longer one, which would
+                // stop every later sync on the same thread. A reply too big for that is refused as too large.
+                if reply.to_string().len() > MAX_ANSWER_BYTES {
+                    json!({ "ok": false, "error": "too_large" })
+                } else {
+                    reply
+                }
+            }
         }
     }
 
@@ -146,6 +155,9 @@ impl SyncHost for Bound<'_> {
         self.inner.model_call(during)
     }
 }
+
+/// The most a reply may weigh once written as one line; the process refuses a line over 1,000,000 bytes.
+const MAX_ANSWER_BYTES: usize = 900_000;
 
 /// One sync at a time per connection, and the digests of the preview the user is looking at. Memory only.
 static RUNNING: Mutex<Option<HashSet<String>>> = Mutex::new(None);
@@ -420,4 +432,35 @@ fn note(n: &Value) -> Option<ThreadNote> {
 /// The local zone, for the app.
 pub fn local() -> LocalZone {
     LocalZone
+}
+
+#[cfg(test)]
+mod bound_tests {
+    use super::*;
+
+    struct Big(usize);
+    impl SyncHost for Big {
+        fn line(&self, _: &Value) -> Value {
+            json!({ "ok": true, "status": 200, "body": "x".repeat(self.0) })
+        }
+        fn model_call(&self, _: &mut dyn FnMut(&dyn Fn() -> bool)) -> Result<(), ModelRefusal> {
+            Err(ModelRefusal { kind: "stopped", resumes_at: None })
+        }
+    }
+    impl MailHost for Big {
+        fn now(&self) -> i64 {
+            0
+        }
+    }
+
+    #[test]
+    fn a_reply_too_big_for_one_line_becomes_too_large_and_a_small_one_passes() {
+        let line = json!({ "connection": "c1", "method": "GET" });
+        let big = Big(MAX_ANSWER_BYTES + 1);
+        let b = Bound { inner: &big, connection: "c1" };
+        assert_eq!(b.line(&line), json!({ "ok": false, "error": "too_large" }));
+        let small = Big(100);
+        let b = Bound { inner: &small, connection: "c1" };
+        assert_eq!(b.line(&line)["ok"], json!(true));
+    }
 }
