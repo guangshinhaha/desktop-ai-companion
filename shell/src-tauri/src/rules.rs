@@ -311,6 +311,7 @@ pub fn run_now() {
 /// the feed's 14-day expiry (#181) rides on this pass.
 pub fn pass(store: &mut Store, now: i64) {
     let _ = store.task_due_pass(&LocalZone, now);
+    let _ = store.idea_pass(now);
     let _ = store.expire_updates(now);
     crate::notify::reconcile_now(store, now);
 }

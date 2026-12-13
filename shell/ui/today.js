@@ -72,6 +72,7 @@
       list: () => invoke("items_list"),
       act: (id, action, until) => invoke("item_act", { id, action, until }),
       repeat: (id, every) => invoke("todo_repeat", { id, every }),
+      ideaRepeat: (id, every) => invoke("idea_repeat", { id, every }),
       muted: () => invoke("rules_muted"),
       unmute: (rule, subject) => invoke("rule_unmute", { rule, subject }),
       notifyGet: () => invoke("notify_settings_get"),
@@ -117,6 +118,7 @@
     let fetching = null; // the shell's fetch of the sources, while one is running
     const acted = new Map(); // id -> what was just done, kept on its row until the next read
     const busy = new Set();
+    const choosing = new Set(); // idea cards showing their schedule step (#182)
     let reads = 0;
 
     /** Only the prototype's main page asks (its body says so); the officer canvas page never shows connections. */
@@ -257,6 +259,33 @@
       } finally {
         busy.delete(r.id);
       }
+    }
+
+    /** The officer confirmed a schedule on an idea card. Only this makes anything repeat. */
+    async function ideaRepeat(r, every) {
+      if (busy.has(r.id)) return;
+      busy.add(r.id);
+      try {
+        await api.ideaRepeat(r.id, every);
+        choosing.delete(r.id);
+        problem = "";
+        await refresh();
+      } catch (e) {
+        choosing.delete(r.id);
+        problem = "Could not make that repeat. The list shows where things stand.";
+        await refresh(true);
+      } finally {
+        busy.delete(r.id);
+      }
+    }
+
+    /** An idea card has one button for its action, then Dismiss. The button opens the schedule step. */
+    function ideaSteps(r, step) {
+      if (choosing.has(r.id)) {
+        const pick = (label, every) => button(label, () => ideaRepeat(r, every), { "aria-label": `${label}: ${r.title}` });
+        return [pick("Every week", "weekly"), pick("Every month", "monthly"), button("Back", () => { choosing.delete(r.id); draw(); }, { "aria-label": `Back: ${r.title}` })];
+      }
+      return [button("Make it repeat", () => { choosing.add(r.id); draw(); }, { "aria-label": `Make it repeat: ${r.title}` }), step("Dismiss", "dismiss")];
     }
 
     async function unmute(m) {
@@ -425,6 +454,7 @@
       let steps;
       if (just) steps = [step("Undo", "undo")];
       else if (state === "open") steps = [step("Done", "done"), step("Snooze", "snooze"), step("Dismiss", "dismiss")];
+      else if (state === "proposed" && r.kind === "idea" && r.action === "set_schedule") steps = ideaSteps(r, step);
       else if (state === "proposed") steps = [step("Accept", "accept"), step("Dismiss", "dismiss")];
       else if (state === "snoozed") steps = [step("Done", "done"), step("Dismiss", "dismiss"), step("Undo snooze", "undo")];
       else steps = state === "expired" ? [] : [step("Undo", "undo")];

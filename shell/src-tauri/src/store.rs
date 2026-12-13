@@ -12,6 +12,7 @@ compile_error!("`no-keychain` keeps the store key in a file; `own-key` needs the
 
 #[cfg(feature = "prototype")]
 mod connections;
+mod ideas;
 mod items;
 #[cfg(feature = "prototype")]
 mod feed;

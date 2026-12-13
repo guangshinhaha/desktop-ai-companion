@@ -37,6 +37,9 @@ pub fn list(store: &Store, now: i64) -> Result<Vec<Value>, String> {
                 "closed_why": closed_why(i), "woke": woken,
                 // The article address of an update (#181), shown as text and opened by id, never by this string.
                 "link": match &i.action { Action::OpenLink(l) => Some(l.as_str()), _ => None },
+                // What an idea offers: a word from the closed set and the to-do it acts on.
+                "action": match &i.action { Action::SetSchedule(_) => "set_schedule", _ => "none" },
+                "action_ref": match &i.action { Action::SetSchedule(r) => json!(r), _ => Value::Null },
             })
         })
         .collect())
