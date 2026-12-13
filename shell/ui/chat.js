@@ -125,7 +125,7 @@
     function nodeOf(t) {
       let n = nodes.get(t);
       if (!n) {
-        n = el("p", t.text, { "data-role": t.role });
+        n = el("p", t.text, { "data-role": t.role, ...(t.kind ? { "data-kind": t.kind } : {}) });
         nodes.set(t, n);
         enters(n);
       } else if (n.textContent !== t.text) n.textContent = t.text;
@@ -179,6 +179,40 @@
       }
     }
 
+    let heldBriefing = null; // a briefing that arrived while a reply was streaming
+
+    /** Shows a briefing the officer missed because a turn was in flight. Local text only. */
+    function flushBriefing() {
+      if (heldBriefing === null) return;
+      turns.push({ role: "assistant", text: heldBriefing, kind: "briefing" });
+      heldBriefing = null;
+      draw();
+    }
+
+    /**
+     * The morning briefing (#260), on the first open of the day. `opts.briefing.take()` is claimed once a day in
+     * Rust, so calling this on every load and every time the window comes back is safe. The text is a local turn:
+     * it is in `turns` for the officer to read and never in `messages`, so no later send carries it to the model.
+     */
+    async function briefing() {
+      if (!opts.briefing) return false;
+      let b;
+      try {
+        b = await opts.briefing.take();
+      } catch (e) {
+        return false;
+      }
+      if (!b || typeof b !== "object") return false;
+      const text = briefingText(b);
+      if (busy) {
+        heldBriefing = text;
+        return true;
+      }
+      turns.push({ role: "assistant", text, kind: "briefing" });
+      draw();
+      return true;
+    }
+
     function say(text, alert) {
       ui.status.textContent = text;
       ui.status.setAttribute("role", alert ? "alert" : "status");
@@ -224,11 +258,13 @@
       state(r.ok ? "ready" : "error");
       if (!r.ok) {
         turns.length = shown; // take the turn back; the officer's text is still where it was
+        flushBriefing();
         draw();
         say((r.error && r.error.message) || "Could not send that. Your text is still here. Try again.", true);
         return false;
       }
       messages = [...outgoing, { role: "assistant", content: reply.text }];
+      flushBriefing();
       // The reply suggested a to-do (#170). It is already in the list as a proposal; the officer accepts it
       // there. Nothing here adds it, accepts it or starts anything. The title is shown as text only.
       const p = r.proposed;
@@ -290,6 +326,7 @@
       }
       busy = false;
       state(r.ok ? "ready" : "error");
+      flushBriefing();
       // A run can fail after it started. That is never "did not run": the officer might redo a step (#148).
       const unfinished = !r.ok && r.started === true;
       lastRequest.started = !!r.ok || unfinished;
@@ -454,10 +491,12 @@
         r = await api.todoAdd({ title, dueAt: f.due, classification: classification(), allowDuplicate });
       } catch (e) {
         busy = false;
+        flushBriefing();
         say("Could not add that. Try again.", true);
         return false;
       }
       busy = false;
+      flushBriefing();
       if (r.duplicate) {
         flow = { kind: "todo_duplicate", title, due: f.due, dated: true };
         reply("You already have this.");
@@ -646,6 +685,7 @@
 
     return {
       ask: () => ask(),
+      briefing,
       sendDoc,
       /** A file dropped on the canvas. Extraction happens on this machine; then a summary is asked for. */
       async drop(paths) {
@@ -670,6 +710,16 @@
       },
       state: () => ({ flow: flow && flow.kind, lastRequest: lastRequest && { ...lastRequest }, messages, turns: turns.map((t) => ({ ...t })), pendingDoc: !!pendingDoc, busy }),
     };
+  }
+
+  /** The briefing as plain lines. An empty day is exactly "Nothing due today". */
+  function briefingText(b) {
+    const lines = (v) => (Array.isArray(v) ? v.filter((l) => l && typeof l.title === "string" && typeof l.reason === "string") : []);
+    const due = lines(b.dueToday);
+    const late = lines(b.overdue);
+    if (!due.length && !late.length) return "Nothing due today";
+    const part = (heading, v) => (v.length ? [heading, ...v.map((l) => `• ${l.title}: ${l.reason}`)] : []);
+    return [...part("Due today", due), ...part("Overdue", late)].join("\n");
   }
 
   /** The page's calls into Rust. */
@@ -729,16 +779,17 @@
   async function bootOpts(doc, invoke) {
     if (!doc.body || !doc.body.dataset || doc.body.dataset.window !== "main") return {};
     const card = { set: (c) => invoke("card_set", { card: c }) };
+    const briefing = { take: () => invoke("briefing_take") };
     let savedCard = null;
     try {
       savedCard = await invoke("card_get");
     } catch (e) {
       savedCard = null;
     }
-    return { card, savedCard };
+    return { card, savedCard, briefing };
   }
 
-  if (typeof module !== "undefined" && module.exports) module.exports = { createChat, tauriApi, applyProfile, loadProfile, bootOpts, SUMMARY_PROMPT };
+  if (typeof module !== "undefined" && module.exports) module.exports = { createChat, briefingText, tauriApi, applyProfile, loadProfile, bootOpts, SUMMARY_PROMPT };
   else {
     root.addEventListener("DOMContentLoaded", async () => {
       const tauri = root.__TAURI__;
@@ -774,6 +825,13 @@
         if (e.key === "Enter" && !e.isComposing) chat.ask();
       });
       ui.select.addEventListener("change", () => chat.classificationChanged());
+      // The briefing (#260): on load, and when the window comes back to the front, since a hidden main window
+      // can outlive midnight. No timer. Rust hands it out once a day, so asking again is harmless.
+      if (boot.briefing) {
+        chat.briefing();
+        d.addEventListener("visibilitychange", () => { if (d.visibilityState === "visible") chat.briefing(); });
+        root.addEventListener("focus", () => chat.briefing());
+      }
       tauri.event.listen("focus-item", (e) => {
         if (!Number.isInteger(e.payload) || e.payload <= 0) return;
         if (sidebar) sidebar.showList();

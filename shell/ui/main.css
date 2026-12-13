@@ -173,3 +173,4 @@ canvas[data-orb="20"] { width: 20px; height: 20px; }
 #today .setting input[type="checkbox"]:checked::after { transform: translate(14px, -50%); }
 #today .setting input[type="checkbox"]:focus-visible { box-shadow: none; }
 #today .setting input[type="checkbox"]:focus-visible::before { box-shadow: var(--focus-ring); }
+#log p[data-kind="briefing"] { white-space: pre-line; }
