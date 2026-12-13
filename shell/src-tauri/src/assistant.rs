@@ -69,14 +69,22 @@ pub fn run(store: &mut Store, service: &dyn Service, id: i64, title: &str, class
     let mut draft = String::new();
     let called = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| service.chat(&body, &mut |t| draft.push_str(t))));
     // The reply may carry a suggested to-do (chat does); a task ignores it. Only the draft is kept.
-    let ended = match called {
-        Ok(Ok(_)) if !draft.trim().is_empty() => store.finish_work(id, WorkEnd::Ready, Some(&draft), None, now),
-        Ok(Ok(_)) => store.finish_work(id, WorkEnd::Failed, None, Some("empty_reply"), now),
-        Ok(Err(e)) => store.finish_work(id, WorkEnd::Failed, None, Some(note(&e)), now),
-        Err(_) => store.finish_work(id, WorkEnd::Failed, None, Some("interrupted"), now),
+    let (end, output, why) = match called {
+        Ok(Ok(_)) if !draft.trim().is_empty() => (WorkEnd::Ready, Some(draft.as_str()), None),
+        Ok(Ok(_)) => (WorkEnd::Failed, None, Some("empty_reply")),
+        Ok(Err(e)) => (WorkEnd::Failed, None, Some(note(&e))),
+        Err(_) => (WorkEnd::Failed, None, Some("interrupted")),
     };
-    // If even that could not be written, the launch sweep sets the task failed next time.
-    let _ = ended;
+    finish(store, id, end, output, why, now);
+}
+
+/// Ends the task, trying once more if the write fails (a busy store). If both fail, the launch sweep sets the
+/// task failed next time, so it never stays `working` for good.
+pub fn finish(store: &mut Store, id: i64, end: WorkEnd, output: Option<&str>, why: Option<&str>, now: i64) {
+    if store.finish_work(id, end, output, why, now).is_err() {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let _ = store.finish_work(id, end, output, why, now);
+    }
 }
 
 /// The plain sentence for why a task failed.

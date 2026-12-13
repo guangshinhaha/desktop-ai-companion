@@ -282,7 +282,8 @@ async fn item_act(id: i64, action: String, until: Option<i64>) -> Result<serde_j
 #[tauri::command]
 async fn assistant_task_add(title: String, classification: String) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        // A clock before 1970 gives no unique key, and a repeated key would overwrite an earlier task.
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "the clock is not set")?.as_nanos();
         let added = assistant::add_task(&mut open_store()?, &title, &classification, &format!("assistant:typed:{nanos}"), now_secs());
         rules::run_now();
         added
@@ -307,7 +308,7 @@ async fn assistant_task_start(app: AppHandle, id: i64) -> Result<serde_json::Val
             match chat::HttpService::from_env() {
                 Ok(service) => assistant::run(&mut store, &service, id, &title, &classification, now_secs()),
                 Err(e) => {
-                    let _ = store.finish_work(id, store::WorkEnd::Failed, None, Some(e.kind()), now_secs());
+                    assistant::finish(&mut store, id, store::WorkEnd::Failed, None, Some(e.kind()), now_secs());
                 }
             }
             let _ = app.emit("items-changed", ());

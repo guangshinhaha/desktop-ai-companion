@@ -385,3 +385,15 @@ fn the_task_path_reaches_nothing_but_the_chat_service() {
     }
     let _ = json!({});
 }
+
+#[test]
+fn a_run_that_ends_after_the_officer_closed_the_task_does_not_postpone_its_purge() {
+    let (_d, mut s) = open("closed");
+    let id = task(&mut s, "Draft the made-up note", "a");
+    begin(&mut s, id, press(), NOW).unwrap();
+    act(&mut s, id, "dismiss", None, NOW + 10).unwrap();
+    s.finish_work(id, WorkEnd::Failed, None, Some("interrupted"), NOW + 500).unwrap();
+    assert_eq!(view(&s, id).work, Some(Work::Failed), "it does not stay working");
+    // Closed at NOW+10: purged once 90 days have passed from then, not from NOW+500.
+    assert_eq!(s.purge_items(NOW + 10 + 90 * 86_400 + 1, 90).unwrap(), 1);
+}

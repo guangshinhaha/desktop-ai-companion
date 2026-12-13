@@ -232,7 +232,12 @@ fn move_work(tx: &Transaction<'_>, id: i64, to: Work, event: &str, via: Via, rea
     if !next_work(from, to) {
         return Err(refused("the task cannot move that way from where it is"));
     }
-    tx.execute("UPDATE items SET work = ?2, updated_at = ?3 WHERE id = ?1", params![id, to.as_str(), now])?;
+    // A closed item keeps the time it was closed (the purge counts from it), even if its run ends later.
+    tx.execute(
+        "UPDATE items SET work = ?2, updated_at = CASE WHEN state IN ('done', 'dismissed', 'expired') THEN updated_at ELSE ?3 END
+         WHERE id = ?1",
+        params![id, to.as_str(), now],
+    )?;
     // `from_state` and `to_state` hold the item's state, which a work move does not change; the move itself is the reason.
     tx.execute(
         "INSERT INTO item_events (item, at, event, via, from_state, to_state, reason) VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",

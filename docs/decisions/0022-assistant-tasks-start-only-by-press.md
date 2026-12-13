@@ -21,3 +21,5 @@ Status: built for #171 (`risk:high`: approval gate and audit trail; line-by-line
 
 - The Start command returns as soon as the task is `working`. The draft is made on a thread, and the canvas reads the list again on `items-changed`. If the app quits first, the next launch marks the task failed.
 - A task with no classification chosen is stored as `unknown`, which the adapter refuses, so it ends `failed`. The canvas does not let one be added without a level.
+- The launch sweep cannot tell a dead run from another running copy of the app. A second instance started while a task is working marks it failed, and the first instance's draft is then dropped. It fails safe and never runs twice. There is no single-instance guard today.
+- Done or dismiss on a working task does not stop its run. The run ends on its own, and the closed item keeps its closing time for the purge.
