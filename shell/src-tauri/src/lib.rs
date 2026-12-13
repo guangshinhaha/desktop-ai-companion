@@ -668,12 +668,12 @@ fn connect_error(e: connectors::ConnectError) -> serde_json::Value {
 /// browser. A work account is stored off. Blocks until the sign-in ends, up to five minutes.
 #[cfg(feature = "prototype")]
 #[tauri::command]
-async fn connection_add(label: String, mail: Option<bool>, calendar: Option<bool>) -> Result<serde_json::Value, serde_json::Value> {
+async fn connection_add(label: String, mail: Option<bool>, calendar: Option<bool>, tasks: Option<bool>) -> Result<serde_json::Value, serde_json::Value> {
     let label = store::Label::parse(&label).ok_or_else(|| serde_json::json!({ "kind": "bad_label", "message": "Choose personal or work." }))?;
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(feature = "no-keychain")]
         {
-            let _ = (label, mail, calendar);
+            let _ = (label, mail, calendar, tasks);
             Err(serde_json::json!({ "kind": "not_built", "message": "This build has no Google sign-in." }))
         }
         #[cfg(not(feature = "no-keychain"))]
@@ -682,7 +682,7 @@ async fn connection_add(label: String, mail: Option<bool>, calendar: Option<bool
             let mut store = open_store().map_err(|_| connect_error(connectors::ConnectError::Store))?;
             // Mail and the calendar are asked for only when the user turned them on for this account (decision
             // 0017 section 4). The page sends two booleans; the scope strings are fixed in `connectors`.
-            let scopes = connectors::sign_in_scopes(mail == Some(true), calendar == Some(true));
+            let scopes = connectors::sign_in_scopes(mail == Some(true), calendar == Some(true), tasks == Some(true));
             let got = connectors::sign_in_with(
                 &mut store,
                 &connectors::vault::KeychainVault::google(),

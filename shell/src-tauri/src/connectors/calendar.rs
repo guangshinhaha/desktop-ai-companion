@@ -155,7 +155,7 @@ const MAX_LENGTH_SECS: i64 = 7 * 86_400;
 /// hyphen, direction marks) removed first, so `pat<newline>@moe.gov.sg` reads as one address, and the full-width
 /// forms (U+FF01 to U+FF5E, the small commercial at U+FE6B) mapped to ASCII, as NFKC would. The scan and the
 /// stored text both come from this, so nothing the scan cannot see is kept.
-fn fold(s: &str) -> String {
+pub(super) fn fold(s: &str) -> String {
     s.chars()
         .filter_map(|c| match c {
             '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0),
@@ -185,7 +185,7 @@ fn addresses_of(o: &serde_json::Map<String, Value>) -> Vec<String> {
 
 /// What a title holds that looks like an address: each whitespace or bracket separated piece with an `@`
 /// that has text on both sides. A title is typed by whoever made the invite, so it can carry anything.
-fn address_like(title: &str) -> Vec<&str> {
+pub(super) fn address_like(title: &str) -> Vec<&str> {
     title
         .split(|c: char| c.is_whitespace() || "<>()[],;:\"'".contains(c))
         .filter(|t| t.split_once('@').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty()))
