@@ -110,6 +110,7 @@
     let muted = []; // the series the officer has muted (#164), read with the list
     let view = "today";
     let problem = "";
+    let addProblem = ""; // why the last Add was refused: drawn beside the address field, which can be far below the top of the pane
     let feed = null; // { sources, today, limit, excerpts }, read while the Feed shows
     let addressField = null; // the typed feed address, kept across redraws
     let checking = 0; // fetches of the Feed's sources that are waiting or running
@@ -497,6 +498,7 @@
       const url = addressField ? addressField.value.trim() : "";
       if (!url || busy.has("source:add")) return;
       busy.add("source:add");
+      addProblem = "";
       try {
         await api.feedAdd(url);
         problem = "";
@@ -506,7 +508,7 @@
         await check();
       } catch (e) {
         // The shell's reason is plain words about the address, never about anything read.
-        problem = typeof e === "string" && e ? e : "Could not add that address.";
+        addProblem = typeof e === "string" && e ? e : "Could not add that address.";
         draw();
       } finally {
         busy.delete("source:add");
@@ -551,10 +553,12 @@
       }
       const form = el("div", "", { class: "source-add" });
       form.replaceChildren(addressField, button("Add", addSource));
+      const refused = addProblem ? [el("p", addProblem, { class: "problem", role: "alert" })] : [];
       return [
         el("h2", "Sources"),
         ...(sources.length ? [list] : [el("p", "No sources yet. Add the address of a public RSS or Atom feed.", { class: "empty" })]),
         form,
+        ...refused,
         el("p", `${limit} a day`, { class: "facts" }),
       ];
     }
@@ -582,6 +586,7 @@
 
     /** Switch to a view: draw it now, then read the list again. What a tab press does. */
     function show(name) {
+      addProblem = "";
       view = name;
       acted.clear();
       draw();

@@ -267,6 +267,20 @@ impl Store {
                 (source, list)
             })
             .collect();
+        // Sources take turns across days: start after the source that got the latest card, so the first five do
+        // not use every day's five and starve the rest. A source that is gone, or no card yet, starts at the first.
+        let last_id: Option<i64> = tx
+            .query_row(
+                "SELECT s.id FROM items i JOIN feed_sources s ON s.url = i.subject
+                 WHERE i.kind = 'update' ORDER BY i.id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let mut queues = queues;
+        if let Some(last) = last_id {
+            queues.sort_by_key(|(source, _)| (source.id <= last, source.id));
+        }
         let mut round = 0;
         while room > 0 && queues.iter().any(|(_, list)| round < list.len()) {
             for (source, list) in &queues {

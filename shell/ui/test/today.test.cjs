@@ -690,6 +690,16 @@ test("feed: an address the shell refuses shows its plain words and keeps what wa
   await f.press(f.box, "Add");
   assert.match(f.box.textContent, /must start with https/);
   assert.equal(f.field().value, "http://c.example/rss");
+  // The refusal sits in the Sources block beside the field, not at the top of the pane where a long Feed hides it.
+  const text = f.box.textContent;
+  assert.ok(text.indexOf("must start with https") > text.indexOf("Sources"), "after the Sources heading, beside the field");
+  const kids = f.box.children;
+  const at = kids.findIndex((c) => c.attrs && c.attrs.role === "alert");
+  const sources = kids.findIndex((c) => c.textContent === "Sources");
+  assert.ok(sources >= 0 && at > sources, "the alert follows the Sources heading, so it is beside the field");
+  f.today.show("today");
+  f.today.show("feed");
+  assert.doesNotMatch(f.box.textContent, /must start with https/, "gone once the Feed is left");
 });
 
 test("feed: a fetch that fails leaves what is stored on screen, with a plain line", async () => {

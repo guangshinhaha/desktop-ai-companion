@@ -231,6 +231,26 @@ fn store_two_sources_share_the_five() {
 }
 
 #[test]
+fn store_sources_take_turns_across_days() {
+    // Ten sources each publish one new article a day for 14 days; the limit is five a day. Every source must get cards.
+    let (_d, mut s) = open("turns");
+    let sources: Vec<Source> = (0..10).map(|n| source(&mut s, &format!("https://s{n}.example/rss"))).collect();
+    let mut got = [0usize; 10];
+    for day in 1..=14u32 {
+        let now = at(day, 9);
+        let batch: Vec<(Source, Vec<Entry>)> =
+            sources.iter().enumerate().map(|(i, src)| (src.clone(), vec![entry(day * 100 + i as u32, Some(now - 60))])).collect();
+        s.add_updates(&batch, &ZONE, now).unwrap();
+    }
+    for u in updates(&s) {
+        let n: usize = u.why.trim_start_matches("From ").trim_start_matches('s').split('.').next().and_then(|x| x.parse().ok()).unwrap_or(99);
+        got[n] += 1;
+    }
+    assert!(got.iter().all(|&c| c >= 1), "every source is served: {got:?}");
+    assert_eq!(got.iter().sum::<usize>(), updates(&s).len());
+}
+
+#[test]
 fn store_entries_with_no_date_come_last() {
     let (_d, mut s) = open("nodate");
     let src = source(&mut s, "https://feed.example/rss");
