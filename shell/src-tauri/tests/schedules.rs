@@ -317,6 +317,49 @@ fn a_run_cut_short_by_a_quit_gets_its_end_in_the_trail_and_shows_failed() {
 }
 
 #[test]
+fn an_on_time_run_is_never_relabelled_late_by_a_later_pass_and_a_late_one_says_so_once() {
+    let (d, mut s) = open("relabel");
+    monday_8am(&mut s);
+    let claims = s.assistant_schedule_pass(&Z, at(14, 8, 1), true).unwrap();
+    assert!(!claims[0].late());
+    let id = claims[0].item();
+    let why = |d: &Path| text(d, &format!("SELECT why FROM items WHERE id = {id}")).remove(0);
+    let before = why(&d);
+    assert!(!before.contains("Ran late"), "{before}");
+    // An hour on, and days on, other passes run (wake, canvas, an item changing): the reason does not move.
+    for later in [at(14, 9, 0), at(14, 23, 0), at(16, 9, 0), at(20, 9, 0)] {
+        assert!(s.assistant_schedule_pass(&Z, later, true).unwrap().is_empty());
+        assert_eq!(why(&d), before);
+    }
+    // A truly late claim says so, exactly once, however many passes follow.
+    let late = s.assistant_schedule_pass(&Z, at(22, 9, 0), true).unwrap();
+    assert!(late[0].late());
+    for later in [at(22, 9, 0) + 5, at(23, 9, 0)] {
+        s.assistant_schedule_pass(&Z, later, true).unwrap();
+    }
+    let said = text(&d, &format!("SELECT why FROM items WHERE id = {}", late[0].item())).remove(0);
+    assert_eq!(said.matches("Ran late").count(), 1, "{said}");
+}
+
+#[test]
+fn a_claim_never_followed_by_a_start_gets_its_end_in_the_trail() {
+    let (d, mut s) = open("claimed-not-started");
+    monday_8am(&mut s);
+    // The app dies between the claim and the start: the run has a claim and no start, and no outcome.
+    let claims = s.assistant_schedule_pass(&Z, at(14, 8, 1), true).unwrap();
+    assert_eq!(claims.len(), 1);
+    let now = at(14, 8, 1);
+    // A moment later it may just be starting, so it is left alone.
+    s.assistant_schedule_pass(&Z, now + 10, true).unwrap();
+    assert_eq!(count(&d, "SELECT count(*) FROM schedule_runs WHERE outcome IS NULL"), 1);
+    // Once the claim is old, the next pass ends it, once.
+    s.assistant_schedule_pass(&Z, now + 300, true).unwrap();
+    s.assistant_schedule_pass(&Z, now + 301, true).unwrap();
+    assert_eq!(count(&d, "SELECT count(*) FROM schedule_runs WHERE outcome = 'not_started'"), 1);
+    assert_eq!(count(&d, "SELECT count(*) FROM audit WHERE event = 'schedule_run_ended'"), 1);
+}
+
+#[test]
 fn a_run_waiting_for_an_approval_shows_as_waiting_in_settings() {
     let (_d, mut s) = open("waitshow");
     monday_8am(&mut s);

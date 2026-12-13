@@ -159,20 +159,29 @@ fn pass_in(tx: &Transaction<'_>, zone: &dyn Zone, now: i64, may_claim: bool) -> 
     Ok(claims)
 }
 
+/// How long a claim may sit with its task still not started before it counts as cut short. Claim and start are
+/// one pass apart (milliseconds), so a claim this old is a crash between the two.
+const CLAIM_STALE_SECS: i64 = 60;
+
 /// A run whose task ended `failed` with no outcome written (the app quit mid-run and the launch sweep failed the
-/// task, or the end could not be written) gets its outcome now, so every run that started has an end in the trail.
+/// task, or the end could not be written), or whose claim was never followed by a start (a crash between the two),
+/// gets its outcome now, so every run that started has an end in the trail.
 fn close_interrupted_in(tx: &Transaction<'_>, now: i64) -> Result<()> {
-    let open: Vec<(i64, i64, i64, bool, String)> = {
+    let open: Vec<(i64, i64, i64, bool, String, &'static str)> = {
         let mut statement = tx.prepare(
-            "SELECT r.schedule, r.occurrence, r.item, r.late, r.set_by FROM schedule_runs r JOIN items i ON i.id = r.item
-             WHERE r.outcome IS NULL AND i.work = 'failed'",
+            "SELECT r.schedule, r.occurrence, r.item, r.late, r.set_by, i.work FROM schedule_runs r JOIN items i ON i.id = r.item
+             WHERE r.outcome IS NULL AND (i.work = 'failed' OR (i.work = 'not_started' AND r.claimed_at <= ?1 - ?2))",
         )?;
-        let rows = statement.query_map([], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?, x.get::<_, i64>(3)? != 0, x.get(4)?)))?;
+        let rows = statement.query_map(params![now, CLAIM_STALE_SECS], |x| {
+            let work: String = x.get(5)?;
+            let outcome = if work == "failed" { "failed" } else { "not_started" };
+            Ok((x.get(0)?, x.get(1)?, x.get(2)?, x.get::<_, i64>(3)? != 0, x.get(4)?, outcome))
+        })?;
         rows.collect::<std::result::Result<_, _>>()?
     };
-    for (schedule, occurrence, item, late, set_by) in open {
-        tx.execute("UPDATE schedule_runs SET outcome = 'failed' WHERE schedule = ?1 AND occurrence = ?2", params![schedule, occurrence])?;
-        let shown = serde_json::json!({ "schedule": schedule, "occurrence": occurrence, "set_by": set_by, "late": late, "outcome": "failed" });
+    for (schedule, occurrence, item, late, set_by, outcome) in open {
+        tx.execute("UPDATE schedule_runs SET outcome = ?3 WHERE schedule = ?1 AND occurrence = ?2", params![schedule, occurrence, outcome])?;
+        let shown = serde_json::json!({ "schedule": schedule, "occurrence": occurrence, "set_by": set_by, "late": late, "outcome": outcome });
         audit(tx, now, "schedule_run_ended", Some(item), shown)?;
     }
     Ok(())
@@ -180,6 +189,16 @@ fn close_interrupted_in(tx: &Transaction<'_>, now: i64) -> Result<()> {
 
 /// One insert is the claim. If the row is there already, another pass or another copy of the app took it.
 fn claim_in(tx: &Transaction<'_>, r: &Row, occ: &Occurrence, now: i64, claims: &mut Vec<Claim>) -> Result<()> {
+    // A claimed occurrence is settled: its item is never touched again, so a later pass cannot relabel an
+    // on-time run as late. The item is written (with the late note) only when this pass makes the claim.
+    let claimed: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schedule_runs WHERE schedule = ?1 AND occurrence = ?2)",
+        params![r.id, occ.at],
+        |x| x.get(0),
+    )?;
+    if claimed {
+        return Ok(());
+    }
     let late = now - occ.at > GRACE_SECS;
     let item = ensure_item(tx, r, occ, late, now)?;
     let took = tx.execute(
