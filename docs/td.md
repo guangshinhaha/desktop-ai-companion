@@ -210,7 +210,7 @@ The usage log gains content-free events: `reminder_delivered`, `item_acted`, `it
 
 "The same title" means equal after lowercasing and collapsing spaces. Noticing that a free-text request describes a task worth recording (O-3) needs a model, so it is not one of these rules.
 
-In M3 the model may also propose ideas from connected items. Code checks the action type and its reference, and drops anything else.
+In M3 the model may also propose ideas from connected items. Code checks the action type and its reference, and drops anything else. Built (#183, decision 0023): the officer presses "Look for ideas" in the Feed, one gated model call reads their open to-do titles with no tools, and a reply passes only if each idea has the fixed fields, an action from a short allowed list (today `set_schedule`) and a reference that was in the list sent. The three-card cap is shared with the rules above.
 
 **Dashboards** (M3). The user asks in plain words. The model returns a view description, never HTML or code:
 

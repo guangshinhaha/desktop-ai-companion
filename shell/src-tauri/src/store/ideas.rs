@@ -5,7 +5,7 @@
 use super::items::{apply_in, upsert_in};
 use super::rules::set_schedule_in;
 use super::{same_title, Action, ItemDraft, ItemEvent, Kind, Origin, Owner, Result, State, Store, StoreError, Via};
-use crate::idea_model::{self, Candidate, MAX_TITLE_SENT, MAX_TODOS, RULE as MODEL_RULE};
+use crate::idea_model::{Candidate, MAX_TITLE_SENT, MAX_TODOS, RULE as MODEL_RULE};
 use crate::ideas::{idea_repeat, Existing, Snapshot, Typed, Wanted, MAX_OPEN, RULE};
 use crate::rules::{Every, Schedule, Zone};
 use rusqlite::{params, OptionalExtension, Transaction};

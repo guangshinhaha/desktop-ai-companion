@@ -1132,3 +1132,84 @@ test("connect passes the read-mail box, off until it is ticked", async () => {
   await press("Connect a personal account");
   assert.equal(t.calls.mailOn, true);
 });
+
+// MARK: model-written idea cards (#183)
+
+test("feed: the Ideas block asks once per press, shows what came back in words and reads the list again", async () => {
+  const calls = [];
+  const rows = [row("Send the made-up note", { due_at: at(2026, 11, 3, 17, 0) })];
+  const f = await feedSetup(rows, {});
+  // feedSetup's api has no ideasAsk: the block is absent, as on the officer page
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  assert.ok(!f.headings().includes("Ideas"));
+  const g = await ideasSetup(rows, async () => { calls.push(1); return { status: "done", sent: 4, made: 2, dropped: 1, waiting: null }; });
+  await g.press(g.box, "Look for ideas");
+  assert.equal(g.asked(), 1);
+  assert.match(g.box.textContent, /Added 2 ideas\. They are under Proposals\./);
+  assert.ok(g.nodes().some((n) => n.tag === "p" && n.attrs.role === "status"));
+});
+
+test("ideas: every outcome is plain words, and none carries a title", async () => {
+  const words = async (answer) => {
+    const g = await ideasSetup([row("SECRET-TITLE to do")], async () => answer);
+    await g.press(g.box, "Look for ideas");
+    return g.box.textContent;
+  };
+  assert.match(await words({ sent: 0, made: 0, dropped: 0, waiting: null }), /Nothing to look through/);
+  assert.match(await words({ sent: 3, made: 0, dropped: 2, waiting: null }), /Looked through 3 to-dos: no new ideas\./);
+  assert.match(await words({ sent: 1, made: 1, dropped: 0, waiting: null }), /Added 1 idea\. It is under Proposals\./);
+  assert.match(await words({ sent: 3, made: 0, dropped: 0, waiting: { why: "stopped", resumes_at: null } }), /paused, so nothing was sent/);
+  assert.match(await words({ sent: 3, made: 0, dropped: 0, waiting: { why: "capped", resumes_at: at(2026, 11, 4, 0, 0) } }), /used up, so nothing was sent/);
+  const failed = await ideasSetup([row("a to-do")], async () => { throw { kind: "unavailable", message: "Could not look for ideas just now." }; });
+  await failed.press(failed.box, "Look for ideas");
+  assert.match(failed.box.textContent, /Could not look for ideas just now\./);
+});
+
+test("ideas: a second press while the first is waiting makes no second call", async () => {
+  let release;
+  const g = await ideasSetup([row("a to-do")], () => new Promise((r) => { release = () => r({ sent: 1, made: 0, dropped: 0, waiting: null }); }));
+  await g.press(g.box, "Look for ideas");
+  assert.match(g.box.textContent, /Looking through your to-dos/);
+  const b = all(g.box).find((n) => n.tag === "button" && n.textContent === "Looking…");
+  assert.ok(b && b.attrs.disabled !== undefined);
+  b.click();
+  await tick();
+  assert.equal(g.asked(), 1);
+  release();
+  await tick(); await tick();
+  assert.equal(g.asked(), 1);
+});
+
+test("ideas: only the button's handler calls ideasAsk", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "today.js"), "utf8");
+  assert.equal(src.split("\n").filter((l) => /api\.ideasAsk\(/.test(l)).length, 1);
+  for (const f of ["chat.js", "main.js", "panel.js"]) assert.ok(!/ideasAsk|ideas_ask/.test(fs.readFileSync(path.join(__dirname, "..", f), "utf8")), f);
+});
+
+test("an accepted make-it-repeat card in Closed has no Undo; a dismissed one keeps its Undo", async () => {
+  const t = await setup([idea("Repeat: Made-up note", { state: "done", closed_why: "Now repeats every week" }), idea("Repeat: Other note", { state: "dismissed" })]);
+  await t.view("Tasks");
+  assert.deepEqual(t.buttons("Repeat: Made-up note"), []);
+  assert.deepEqual(t.buttons("Repeat: Other note"), ["Undo"]);
+});
+
+/** A Feed page whose backend can ask for ideas. `ask` is what the shell answers. */
+async function ideasSetup(rows, ask) {
+  const box = new Node("section");
+  let n = 0;
+  const api = {
+    expand() {}, list: async () => rows, muted: async () => [],
+    notifyGet: async () => ({ hide_names: false, quiet_from: null, quiet_to: null }), notifyStatus: async () => "on",
+    act: async () => ({ state: "done" }),
+    feedGet: async () => ({ sources: [], today: 0, limit: 5, excerpts: {} }), feedRefresh: async () => ({ fetched: 0 }),
+    ideasAsk: async () => { n += 1; return ask(); },
+  };
+  const today = T.createToday({ createElement: (t) => new Node(t) }, api, { root: box, now: () => NOW, onView: () => {} });
+  await tick();
+  today.show("feed");
+  await tick(); await tick(); await tick();
+  const nodes = () => all(box);
+  const press = async (where, label) => { const b = all(where).find((x) => x.tag === "button" && x.textContent === label); assert.ok(b, label); b.click(); await tick(); await tick(); };
+  return { box, nodes, press, asked: () => n };
+}

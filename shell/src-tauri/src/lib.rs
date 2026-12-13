@@ -16,6 +16,8 @@ pub mod executor;
 #[cfg(feature = "prototype")]
 pub mod feed;
 pub mod extract;
+#[cfg(feature = "prototype")]
+pub mod idea_ask;
 pub mod idea_model;
 pub mod ideas;
 pub mod listrun;
@@ -864,6 +866,34 @@ async fn idea_repeat(id: i64, every: String) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
+/// The officer pressed "Look for ideas" (#183): one model call, through the gate, over their open to-dos that
+/// may be sent. What comes back is checked by code and written as proposed cards that never notify. A process
+/// of its own, so this never holds up a chat. The error is plain words for the page.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn ideas_ask() -> Result<serde_json::Value, serde_json::Value> {
+    use idea_ask::{ask, AskError, IdeasHost};
+    tauri::async_runtime::spawn_blocking(|| {
+        static RUNTIME: std::sync::OnceLock<(background::Gate, service::StdioService)> = std::sync::OnceLock::new();
+        let (gate, service) = RUNTIME.get_or_init(|| (background::Gate::device(|| open_store().map_err(|_| ())), service::StdioService::prototype()));
+        let open = || open_store().map_err(|_| AskError::Store);
+        let host = IdeasHost::new(gate, &now_secs);
+        let asked = ask(&open, service, &host, now_secs());
+        if asked.as_ref().is_ok_and(|a| a.made > 0) {
+            rules::run_now();
+        }
+        asked.map(|a| a.to_json()).map_err(|e| {
+            let message = match e {
+                AskError::Busy => "Already looking for ideas.",
+                _ => "Could not look for ideas just now.",
+            };
+            serde_json::json!({ "kind": e.kind(), "message": message })
+        })
+    })
+    .await
+    .map_err(|_| serde_json::json!({ "kind": "unavailable", "message": "Could not look for ideas just now." }))?
+}
+
 /// The series the officer has muted. Titles go to the canvas only.
 #[tauri::command]
 async fn rules_muted() -> Result<Vec<serde_json::Value>, String> {
@@ -1697,6 +1727,8 @@ pub fn run() {
             assistant_task_output,
             todo_repeat,
             idea_repeat,
+            #[cfg(feature = "prototype")]
+            ideas_ask,
             rules_muted,
             rule_unmute,
             notify_settings_get,
