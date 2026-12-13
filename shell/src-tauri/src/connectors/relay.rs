@@ -557,13 +557,14 @@ impl Relay {
     }
 
     /// Keyed hashes of addresses, in order. The background process gets these and never an address back.
-    /// One bad address fails the whole call, so the lists cannot be told apart by which entries came back.
-    pub fn hash_addresses(&self, addresses: &[String]) -> Result<Vec<String>, HashError> {
+    /// An entry that is not an address comes back as `None`, so one odd address in a batch costs only itself
+    /// (#314 item 4). A missing key or a list that is too long fails the whole call.
+    pub fn hash_addresses(&self, addresses: &[String]) -> Result<Vec<Option<String>>, HashError> {
         let key = self.hash_key.as_ref().ok_or(HashError::NoKey)?;
         if addresses.len() > MAX_HASHES {
             return Err(HashError::TooMany);
         }
-        addresses.iter().map(|a| key.hash(a)).collect()
+        Ok(addresses.iter().map(|a| key.hash(a).ok()).collect())
     }
 
     /// Records the list the user picked for a connection. False for an id that is not a plain id.
@@ -595,6 +596,13 @@ impl Relay {
         }
     }
 
+    /// Whether a live approval exists for this delete. Uses nothing up.
+    fn has_approval(&self, connection: &str, list: &str, task: &str) -> bool {
+        let Ok(a) = self.approvals.lock() else { return false };
+        let now = Instant::now();
+        a.iter().any(|x| x.until > now && x.connection == connection && x.list == list && x.task == task)
+    }
+
     /// Uses up the approval for this delete, if there is a live one.
     fn take_approval(&self, connection: &str, list: &str, task: &str) -> bool {
         let Ok(mut a) = self.approvals.lock() else { return false };
@@ -615,6 +623,12 @@ impl Relay {
         let checked = check(req, linked.as_deref()).map_err(Failure::Refused)?;
         if !(self.allowed)(&checked.connection) {
             return Err(Failure::Off);
+        }
+        // An unapproved delete is refused before any token is fetched: no call to the token endpoint (#314).
+        if let Some((list, task)) = &checked.delete {
+            if !self.has_approval(&checked.connection, list, task) {
+                return Err(Failure::NoApproval);
+            }
         }
         let token = self.tokens.access_token(&checked.connection).map_err(Failure::Token)?;
         if let Some((list, task)) = &checked.delete {
@@ -700,11 +714,17 @@ impl HashError {
     }
 }
 
-/// An address as it is hashed: trimmed and lower-cased, one `@`, ASCII with no space or control character.
+/// An address as it is hashed: trimmed and lower-cased, one `@`, no space or control character. Non-ASCII
+/// addresses (an internationalised domain, an accented name) are hashed as typed, in lower case; no
+/// punycode conversion is made, so the same mailbox written two ways hashes two ways.
 fn normalise(address: &str) -> Option<String> {
     let a = address.trim().to_lowercase();
     let (user, domain) = a.split_once('@')?;
-    let fine = !user.is_empty() && !domain.is_empty() && !domain.contains('@') && a.len() <= 254 && a.bytes().all(|b| b.is_ascii_graphic());
+    let fine = !user.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && a.len() <= 254
+        && a.chars().all(|c| !c.is_whitespace() && !c.is_control());
     fine.then_some(a)
 }
 
