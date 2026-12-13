@@ -10,6 +10,7 @@ use std::path::Path;
 #[cfg(all(feature = "own-key", feature = "no-keychain"))]
 compile_error!("`no-keychain` keeps the store key in a file; `own-key` needs the keychain. Build one or the other (decision 0016).");
 
+mod ideas;
 mod items;
 #[cfg(any(test, feature = "no-keychain"))]
 mod keyfile;

@@ -9,6 +9,7 @@ pub mod chat;
 pub mod csv;
 pub mod executor;
 pub mod extract;
+pub mod ideas;
 pub mod listrun;
 pub mod progress;
 pub mod recording;
