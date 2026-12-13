@@ -4,6 +4,8 @@
 //! https or to this machine.
 
 pub mod approval;
+#[cfg(feature = "prototype")]
+pub mod background;
 pub mod card;
 #[cfg(feature = "prototype")]
 pub mod connectors;
