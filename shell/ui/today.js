@@ -74,11 +74,15 @@
       notifyGet: () => invoke("notify_settings_get"),
       notifySet: ({ hideNames, quietFrom, quietTo }) => invoke("notify_settings_set", { hideNames, quietFrom, quietTo }),
       notifyStatus: () => invoke("notify_status"),
+      taskAdd: (title, classification) => invoke("assistant_task_add", { title, classification }),
+      taskStart: (id) => invoke("assistant_task_start", { id }),
+      taskOutput: (id) => invoke("assistant_task_output", { id }),
     };
   }
 
   function createToday(doc, api, ui) {
-    // ui: { root, now, focus, scrollTo, onView, onRows } (focus: the item a clicked notification names)
+    // ui: { root, now, focus, scrollTo, onView, onRows, classification } (focus: the item a clicked notification names;
+    // classification: the level the officer chose, for a task they give the assistant)
     const now = ui.now || (() => new Date());
     let focus = ui.focus || null;
     let focusPending = focus !== null; // the view moves to the item once, then the officer is on their own
@@ -91,6 +95,8 @@
     let problem = "";
     const acted = new Map(); // id -> what was just done, kept on its row until the next read
     const busy = new Set();
+    const drafts = new Map(); // id -> the draft an assistant task made, shown while its row is open
+    let newTask = ""; // what is typed in the "give the assistant a task" box, kept across redraws
     let reads = 0;
 
     function el(tag, text, attrs) {
@@ -210,6 +216,61 @@
       }
     }
 
+    /** Start: the officer's press, the only thing that makes an assistant task run (#171). */
+    async function startTask(r) {
+      if (busy.has(r.id)) return;
+      busy.add(r.id);
+      try {
+        await api.taskStart(r.id);
+        problem = "";
+        await refresh();
+      } catch (e) {
+        problem = "Could not start that. The list shows where things stand.";
+        await refresh(true);
+      } finally {
+        busy.delete(r.id);
+      }
+    }
+
+    /** Read the draft an assistant task made, or hide it again. It is kept in the app, so this only reads it. */
+    async function toggleDraft(r) {
+      if (drafts.has(r.id)) { drafts.delete(r.id); draw(); return; }
+      try {
+        const text = await api.taskOutput(r.id);
+        if (text) { drafts.set(r.id, text); problem = ""; } else problem = "There is no draft to show.";
+      } catch (e) {
+        problem = "Could not read that draft.";
+      }
+      draw();
+    }
+
+    async function addTask() {
+      const title = newTask.trim();
+      if (!title) return;
+      const level = ui.classification ? ui.classification() : "";
+      // Never defaulted: the task is sent to a model, so the officer chooses how sensitive it is.
+      if (!level) { problem = "Choose a classification first. Nothing was added."; draw(); return; }
+      try {
+        await api.taskAdd(title, level);
+        newTask = "";
+        problem = "";
+        await refresh();
+      } catch (e) {
+        problem = "Could not add that task. The list shows where things stand.";
+        await refresh(true);
+      }
+    }
+
+    function taskForm() {
+      const input = el("input", "", { type: "text", id: "assistant-task", "aria-label": "Give the assistant a task", placeholder: "Give the assistant a task, such as drafting a reply" });
+      input.value = newTask;
+      input.addEventListener("input", () => { newTask = input.value; });
+      input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { newTask = input.value; addTask(); } });
+      const form = el("div", "", { class: "setting" });
+      form.replaceChildren(input, button("Add task", () => { newTask = input.value; addTask(); }), el("p", "It waits until you press Start. Nothing leaves this app.", { class: "facts" }));
+      return form;
+    }
+
     function repeatControl(r) {
       const select = el("select", "", { "aria-label": `Repeat: ${r.title}` });
       select.replaceChildren(el("option", "Repeat…", { value: "" }), el("option", "Every week", { value: "weekly" }), el("option", "Every month", { value: "monthly" }));
@@ -280,6 +341,7 @@
         if (r.due_at !== null) facts.push(`Due ${D.format(r.due_at, now())}`);
         if (state === "snoozed") facts.push(`Snoozed until ${D.format(r.snooze_until, now())}`);
         if (r.work) facts.push(WORK[r.work] || r.work);
+        if (r.work === "failed" && r.work_note) facts.push(r.work_note);
         facts.push(r.closed_why || r.why);
       }
       const step = (label, action) => button(label, () => act(r, action), { "aria-label": `${label}: ${r.title}` });
@@ -289,8 +351,13 @@
       else if (state === "proposed") steps = [step("Accept", "accept"), step("Dismiss", "dismiss")];
       else if (state === "snoozed") steps = [step("Done", "done"), step("Dismiss", "dismiss"), step("Undo snooze", "undo")];
       else steps = state === "expired" ? [] : [step("Undo", "undo")];
+      // An assistant task waits for the officer: Start is the only way it runs. Ready and failed ones are final.
+      if (!just && r.owner === "assistant" && state === "open") {
+        if (r.work === "not_started") steps.unshift(button("Start", () => startTask(r), { "aria-label": `Start: ${r.title}` }));
+        else if (r.work === "ready") steps.unshift(button(drafts.has(r.id) ? "Hide draft" : "Read draft", () => toggleDraft(r), { "aria-label": `Draft: ${r.title}` }));
+      }
       const words = el("div", "", { class: "words" });
-      words.replaceChildren(el("p", r.title, { class: "title" }), el("p", facts.join(" · "), { class: "facts" }));
+      words.replaceChildren(el("p", r.title, { class: "title" }), el("p", facts.join(" · "), { class: "facts" }), ...(drafts.has(r.id) ? [el("p", drafts.get(r.id), { class: "draft" })] : []));
       // Only a to-do of yours can start repeating; a repeating item is already a series.
       if (!just && r.kind === "todo" && r.owner === "me" && (state === "open" || state === "snoozed")) steps.push(repeatControl(r));
       const controls = el("div", "", { class: "steps" });
@@ -344,6 +411,7 @@
         body.push(...muted.map(mutedLine));
         const shown = view === "today" ? groups(rows, now()) : sections(rows).filter((s) => s.title !== "Closed" || s.rows.length);
         if (view === "today" && !shown.length) body.push(el("p", EMPTY, { class: "empty" }));
+        if (view === "tasks") body.push(taskForm());
         body.push(...shown.flatMap(group));
       }
       ui.root.replaceChildren(...tabs, ...body);
