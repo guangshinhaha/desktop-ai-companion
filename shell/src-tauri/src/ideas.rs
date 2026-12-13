@@ -28,12 +28,14 @@ pub struct Typed {
 }
 
 /// An idea this rule made earlier, in any state. A purged one keeps its key, so a dismissed idea
-/// stays dismissed.
+/// stays dismissed. Only an expired idea can be offered again.
 #[derive(Debug, Clone)]
 pub struct Existing {
     pub id: i64,
     pub key: String,
     pub state: State,
+    /// The row's text is gone, so it cannot be offered again.
+    pub purged: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -60,6 +62,8 @@ pub struct Desired {
     pub upserts: Vec<Wanted>,
     /// Open ideas that no longer apply, to move to `expired`.
     pub expire: Vec<i64>,
+    /// Expired cards to offer again: the to-do was done before the officer acted, which is not a decline.
+    pub reopen: Vec<i64>,
 }
 
 /// FNV-1a, so the key is the same on every build and machine (`DefaultHasher` promises neither).
@@ -105,19 +109,10 @@ pub fn idea_repeat(snapshot: &Snapshot, now: i64) -> Desired {
         .collect();
     qualifying.sort_by(|a, b| (a.1.first, &a.1.key).cmp(&(b.1.first, &b.1.key)));
 
-    let known: HashMap<&str, State> = snapshot.ideas.iter().map(|i| (i.key.as_str(), i.state)).collect();
-    let mut slots = MAX_OPEN.saturating_sub(snapshot.ideas.iter().filter(|i| live(i.state)).count());
+    let known: HashMap<&str, &Existing> = snapshot.ideas.iter().map(|i| (i.key.as_str(), i)).collect();
     let mut desired = Desired::default();
-    let mut applies: HashSet<&str> = HashSet::new();
-    for (_, g) in &qualifying {
-        applies.insert(g.key.as_str());
-        match known.get(g.key.as_str()) {
-            // A closed key stays closed: a dismissed idea does not come back.
-            Some(state) if !live(*state) => continue,
-            Some(_) => {}
-            None if slots == 0 => continue,
-            None => slots -= 1,
-        }
+    let mut kept: HashSet<&str> = HashSet::new();
+    let want = |g: &Group, desired: &mut Desired| {
         let target = g.target.expect("filtered above");
         desired.upserts.push(Wanted {
             key: g.key.clone(),
@@ -126,10 +121,37 @@ pub fn idea_repeat(snapshot: &Snapshot, now: i64) -> Desired {
             classification: target.classification.clone(),
             target: target.id,
         });
+    };
+    // Cards already live keep their slots first, oldest title first. Whatever is over the cap expires,
+    // so the cap holds even when an Undo has brought a closed card back.
+    for (_, g) in &qualifying {
+        if known.get(g.key.as_str()).is_some_and(|i| live(i.state)) && kept.len() < MAX_OPEN {
+            kept.insert(g.key.as_str());
+            want(g, &mut desired);
+        }
     }
-    for idea in snapshot.ideas.iter().filter(|i| live(i.state) && !applies.contains(i.key.as_str())) {
+    // Then new titles, and expired cards (the officer never declined those), fill what is left.
+    // Dismissed and done cards stay closed.
+    for (_, g) in &qualifying {
+        if kept.len() >= MAX_OPEN {
+            break;
+        }
+        let open_to_offer = match known.get(g.key.as_str()) {
+            None => true,
+            Some(i) => i.state == State::Expired && !i.purged,
+        };
+        if open_to_offer {
+            if let Some(i) = known.get(g.key.as_str()) {
+                desired.reopen.push(i.id);
+            }
+            kept.insert(g.key.as_str());
+            want(g, &mut desired);
+        }
+    }
+    for idea in snapshot.ideas.iter().filter(|i| live(i.state) && !kept.contains(i.key.as_str())) {
         desired.expire.push(idea.id);
     }
+    desired.reopen.sort_unstable();
     desired.expire.sort_unstable();
     desired
 }

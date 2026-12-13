@@ -40,10 +40,10 @@ fn snapshot(tx: &Transaction<'_>) -> Result<Snapshot> {
     }
     drop(rows);
     drop(statement);
-    let mut statement = tx.prepare("SELECT id, dedupe_key, state FROM items WHERE rule = ?1 AND kind = 'idea' ORDER BY id")?;
+    let mut statement = tx.prepare("SELECT id, dedupe_key, state, purged_at IS NOT NULL FROM items WHERE rule = ?1 AND kind = 'idea' ORDER BY id")?;
     let mut rows = statement.query([RULE])?;
     while let Some(row) = rows.next()? {
-        snap.ideas.push(Existing { id: row.get(0)?, key: row.get(1)?, state: State::parse(&row.get::<_, String>(2)?)? });
+        snap.ideas.push(Existing { id: row.get(0)?, key: row.get(1)?, state: State::parse(&row.get::<_, String>(2)?)?, purged: row.get(3)? });
     }
     Ok(snap)
 }
@@ -54,6 +54,14 @@ impl Store {
     pub fn idea_pass(&mut self, now: i64) -> Result<()> {
         let tx = self.write_tx()?;
         let desired = idea_repeat(&snapshot(&tx)?, now);
+        for id in &desired.reopen {
+            tx.execute("UPDATE items SET state = 'proposed', updated_at = ?2 WHERE id = ?1 AND state = 'expired' AND purged_at IS NULL", params![id, now])?;
+            tx.execute(
+                "INSERT INTO item_events (item, at, event, via, from_state, to_state, reason)
+                 VALUES (?1, ?2, 'offered again', 'rule', 'expired', 'proposed', 'Typed again after the to-do was done')",
+                params![id, now],
+            )?;
+        }
         for want in &desired.upserts {
             let target = want.target.to_string();
             let draft = ItemDraft {

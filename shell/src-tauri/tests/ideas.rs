@@ -78,7 +78,7 @@ fn rule_the_cap_is_three_open_ideas_and_the_oldest_title_goes_first() {
     let keys: Vec<_> = d.upserts.iter().map(|w| w.key.clone()).collect();
     assert_eq!(keys, vec![key_for("dd"), key_for("cc"), key_for("bb")], "three of four, oldest first");
     // With one already open, only two new ones fit.
-    s.ideas.push(Existing { id: 99, key: key_for("aa"), state: State::Proposed });
+    s.ideas.push(Existing { id: 99, key: key_for("aa"), state: State::Proposed, purged: false });
     let keys: Vec<_> = idea_repeat(&s, NOW).upserts.iter().map(|w| w.key.clone()).collect();
     assert_eq!(keys.len(), 3, "the open one is refreshed and two new fit");
     assert!(keys.contains(&key_for("aa")) && keys.contains(&key_for("dd")) && keys.contains(&key_for("cc")));
@@ -88,7 +88,7 @@ fn rule_the_cap_is_three_open_ideas_and_the_oldest_title_goes_first() {
 fn rule_three_open_ideas_leave_no_room_for_a_fourth() {
     let mut s = snap([three("Aa", 10, NOW - 40 * DAY), three("Bb", 20, NOW - 30 * DAY), three("Cc", 30, NOW - 20 * DAY), three("Dd", 40, NOW - 10 * DAY)].concat());
     for (n, t) in ["aa", "bb", "cc"].iter().enumerate() {
-        s.ideas.push(Existing { id: 100 + n as i64, key: key_for(t), state: State::Proposed });
+        s.ideas.push(Existing { id: 100 + n as i64, key: key_for(t), state: State::Proposed, purged: false });
     }
     let keys: Vec<_> = idea_repeat(&s, NOW).upserts.iter().map(|w| w.key.clone()).collect();
     assert!(!keys.contains(&key_for("dd")), "a fourth candidate gets no card while three are open");
@@ -98,10 +98,30 @@ fn rule_three_open_ideas_leave_no_room_for_a_fourth() {
 #[test]
 fn rule_a_dismissed_idea_stays_dismissed() {
     let mut s = snap(three("Aa", 10, NOW - 5 * DAY));
-    for state in [State::Dismissed, State::Done, State::Expired] {
-        s.ideas = vec![Existing { id: 1, key: key_for("aa"), state }];
+    for state in [State::Dismissed, State::Done] {
+        s.ideas = vec![Existing { id: 1, key: key_for("aa"), state, purged: false }];
         assert!(idea_repeat(&s, NOW).upserts.is_empty(), "{state:?}");
     }
+}
+
+#[test]
+fn rule_an_expired_idea_is_not_a_decline_and_comes_back_unless_purged() {
+    let mut s = snap(three("Aa", 10, NOW - 5 * DAY));
+    s.ideas = vec![Existing { id: 1, key: key_for("aa"), state: State::Expired, purged: false }];
+    let d = idea_repeat(&s, NOW);
+    assert_eq!(d.upserts.len(), 1);
+    assert_eq!(d.reopen, vec![1]);
+    s.ideas[0].purged = true;
+    assert!(idea_repeat(&s, NOW).upserts.is_empty(), "a purged row has no text to offer");
+}
+
+#[test]
+fn rule_more_than_three_live_ideas_expire_the_newest_titles() {
+    let mut s = snap([("Aa", 10, 0), ("Bb", 20, 10), ("Cc", 30, 20), ("Dd", 40, 30)].iter().flat_map(|(t, id, off)| three(t, *id, NOW - 50 * DAY + off * 100)).collect());
+    s.ideas = (0..4).map(|n| Existing { id: 100 + n, key: key_for(["aa", "bb", "cc", "dd"][n as usize]), state: State::Proposed, purged: false }).collect();
+    let d = idea_repeat(&s, NOW);
+    assert_eq!(d.upserts.len(), 3);
+    assert_eq!(d.expire, vec![103], "the newest title loses its slot");
 }
 
 #[test]
@@ -109,7 +129,7 @@ fn rule_a_to_do_that_already_repeats_gets_no_idea_and_an_open_one_expires() {
     let mut s = snap(three("Aa", 10, NOW - 5 * DAY));
     s.scheduled = vec!["AA".into()];
     assert!(idea_repeat(&s, NOW).upserts.is_empty());
-    s.ideas = vec![Existing { id: 7, key: key_for("aa"), state: State::Proposed }];
+    s.ideas = vec![Existing { id: 7, key: key_for("aa"), state: State::Proposed, purged: false }];
     assert_eq!(idea_repeat(&s, NOW).expire, vec![7]);
 }
 
@@ -269,4 +289,54 @@ fn list_an_idea_reaches_the_canvas_with_its_closed_action_and_target() {
     let todo = rows.iter().find(|r| r["kind"] == "todo").unwrap();
     assert_eq!(todo["action"], "none");
     assert!(todo["action_ref"].is_null());
+}
+
+fn four_titles(name: &str) -> Store {
+    let mut s = open(name);
+    for (t, title) in ["Aa", "Bb", "Cc", "Dd"].iter().enumerate() {
+        for n in 0..3 {
+            type_in(&mut s, title, t * 3 + n, NOW + (t * 3 + n) as i64);
+        }
+    }
+    s
+}
+
+fn open_count(s: &Store) -> usize {
+    ideas(s).iter().filter(|i| matches!(i.state, State::Proposed | State::Open | State::Snoozed)).count()
+}
+
+#[test]
+fn pass_undoing_a_dismissed_card_never_leaves_more_than_three_open() {
+    let mut s = four_titles("undo-cap");
+    s.idea_pass(NOW + 100).unwrap();
+    let a = ideas(&s)[0].clone();
+    act(&mut s, a.id, "dismiss", None, NOW + 101).unwrap();
+    s.idea_pass(NOW + 102).unwrap();
+    assert_eq!(open_count(&s), 3, "the fourth title took the freed slot");
+    act(&mut s, a.id, "undo", None, NOW + 103).unwrap();
+    s.idea_pass(NOW + 104).unwrap();
+    let all = ideas(&s);
+    assert_eq!(open_count(&s), 3);
+    assert_eq!(all.iter().find(|i| i.id == a.id).unwrap().state, State::Proposed, "the undone card keeps its place");
+    s.idea_pass(NOW + 105).unwrap();
+    assert_eq!(open_count(&s), 3, "and it stays at three");
+}
+
+#[test]
+fn pass_an_expired_card_comes_back_when_the_title_is_typed_again() {
+    let mut s = open("expired-returns");
+    let ids: Vec<i64> = (0..3).map(|n| type_in(&mut s, "Submit Claims", n, NOW + n as i64)).collect();
+    s.idea_pass(NOW + 10).unwrap();
+    let card = ideas(&s)[0].id;
+    for id in &ids {
+        act(&mut s, *id, "done", None, NOW + 11).unwrap();
+    }
+    s.idea_pass(NOW + 12).unwrap();
+    assert_eq!(ideas(&s)[0].state, State::Expired, "no open to-do, so the card expires");
+    type_in(&mut s, "Submit Claims", 3, NOW + 7 * DAY);
+    s.idea_pass(NOW + 7 * DAY + 1).unwrap();
+    let all = ideas(&s);
+    assert_eq!(all.len(), 1, "the same card, not a second one");
+    assert_eq!(all[0].id, card);
+    assert_eq!(all[0].state, State::Proposed);
 }
