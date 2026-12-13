@@ -4,6 +4,7 @@
 //! https or to this machine.
 
 pub mod approval;
+pub mod assistant;
 pub mod card;
 pub mod chat;
 pub mod csv;
@@ -166,6 +167,13 @@ fn close_canvas(app: AppHandle) {
     }
 }
 
+/// The prototype's one local process, shared by chat and assistant tasks, so both reach the model only through it.
+#[cfg(feature = "prototype")]
+fn prototype_service() -> &'static service::StdioService {
+    static SERVICE: std::sync::OnceLock<service::StdioService> = std::sync::OnceLock::new();
+    SERVICE.get_or_init(service::StdioService::prototype)
+}
+
 /// Chat turn (#31). Chunks stream to the canvas over `on_event`; the full reply is not returned. The result
 /// is `{"proposed": {"id", "title"}}` when the reply suggested a new to-do, else `{"proposed": null}` (#170).
 /// The error is plain words for the officer, with a kind the canvas can branch on.
@@ -180,10 +188,7 @@ async fn chat_send(
         // The prototype talks to its own local process over stdin and stdout. The officer build uses the
         // service at COMPANION_SERVICE_URL.
         #[cfg(feature = "prototype")]
-        let service = {
-            static SERVICE: std::sync::OnceLock<service::StdioService> = std::sync::OnceLock::new();
-            SERVICE.get_or_init(service::StdioService::prototype)
-        };
+        let service = prototype_service();
         #[cfg(not(feature = "prototype"))]
         let service = &chat::HttpService::from_env().map_err(|e| e.to_json())?;
         let mut store = open_store().map_err(|_| chat::SendError::NotSaved.to_json())?;
@@ -271,6 +276,54 @@ async fn item_act(id: i64, action: String, until: Option<i64>) -> Result<serde_j
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Gives the assistant a task (#171). It waits: nothing runs until Start. No model and no network.
+#[tauri::command]
+async fn assistant_task_add(title: String, classification: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let added = assistant::add_task(&mut open_store()?, &title, &classification, &format!("assistant:typed:{nanos}"), now_secs());
+        rules::run_now();
+        added
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The officer's Start press on an assistant task (#171). This is the only place a `UserStart` is made, so it
+/// is the only way a task reaches `working`. It marks the task working and returns; the draft is made on a
+/// thread of its own, and the canvas hears `items-changed` when the task ends. The only model call is the chat
+/// service, with the task's own classification and no tools.
+#[tauri::command]
+async fn assistant_task_start(app: AppHandle, id: i64) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut store = open_store()?;
+        let (title, classification) = assistant::begin(&mut store, id, store::UserStart::from_start_button(), now_secs())?;
+        std::thread::spawn(move || {
+            #[cfg(feature = "prototype")]
+            assistant::run(&mut store, prototype_service(), id, &title, &classification, now_secs());
+            #[cfg(not(feature = "prototype"))]
+            match chat::HttpService::from_env() {
+                Ok(service) => assistant::run(&mut store, &service, id, &title, &classification, now_secs()),
+                Err(e) => {
+                    let _ = store.finish_work(id, store::WorkEnd::Failed, None, Some(e.kind()), now_secs());
+                }
+            }
+            let _ = app.emit("items-changed", ());
+        });
+        Ok(serde_json::json!({ "work": "working" }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The draft an assistant task made. It stays in the app: this returns it to the canvas and nowhere else.
+#[tauri::command]
+async fn assistant_task_output(id: i64) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || open_store()?.task_output(id).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// The officer's notification settings (#166).
@@ -1152,6 +1205,9 @@ pub fn run() {
             items_list,
             todo_add,
             item_act,
+            assistant_task_add,
+            assistant_task_start,
+            assistant_task_output,
             todo_repeat,
             rules_muted,
             rule_unmute,
@@ -1171,6 +1227,11 @@ pub fn run() {
             });
 
             recording::sweep_at_launch(recording::drafts_dir());
+            // A task still `working` died with the last run: failed, never started again (#171). Before the rules
+            // run, and with no UserStart, so launch can only end a task.
+            if let Ok(mut store) = open_store() {
+                let _ = store.fail_interrupted(now_secs());
+            }
 
             // The rules run on events, never a timer (#164): launch here, wake below, the rest in the commands.
             rules_soon();
