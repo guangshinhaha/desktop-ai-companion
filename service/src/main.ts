@@ -11,6 +11,7 @@ import { mockRoute } from "../../model-adapter/src/route.ts";
 import { directChat } from "./chat-adapter.ts";
 import { decodeLine, FramingError, LineSplitter } from "./framing.ts";
 import { splitProposals } from "./propose.ts";
+import { readParams, runGmailSync, SYSTEM_PROMPT, type Io } from "./gmail.ts";
 
 const DEFAULT_IDLE_MS = 300_000;
 
@@ -105,14 +106,110 @@ async function handle(line: Buffer): Promise<void> {
   }
 }
 
+// ---------------------------------------------------------------- gmail_sync: the duplex request
+// While a sync runs the shell answers its asks on stdin, so the reader below must keep reading. One request
+// runs at a time: a second `method` line while one runs is a framing error.
+
+let running = false;
+let seq = 0;
+let stopNow: (() => void) | undefined;
+let pendingStop = false;
+const waiters = new Map<number, (v: Record<string, unknown> | null) => void>();
+const ASK_TIMEOUT_MS = 60_000;
+let inputEnded = false;
+
+function ask(id: number, payload: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+  const k = ++seq;
+  // Nobody is left to answer once stdin has ended.
+  if (inputEnded) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const t = setTimeout(() => { waiters.delete(k); resolve(null); }, ASK_TIMEOUT_MS);
+    waiters.set(k, (v) => { clearTimeout(t); resolve(v); });
+    void send({ id, ask: { seq: k, ...payload } });
+  });
+}
+
+async function collect(stream: AsyncIterable<string>): Promise<string> {
+  let out = "";
+  for await (const part of stream) {
+    out += part;
+    if (out.length > 64_000) break;
+  }
+  return out;
+}
+
+function gmailIo(id: number): Io {
+  return {
+    async ask(line) {
+      const a = await ask(id, { line });
+      return a && "reply" in a ? a.reply : { ok: false, error: "timeout" };
+    },
+    async slot(fn) {
+      pendingStop = false;
+      const b = await ask(id, { model: "begin" });
+      if (!b || b.go !== true) {
+        const why = typeof b?.refused === "string" ? b.refused : "stopped";
+        return { refused: why, resumes_at: typeof b?.resumes_at === "number" ? b.resumes_at : null };
+      }
+      const ac = new AbortController();
+      stopNow = () => ac.abort();
+      if (pendingStop) ac.abort();
+      let value: string | null = null;
+      try { value = await fn(ac.signal); } catch { value = null; }
+      stopNow = undefined;
+      const e = await ask(id, { model: "end" });
+      // A reply the shell did not keep is dropped here and never read.
+      return e?.kept === true ? { kept: true, value } : { refused: "stopped" };
+    },
+    complete(text, signal) {
+      return collect(adapter.chat({ classification: "personal", messages: [{ role: "system", content: SYSTEM_PROMPT }, { role: "user", content: text }] }, signal));
+    },
+  };
+}
+
+async function handleGmail(id: number, params: unknown): Promise<void> {
+  const t0 = Date.now();
+  const ev: LogEvent = { route: adapter.routeName, classification: "personal", model: config.models[0]!, outcome: "ok", status: 200, messages: 0, requestBytes: 0, replyBytes: 0, ms: 0 };
+  try {
+    const p = readParams(params);
+    if (!p) {
+      ev.outcome = "bad_request"; ev.status = 400;
+      await send({ id, error: { kind: "bad_request" } });
+      return;
+    }
+    const result = await runGmailSync(p, gmailIo(id));
+    ev.messages = result.counts.model_calls;
+    await send({ id, result });
+    await send({ id, done: true });
+  } catch {
+    ev.outcome = "route_error"; ev.status = 500;
+    await send({ id, error: { kind: "route_failed" } });
+  } finally {
+    ev.ms = Date.now() - t0;
+    try { logEvent(ev); } catch { /* a broken log sink must not fail the request */ }
+  }
+}
+
 const idle = idleMs(process.argv.slice(2));
 let timer: NodeJS.Timeout | undefined;
 const arm = () => {
   clearTimeout(timer);
-  timer = setTimeout(() => process.exit(0), idle);
+  if (!running) timer = setTimeout(() => process.exit(0), idle);
 };
 arm();
 
+/** What a line is: an answer or stop for the running request, a gmail_sync request, or anything else. */
+function classify(line: Buffer): { kind: "answer"; seq: number; body: Record<string, unknown> } | { kind: "stop" } | { kind: "gmail"; id: number; params: unknown } | { kind: "other" } {
+  let body: unknown;
+  try { body = parseBody(decodeLine(line)); } catch { return { kind: "other" }; }
+  if (!isObject(body)) return { kind: "other" };
+  if (body.method === undefined && Number.isSafeInteger(body.answer)) return { kind: "answer", seq: body.answer as number, body };
+  if (body.method === undefined && body.id === undefined && body.stop === true && Object.keys(body).length === 1) return { kind: "stop" };
+  if (body.method === "gmail_sync" && Number.isSafeInteger(body.id)) return { kind: "gmail", id: body.id as number, params: body.params };
+  return { kind: "other" };
+}
+
+let inflight: Promise<void> | undefined;
 const splitter = new LineSplitter();
 for await (const chunk of process.stdin) {
   clearTimeout(timer);
@@ -123,7 +220,28 @@ for await (const chunk of process.stdin) {
     await fatal(null);
     break;
   }
-  for (const line of lines) await handle(line);
+  for (const line of lines) {
+    const c = classify(line);
+    if (c.kind === "answer") {
+      const w = waiters.get(c.seq);
+      if (w) { waiters.delete(c.seq); w(c.body); }
+    } else if (c.kind === "stop") {
+      pendingStop = true;
+      stopNow?.();
+    } else if (running) {
+      // One request at a time.
+      await fatal(null);
+    } else if (c.kind === "gmail") {
+      running = true;
+      inflight = handleGmail(c.id, c.params).finally(() => { running = false; inflight = undefined; arm(); });
+    } else {
+      await handle(line);
+    }
+  }
   arm();
 }
+// Stdin ended: nobody is left to answer. Let a running request finish without them, then go.
+inputEnded = true;
+for (const [k, w] of waiters) { waiters.delete(k); w(null); }
+await inflight;
 process.exit(splitter.partial ? 1 : 0);

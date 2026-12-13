@@ -22,4 +22,43 @@ A line over 1,000,000 bytes, invalid UTF-8, invalid JSON, a repeated top-level k
 gets one `{"id":null,"error":{"kind":"bad_request"}}` line, and the process exits 1. It does not try to resync;
 the shell starts a fresh process on the next turn.
 
+## Gmail follow-ups (`gmail_sync`, #174)
+
+Code: `src/gmail.ts` (the run), `src/gmail-filters.ts` (address, marking and bulk filters), wired in `src/main.ts`.
+Filters run in code, on every in-window message of a thread, before any model call; one failure drops the thread.
+The model has no tools and its reply is data: one JSON object of four keys, whose `quote` appears in the mail, or
+nothing is made. Mail text, addresses and subjects are never logged; stderr carries metadata only. The process holds
+no Google token: every Google request and every address hash goes through the shell (`ask`).
+
+Request (shell to service):
+
+```
+{"id":N,"method":"gmail_sync","params":{"connection":"c<32 hex>","self_hash":hex|null,"since":secs,"after":secs,
+  "user_domains":[...],"confirmed":bool,"only_digests":[hex]|null,
+  "threads":{"<threadId>":{"item":int,"last_internal_ms":int}},"limit":int}}
+```
+
+`since` is the read window: a message before it is never read. `after` (default `since`, never below it) only starts
+the list query. Unconfirmed runs make no model call and return a preview (up to 5 candidate texts, with digests).
+With `only_digests` set, only a previewed thread is sent.
+
+While it runs, every line to the shell carries `"id":N`; the shell answers on stdin with lines that carry no `id`:
+
+```
+{"id":N,"ask":{"seq":K,"line":<what Relay::handle takes: a Google GET, or {"hash":[addr,...]}>}}
+                                              <- {"answer":K,"reply":{"ok":true,"status":200,"body":"..."} | {"ok":true,"hashes":[hex|null,..]} | {"ok":false,"error":"..."}}
+{"id":N,"ask":{"seq":K,"model":"begin"}}      <- {"answer":K,"go":true} | {"answer":K,"refused":"stopped"|"capped"|"store","resumes_at":int|null}
+{"id":N,"ask":{"seq":K2,"model":"end"}}       <- {"answer":K2,"kept":true} | {"answer":K2,"refused":"stopped"}
+                                              <- {"stop":true}   (any time during the call: abort it; "end" is still sent)
+{"id":N,"result":{preview,proposals,notes,cursor,stopped,resumes_at,counts}}
+{"id":N,"done":true}
+```
+
+A reply the shell did not keep is dropped unread. A proposal is `{thread,message,what,owed_by:"me"|"them",due,quote,
+from_name,from_hash,internal_ms}` (`internal_ms` is the newest in-window message of the thread); a note is
+`{item,who:"you"|"them",message,internal_ms}`. At most 10 model calls and `limit` (1 to 100) threads a run. Threads are
+handled oldest first, and `cursor` is the newest time (seconds) of the last thread handled before anything was left
+waiting (the shell feeds it back as `after`). One request runs at a time: a second `method` line while one runs ends
+the process, like any framing error. Bad params give `{"id":N,"error":{"kind":"bad_request"}}` and the process goes on.
+
 Test: `npm test`.
