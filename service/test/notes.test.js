@@ -174,3 +174,42 @@ test("readReply takes the whole reply as one object", () => {
   assert.deepEqual(readReply('{"items":[]}'), []);
   assert.equal(readReply('{"items":[]} trailing'), null);
 });
+
+// ---------------------------------------------------------------- review round (adversary findings)
+
+test("a title cut inside an emoji never leaves half of it in the result", async () => {
+  const title = "a".repeat(79) + "😀rest";
+  const { r } = await run([note({ title })], { model: () => reply([item()]) });
+  const line = JSON.stringify(r);
+  assert.ok(!/\\ud[89ab][0-9a-f]{2}(?!\\ud[c-f])/i.test(line), line);
+  assert.equal(r.sources.length, 1);
+  assert.ok([...r.sources[0].title].length <= 80);
+});
+
+test("loose forms of a marking or an address are dropped too", async () => {
+  for (const text of ["_Confidential_ plan", "RESTRICTED_INTERNAL", "S E C R E T", "Official/Closed", "Official: Closed"]) await dropped(note({ text }), "marking");
+  for (const text of ["boss@\nmof.gov.sg", "boss@**mof.gov.sg**", "boss@<b>mof.gov.sg</b>", "boss@mof。gov。sg", "boss%40mof.gov.sg"]) await dropped(note({ text }), "address");
+});
+
+test("an ordinary note with a secretary in it is not dropped", async () => {
+  const { r } = await run([note({ text: "The secretary will send the budget by Friday. Priya will send the budget by Friday." })], { model: () => reply([]) });
+  assert.equal(r.counts.dropped.marking, 0);
+});
+
+test("an address in the title drops the note", async () => {
+  await dropped(note({ title: "1:1 with priya@example.com" }), "address");
+});
+
+test("a model call that gave no reply leaves the note unread", async () => {
+  const { r } = await run([note()], { model: () => null });
+  assert.equal(r.seen.length, 0);
+  assert.equal(r.cursor_ms, null);
+  assert.equal(r.counts.rejected, 1);
+});
+
+test("an owner is a whole word in the note, not a piece of another word", async () => {
+  const { r } = await run([note({ text: "This is important. Priya will send the budget by Friday." })], { model: () => reply([item({ who: "Tan" })]) });
+  assert.equal(r.proposals.length, 0);
+  const one = await run([note()], { model: () => reply([item({ who: "a" })]) });
+  assert.equal(one.r.proposals.length, 0);
+});

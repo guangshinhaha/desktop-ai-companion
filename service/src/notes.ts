@@ -96,6 +96,9 @@ async function shell(io: Io, connection: string, body: Record<string, unknown>):
 }
 
 const clean = (s: string): string => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").replace(/\s+/g, " ").trim();
+/** At most `n` whole characters: never half of an emoji, which would leave a lone surrogate the shell cannot read. */
+const cut = (s: string, n: number): string => [...s.toWellFormed()].slice(0, n).join("");
+const wholeWord = (body: string, w: string): boolean => w.length >= 2 && new RegExp(`(?<![\\p{L}\\p{N}])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "u").test(body);
 const collapse = (s: string): string => s.replace(/\s+/g, " ").trim();
 const digestOf = (text: string): string => createHash("sha256").update(text).digest("hex");
 
@@ -110,7 +113,7 @@ function readNote(v: unknown, id: string): Note | null {
     if (!isObj(a) || typeof a.name !== "string" || typeof a.email !== "string") return null;
     people.push(a.name, a.email);
   }
-  return { id, title: v.title.slice(0, 300), at: v.at, text: v.text, people };
+  return { id, title: cut(v.title, 300), at: v.at, text: v.text, people };
 }
 
 /** The exact text a model would be sent for a note: the title, the date and the note. No address. */
@@ -201,6 +204,7 @@ export async function runNotesSync(p: Params, io: Io): Promise<Result> {
       const why = n === null ? "marking" : textDrop([n.title, n.text, ...n.people], p.user_domains);
       if (why) { dropped[why]++; previewDropped[why]++; handled(h); result.seen.push({ note: h.id, at: h.at }); continue; }
       const note = n!;
+      if (/[^\s@]@[^\s@]/.test(note.title.normalize("NFKC"))) { dropped.address++; previewDropped.address++; handled(h); result.seen.push({ note: h.id, at: h.at }); continue; }
       const text = renderNote(note);
       const digest = digestOf(text);
       kept++;
@@ -220,7 +224,9 @@ export async function runNotesSync(p: Params, io: Io): Promise<Result> {
         break;
       }
       result.counts.model_calls++;
-      const items = typeof got.value === "string" ? readReply(got.value) : null;
+      // The call itself failed (no reply at all): leave the note unread so a later sync tries it again.
+      if (typeof got.value !== "string") { result.counts.rejected++; blocked = true; continue; }
+      const items = readReply(got.value);
       handled(h);
       result.seen.push({ note: h.id, at: h.at });
       if (!items) { result.counts.rejected++; continue; }
@@ -229,12 +235,12 @@ export async function runNotesSync(p: Params, io: Io): Promise<Result> {
       for (const it of items) {
         const norm = collapse(it.quote);
         // A one-letter quote is in every note: it proves nothing. A named owner must be named in the note.
-        const ok = norm.length >= MIN_QUOTE && it.what !== "" && collapse(note.text).includes(norm) && (it.owed_by === "me" || it.who === null || body.includes(it.who.toLowerCase()));
+        const ok = norm.length >= MIN_QUOTE && it.what !== "" && collapse(note.text).includes(norm) && (it.owed_by === "me" || it.who === null || wholeWord(body, it.who.toLowerCase()));
         if (!ok) { result.counts.rejected++; continue; }
         result.proposals.push({ note: h.id, what: it.what, owed_by: it.owed_by, who: it.owed_by === "me" ? null : it.who, due: it.due, quote: norm });
         made++;
       }
-      if (made > 0) result.sources.push({ note: h.id, title: clean(note.title).slice(0, TITLE_MAX), at: h.at });
+      if (made > 0) result.sources.push({ note: h.id, title: cut(clean(note.title), TITLE_MAX), at: h.at });
     }
   } catch (e) {
     if (e instanceof SourceError) result.stopped = `source:${e.kind}`;
