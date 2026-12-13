@@ -32,9 +32,10 @@ class Node {
 const all = (n) => [n, ...n.children.flatMap(all)];
 const tick = () => new Promise((r) => setImmediate(r));
 
-async function setup(rows, { act, list, muted, repeat, focus, notify, status, notifySet } = {}) {
+async function setup(rows, { act, list, muted, repeat, focus, notify, status, notifySet, main, view: connView, connect, pause, disconnect } = {}) {
   const box = new Node("section");
-  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], unmute: [], notifySet: [], scrolled: [] };
+  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], unmute: [], notifySet: [], scrolled: [], connections: 0, connect: [], pause: [], disconnect: [] };
+  let connState = connView || { paused: false, connections: [] };
   const settings = notify || { hide_names: false, quiet_from: 1320, quiet_to: 480 };
   const api = {
     expand: () => { calls.expand++; },
@@ -45,9 +46,15 @@ async function setup(rows, { act, list, muted, repeat, focus, notify, status, no
     notifyGet: async () => settings,
     notifyStatus: async () => status || "on",
     notifySet: async (change) => { calls.notifySet.push(change); if (notifySet) return notifySet(change); return { hide_names: change.hideNames, quiet_from: change.quietFrom, quiet_to: change.quietTo }; },
+    connections: async () => { calls.connections++; return connState; },
+    connect: async (label) => { calls.connect.push(label); if (connect) return connect(label); return { enabled: label === "personal" }; },
+    pause: async (paused) => { calls.pause.push(paused); if (pause) return pause(paused); connState = { ...connState, paused }; return connState; },
+    disconnect: async (id) => { calls.disconnect.push(id); if (disconnect) return disconnect(id); connState = { ...connState, connections: connState.connections.filter((c) => c.id !== id) }; return { deleted: 1, revoked: true }; },
     act: async (id, action, until) => { calls.act.push([id, action, until]); return act ? act(id, action) : { state: { done: "done", snooze: "snoozed", dismiss: "dismissed", accept: "open", undo: "open" }[action] }; },
   };
-  const today = T.createToday({ createElement: (t) => new Node(t) }, api, { root: box, now: () => NOW, focus, scrollTo: (id) => calls.scrolled.push(id) });
+  const doc = { createElement: (t) => new Node(t) };
+  if (main) doc.body = { dataset: { window: "main" } };
+  const today = T.createToday(doc, api, { root: box, now: () => NOW, focus, scrollTo: (id) => calls.scrolled.push(id) });
   await tick();
   const nodes = () => all(box);
   const headings = () => nodes().filter((n) => n.tag === "h2").map((n) => n.textContent);
@@ -402,4 +409,144 @@ test("the time helpers round-trip and refuse anything that is not HH:MM", () => 
   assert.equal(T.toTime(null), "");
   assert.equal(T.fromTime("08:05"), 485);
   for (const bad of ["", "8:05", "24:00", "12:60", "ab:cd", null]) assert.equal(T.fromTime(bad), null, String(bad));
+});
+
+// MARK: connections (#173)
+
+const ACCOUNT = (more = {}) => ({ id: "c" + "0".repeat(31) + "1", provider: "google", address: "ana@example.com", label: "personal", enabled: true, access: "Sign-in and email address", last_sync: null, ...more });
+const TWO = () => ({ paused: false, connections: [ACCOUNT(), ACCOUNT({ id: "c" + "0".repeat(31) + "2", address: "ben@example.com", label: "work", enabled: false, last_sync: at(2026, 11, 3, 9, 30) })] });
+
+test("settings in the main window shows each account with its label, access and last sync", async () => {
+  const t = await setup([], { main: true, view: TWO() });
+  await t.view("Settings");
+  assert.ok(t.headings().includes("Connections"));
+  const ana = t.item("ana@example.com").textContent;
+  assert.ok(ana.includes("Personal") && ana.includes("Sign-in and email address") && ana.includes("Not synced yet") && ana.includes("On"), ana);
+  const ben = t.item("ben@example.com").textContent;
+  assert.ok(ben.includes("Work") && ben.includes("Last synced") && ben.includes("Off: work accounts stay off"), ben);
+});
+
+test("zero accounts says so, and still offers both connect buttons", async () => {
+  const t = await setup([], { main: true });
+  await t.view("Settings");
+  assert.ok(t.box.textContent.includes("No accounts connected"));
+  const labels = all(t.box).filter((n) => n.tag === "button").map((n) => n.textContent);
+  assert.ok(labels.includes("Connect a personal account") && labels.includes("Connect a work account"));
+  assert.ok(!labels.includes("Pause all"), "nothing to pause yet");
+});
+
+test("a long address stays in its row as text", async () => {
+  const long = "a".repeat(120) + "@" + "very-long-subdomain.".repeat(6) + "example.com";
+  const t = await setup([], { main: true, view: { paused: false, connections: [ACCOUNT({ address: long })] } });
+  await t.view("Settings");
+  assert.ok(t.item(long));
+  assert.match(fs.readFileSync(path.join(__dirname, "..", "style.css"), "utf8"), /#today \.title \{[^}]*overflow-wrap: anywhere/);
+});
+
+test("the calls use the command names and argument names Rust takes", async () => {
+  const seen = [];
+  const api = T.todayApi(async (...a) => { seen.push(a); });
+  await api.connections();
+  await api.connect("work");
+  await api.pause(true);
+  await api.disconnect("c1");
+  assert.deepEqual(seen, [["connections_view"], ["connection_add", { label: "work" }], ["connections_pause", { paused: true }], ["connection_remove", { id: "c1" }]]);
+  const rust = fs.readFileSync(path.join(__dirname, "..", "..", "src-tauri", "src", "lib.rs"), "utf8");
+  for (const name of ["connections_view", "connection_add", "connections_pause", "connection_remove"]) assert.ok(rust.includes(`async fn ${name}(`), name);
+  assert.ok(rust.includes("async fn connection_add(label: String)") && rust.includes("async fn connections_pause(paused: bool)") && rust.includes("async fn connection_remove(id: String)"));
+});
+
+test("connect asks for a label, shows what it needs, and reads the accounts again", async () => {
+  const t = await setup([], { main: true });
+  await t.view("Settings");
+  const before = t.calls.connections;
+  const press = async (label) => { all(t.box).find((n) => n.tag === "button" && n.textContent === label).click(); await tick(); await tick(); };
+  await press("Connect a work account");
+  assert.deepEqual(t.calls.connect, ["work"]);
+  assert.ok(t.calls.connections > before);
+});
+
+test("a refused connect shows the app's words and nothing from the provider", async () => {
+  const t = await setup([], { main: true, connect: async () => { throw { kind: "blocked_domain", message: "That account is not allowed here." }; } });
+  await t.view("Settings");
+  all(t.box).find((n) => n.tag === "button" && n.textContent === "Connect a personal account").click();
+  await tick(); await tick();
+  assert.ok(t.box.textContent.includes("That account is not allowed here."));
+  const odd = await setup([], { main: true, connect: async () => { throw "raw provider text"; } });
+  await odd.view("Settings");
+  all(odd.box).find((n) => n.tag === "button" && n.textContent === "Connect a personal account").click();
+  await tick(); await tick();
+  assert.ok(odd.box.textContent.includes("Could not connect that account.") && !odd.box.textContent.includes("raw provider text"));
+});
+
+test("pause all and resume all call pause and show Paused on every row", async () => {
+  const t = await setup([], { main: true, view: TWO() });
+  await t.view("Settings");
+  const press = async (label) => { all(t.box).find((n) => n.tag === "button" && n.textContent === label).click(); await tick(); };
+  await press("Pause all");
+  assert.deepEqual(t.calls.pause, [true]);
+  assert.ok(t.item("ana@example.com").textContent.includes("Paused"));
+  await press("Resume all");
+  assert.deepEqual(t.calls.pause, [true, false]);
+  assert.ok(t.item("ana@example.com").textContent.includes("On"));
+});
+
+test("disconnect needs a second press, and Cancel calls nothing", async () => {
+  const t = await setup([], { main: true, view: TWO() });
+  await t.view("Settings");
+  await t.press("ana@example.com", "Disconnect");
+  assert.deepEqual(t.calls.disconnect, [], "the first press only asks");
+  assert.ok(t.item("ana@example.com").textContent.includes("Disconnect and delete what came from this account?"));
+  await t.press("ana@example.com", "Cancel");
+  assert.deepEqual(t.calls.disconnect, []);
+  await t.press("ana@example.com", "Disconnect");
+  await t.press("ana@example.com", "Disconnect and delete");
+  assert.deepEqual(t.calls.disconnect, ["c" + "0".repeat(31) + "1"]);
+  assert.ok(!t.box.textContent.includes("ana@example.com"), "the row is gone once the accounts are read again");
+});
+
+test("while a disconnect runs the row says so and offers no Cancel", async () => {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const t = await setup([], { main: true, view: TWO(), disconnect: async () => { await held; return { deleted: 1, revoked: true }; } });
+  await t.view("Settings");
+  await t.press("ana@example.com", "Disconnect");
+  const pending = t.press("ana@example.com", "Disconnect and delete");
+  await tick();
+  const row = t.item("ana@example.com").textContent;
+  assert.ok(row.includes("Disconnecting"), row);
+  assert.ok(!row.includes("Cancel") && !row.includes("Disconnect and delete"), row);
+  assert.equal(t.calls.disconnect.length, 1);
+  release();
+  await pending;
+});
+
+test("a disconnect Google could not revoke says where to remove access", async () => {
+  const t = await setup([], { main: true, view: TWO(), disconnect: async () => ({ deleted: 2, revoked: false }) });
+  await t.view("Settings");
+  await t.press("ana@example.com", "Disconnect");
+  await t.press("ana@example.com", "Disconnect and delete");
+  assert.ok(t.box.textContent.includes("Could not reach Google. Remove access at myaccount.google.com/connections"));
+});
+
+test("the officer page shows no Connections section and makes no connection call", async () => {
+  const t = await setup([], { view: TWO() });
+  await t.view("Settings");
+  assert.ok(!t.headings().includes("Connections"));
+  assert.equal(t.calls.connections, 0);
+  assert.ok(!t.box.textContent.includes("ana@example.com"));
+});
+
+test("a connections read that fails says so, and the rest of Settings still shows", async () => {
+  const t = await setup([], { main: true });
+  const failing = await (async () => {
+    const box = new Node("section");
+    const api = { expand() {}, list: async () => [], muted: async () => [], notifyGet: async () => ({ hide_names: false, quiet_from: null, quiet_to: null }), notifyStatus: async () => "on", connections: async () => { throw new Error("no"); } };
+    T.createToday({ createElement: (x) => new Node(x), body: { dataset: { window: "main" } } }, api, { root: box, now: () => NOW });
+    await tick();
+    all(box).find((n) => n.tag === "button" && n.textContent === "Settings").click();
+    await tick(); await tick();
+    return box;
+  })();
+  assert.ok(failing.textContent.includes("Could not read the connections") && failing.textContent.includes("Hide names in notifications"));
 });
