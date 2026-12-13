@@ -1021,7 +1021,7 @@
         if (hooks.discuss) hooks.discuss(card);
         if (sidebar) sidebar.showChat();
       };
-      const today = root.CompanionToday.createToday(d, root.CompanionToday.todayApi(invoke), { root: d.getElementById("today"), focus, scrollTo, onDiscuss, ...(sidebar ? { onView: sidebar.onView } : {}), ...(panel ? { onRows: panel.rows } : {}) });
+      const today = root.CompanionToday.createToday(d, root.CompanionToday.todayApi(invoke), { root: d.getElementById("today"), focus, scrollTo, onDiscuss, classification: () => ui.select.value, ...(sidebar ? { onView: sidebar.onView } : {}), ...(panel ? { onRows: panel.rows } : {}) });
       if (sidebar) sidebar.attach(today.show);
       const boot = await bootOpts(d, invoke);
       const chat = createChat(d, tauriApi(invoke, tauri.core.Channel), ui, {
