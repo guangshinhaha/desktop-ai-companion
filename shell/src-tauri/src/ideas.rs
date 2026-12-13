@@ -44,6 +44,9 @@ pub struct Snapshot {
     /// `same_title` of every to-do series, muted or not.
     pub scheduled: Vec<String>,
     pub ideas: Vec<Existing>,
+    /// Open model-written ideas (#183). They hold slots under the same cap of [`MAX_OPEN`], so this rule
+    /// fills only what they leave.
+    pub model_open: usize,
 }
 
 /// An idea to write once per key. Its action is always `set_schedule` on `target`.
@@ -60,8 +63,10 @@ pub struct Wanted {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Desired {
     pub upserts: Vec<Wanted>,
-    /// Open ideas that no longer apply, to move to `expired`.
+    /// Open ideas to move to `expired`: ones that no longer apply, and ones over the cap.
     pub expire: Vec<i64>,
+    /// The part of `expire` that is only over the cap. The title still applies, so the history says so.
+    pub displaced: Vec<i64>,
     /// Expired cards to offer again: the to-do was done before the officer acted, which is not a decline.
     pub reopen: Vec<i64>,
 }
@@ -109,6 +114,7 @@ pub fn idea_repeat(snapshot: &Snapshot, now: i64) -> Desired {
         .collect();
     qualifying.sort_by(|a, b| (a.1.first, &a.1.key).cmp(&(b.1.first, &b.1.key)));
 
+    let room = MAX_OPEN.saturating_sub(snapshot.model_open);
     let known: HashMap<&str, &Existing> = snapshot.ideas.iter().map(|i| (i.key.as_str(), i)).collect();
     let mut desired = Desired::default();
     let mut kept: HashSet<&str> = HashSet::new();
@@ -125,7 +131,7 @@ pub fn idea_repeat(snapshot: &Snapshot, now: i64) -> Desired {
     // Cards already live keep their slots first, oldest title first. Whatever is over the cap expires,
     // so the cap holds even when an Undo has brought a closed card back.
     for (_, g) in &qualifying {
-        if known.get(g.key.as_str()).is_some_and(|i| live(i.state)) && kept.len() < MAX_OPEN {
+        if known.get(g.key.as_str()).is_some_and(|i| live(i.state)) && kept.len() < room {
             kept.insert(g.key.as_str());
             want(g, &mut desired);
         }
@@ -133,7 +139,7 @@ pub fn idea_repeat(snapshot: &Snapshot, now: i64) -> Desired {
     // Then new titles, and expired cards (the officer never declined those), fill what is left.
     // Dismissed and done cards stay closed.
     for (_, g) in &qualifying {
-        if kept.len() >= MAX_OPEN {
+        if kept.len() >= room {
             break;
         }
         let open_to_offer = match known.get(g.key.as_str()) {
@@ -148,10 +154,15 @@ pub fn idea_repeat(snapshot: &Snapshot, now: i64) -> Desired {
             want(g, &mut desired);
         }
     }
+    let applies: HashSet<&str> = qualifying.iter().map(|(_, g)| g.key.as_str()).collect();
     for idea in snapshot.ideas.iter().filter(|i| live(i.state) && !kept.contains(i.key.as_str())) {
         desired.expire.push(idea.id);
+        if applies.contains(idea.key.as_str()) {
+            desired.displaced.push(idea.id);
+        }
     }
     desired.reopen.sort_unstable();
     desired.expire.sort_unstable();
+    desired.displaced.sort_unstable();
     desired
 }

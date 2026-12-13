@@ -16,6 +16,7 @@ pub mod executor;
 #[cfg(feature = "prototype")]
 pub mod feed;
 pub mod extract;
+pub mod idea_model;
 pub mod ideas;
 pub mod listrun;
 pub mod progress;
