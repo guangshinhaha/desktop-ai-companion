@@ -346,6 +346,16 @@
       return li;
     }
 
+    // What the stop switch and the daily cap on background model calls mean right now (#175).
+    function limits() {
+      const b = conns && conns.background;
+      if (!b) return null;
+      let text = `Background model calls today: ${b.used} of ${b.cap}.`;
+      if (b.stopped) text = "Background work is stopped. Nothing syncs and no model call is made until you resume.";
+      else if (b.waiting) text = `Today's ${b.cap} background model calls are used. Extraction waits until ${D.format(b.resumes_at, now())}.`;
+      return el("p", text, { class: "facts", role: "status", "data-role": "limits" });
+    }
+
     function connections() {
       if (!mainWindow()) return [];
       const body = [el("h2", "Connections")];
@@ -368,6 +378,8 @@
       if (conns.connections.length) kids.push(button(conns.paused ? "Resume all" : "Pause all", () => pause(!conns.paused)));
       row.replaceChildren(...kids);
       body.push(row);
+      const lim = limits();
+      if (lim) body.push(lim);
       return body;
     }
 

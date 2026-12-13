@@ -283,7 +283,7 @@ The filter is a guard, not a guarantee. Forwarded or pasted work text with no ad
 
 **Later.** Corporate mail and calendar use the same interface with their own route and clearance. Agency systems with APIs come through the MCP gateway. A wallet or payment connector is out of scope.
 
-**Limits.** From M2, model calls made during sync have a daily cap, and one switch stops all background work. Extraction over the cap waits, and settings says so.
+**Limits.** From M2, model calls made during sync have a daily cap, and one switch stops all background work. Extraction over the cap waits, and settings says so. The cap is 40 calls a Singapore day, a constant in the shell (`DAILY_SYNC_CAP`) that nothing at run time raises. The one switch is "Pause all" (#173): it also stops background model calls. Every background call goes through `background::Gate`, which checks the switch and the cap in one store transaction before the call, counts the call whether or not it succeeds, and throws away a reply that comes back after the switch was thrown. A store that cannot be read refuses. Chat is the officer's own turn and is not counted.
 
 **Settings** lists every connection, its label, the access granted and the last sync, with "pause all" and "disconnect and delete". Disconnecting deletes the derived items here and changes nothing in the provider. Connecting, disconnecting and each approved or confirmed change to a connected system are audit events (`connector_connected`, `connector_refused`, `connectors_paused`, `connectors_resumed`, `connector_removed`, `external_change_approved`). The store's event list holds the first five; `external_change_approved` comes with two-way Google Tasks (#178).
 
