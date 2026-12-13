@@ -5,6 +5,8 @@
 #
 #   scripts/bundle-app.sh              the officer build: ~/Applications/Companion.app
 #   scripts/bundle-app.sh --prototype  the prototype build: ~/Applications/Companion Prototype.app
+#   scripts/bundle-app.sh --own-key    the prototype with the user's own model key (#168): the same app and
+#                                      identifier as --prototype, so it replaces that bundle
 #
 # The two builds have different bundle identifiers, so their reminders never touch each other. The
 # signature is plain ad hoc with the identifier set: fine while the data is made up. A rebuild leaves the
@@ -23,11 +25,17 @@ case "${1:-}" in
     id="sg.gov.tech.grl.companion.prototype"
     name="Companion Prototype"
     ;;
-  *) echo "usage: scripts/bundle-app.sh [--prototype]" >&2; exit 2 ;;
+  --own-key)
+    features=(--features own-key)
+    id="sg.gov.tech.grl.companion.prototype"
+    name="Companion Prototype"
+    ;;
+  *) echo "usage: scripts/bundle-app.sh [--prototype|--own-key]" >&2; exit 2 ;;
 esac
 
-# The prototype runs service/ from the Node it was built with (CLAUDE.md, Commands).
-if [ "${1:-}" = "--prototype" ] && command -v node >/dev/null; then
+# The prototype runs service/ from the Node it was built with (CLAUDE.md, Commands). The fallback path does not
+# exist on every Mac, so the own-key build always sets it.
+if { [ "${1:-}" = "--prototype" ] || [ "${1:-}" = "--own-key" ]; } && command -v node >/dev/null; then
   export COMPANION_NODE="${COMPANION_NODE:-$(node -p process.execPath)}"
 fi
 (cd "$root/shell/src-tauri" && cargo build --release ${features[@]+"${features[@]}"})
