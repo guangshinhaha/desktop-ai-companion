@@ -15,6 +15,8 @@ mod connections;
 mod ideas;
 #[cfg(feature = "prototype")]
 mod gmail;
+#[cfg(feature = "prototype")]
+mod calendar;
 mod items;
 #[cfg(feature = "prototype")]
 mod feed;
@@ -31,6 +33,8 @@ pub use items::*;
 pub use limits::{Spend, DAILY_SYNC_CAP};
 #[cfg(feature = "prototype")]
 pub use gmail::{dedupe_key as gmail_dedupe_key, Applied, FollowUp, GmailState, ThreadNote, KNOWN_THREADS, RULE as GMAIL_RULE};
+#[cfg(feature = "prototype")]
+pub use calendar::{CalendarEvent, Meeting, Related, MAX_EVENTS as CALENDAR_MAX_EVENTS, MAX_PEOPLE as CALENDAR_MAX_PEOPLE, WINDOW_SECS as CALENDAR_WINDOW_SECS};
 #[cfg(feature = "prototype")]
 pub use connections::{access_words, valid_connection_id, Connection as Account, Label};
 #[cfg(feature = "prototype")]
@@ -399,6 +403,8 @@ impl Store {
         store.migrate_feed()?;
         #[cfg(feature = "prototype")]
         store.migrate_gmail()?;
+        #[cfg(feature = "prototype")]
+        store.migrate_calendar()?;
         drop(lock);
         Ok(store)
     }

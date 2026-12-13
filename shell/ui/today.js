@@ -83,7 +83,9 @@
       taskOutput: (id) => invoke("assistant_task_output", { id }),
       // The prototype's main window only (#173): the officer page never calls these.
       connections: () => invoke("connections_view"),
-      connect: (label, mail) => invoke("connection_add", { label, mail }),
+      connect: (label, mail, calendar) => invoke("connection_add", { label, mail, calendar }),
+      calendarRefresh: (id, manual) => invoke("calendar_refresh", { id, manual }),
+      calendarMeetings: () => invoke("calendar_meetings"),
       mailRefresh: (id) => invoke("gmail_refresh", { id }),
       mailConfirm: (id) => invoke("gmail_confirm", { id }),
       mailCancel: (id) => invoke("gmail_cancel", { id }),
@@ -115,6 +117,10 @@
     let connectProblem = "";
     let removeNote = "";
     let mailOn = false; // the "read mail" box beside the connect buttons
+    let calendarOn = false; // the "read calendar" box beside it (#176)
+    let meetings = null; // [{ start, end, title, related: [{ id, title }] }] for the next two days, or null until read
+    let calendarNote = ""; // how the last "Check calendar now" ended, in plain words
+    let calendarOpened = false; // the page's own refresh when it opens runs once
     const mail = new Map(); // connection id -> { busy, preview: {texts, kept, dropped}, note, problem } (#174)
     let rows = null; // null until the list has been read
     let muted = []; // the series the officer has muted (#164), read with the list
@@ -188,6 +194,48 @@
       if (!mainWindow()) return;
       try { conns = await api.connections(); } catch (e) { conns = null; }
       connsRead = true;
+    }
+
+    /** The meetings the shell already holds. Nothing is fetched and no model is asked. */
+    async function loadMeetings() {
+      if (!mainWindow()) return;
+      try { meetings = (await api.calendarMeetings()) || []; } catch (e) { meetings = null; }
+    }
+
+    /** When the page opens, each calendar that is on is read once (the shell skips one read within five minutes). */
+    async function openCalendars() {
+      // No answer from the shell about meetings (an older page, a stub) means there is no calendar to open.
+      if (!mainWindow() || calendarOpened || meetings === null) return;
+      calendarOpened = true;
+      await loadConns();
+      const on = conns && !conns.paused ? conns.connections.filter((c) => c.calendar && c.enabled) : [];
+      for (const c of on) {
+        try { await api.calendarRefresh(c.id, false); } catch (e) { /* the meetings already kept stay */ }
+      }
+      if (on.length) { await loadMeetings(); draw(); }
+    }
+
+    async function checkCalendar(c) {
+      if (busy.has(`calendar:${c.id}`)) return;
+      busy.add(`calendar:${c.id}`);
+      calendarNote = "Checking the calendar…";
+      draw();
+      try {
+        const r = await api.calendarRefresh(c.id, true);
+        if (r && r.status === "skipped") calendarNote = "Checked a moment ago.";
+        else {
+          const dropped = r && r.dropped_address ? `, ${r.dropped_address} left out for work or school addresses` : "";
+          const cut = r && r.cut_off ? ". The calendar has more than one check reads" : "";
+          calendarNote = `${(r && r.kept) || 0} meeting${r && r.kept === 1 ? "" : "s"} in the next two days${dropped}${cut}.`;
+        }
+        await loadConns();
+      } catch (e) {
+        calendarNote = e && typeof e.message === "string" ? e.message : "Could not check the calendar right now.";
+      } finally {
+        busy.delete(`calendar:${c.id}`);
+      }
+      await loadMeetings();
+      draw();
     }
 
     function dropText(d) {
@@ -264,7 +312,7 @@
       removeNote = "";
       draw();
       try {
-        await api.connect(label, mailOn);
+        await api.connect(label, mailOn, calendarOn);
       } catch (e) {
         connectProblem = e && typeof e.message === "string" ? e.message : "Could not connect that account.";
       }
@@ -527,6 +575,7 @@
       } else {
         const kids = [];
         if (c.mail && c.enabled && !conns.paused) kids.push(button("Check mail now", () => checkMail(c), { "aria-label": `Check mail now: ${c.address}` }));
+        if (c.calendar && c.enabled && !conns.paused) kids.push(button("Check calendar now", () => checkCalendar(c), { "aria-label": `Check calendar now: ${c.address}` }));
         kids.push(button("Disconnect", () => { confirming = c.id; draw(); }, { "aria-label": `Disconnect: ${c.address}` }));
         steps.replaceChildren(...kids);
       }
@@ -566,6 +615,13 @@
       const mailRow = el("div", "", { class: "setting" });
       mailRow.replaceChildren(mailBox, el("label", "Also read this account's mail for follow-ups (read-only, nothing is sent or changed)", { for: "connect-mail" }));
       body.push(mailRow);
+      const calBox = el("input", "", { type: "checkbox", id: "connect-calendar" });
+      calBox.checked = calendarOn;
+      calBox.addEventListener("change", () => { calendarOn = calBox.checked; });
+      const calRow = el("div", "", { class: "setting" });
+      calRow.replaceChildren(calBox, el("label", "Also read this account's calendar for the next two days (read-only, no model is asked)", { for: "connect-calendar" }));
+      body.push(calRow);
+      if (calendarNote) body.push(el("p", calendarNote, { class: "facts", role: "status" }));
       const row = el("div", "", { class: "setting" });
       const kids = [
         button("Connect a personal account", () => connect("personal"), connecting ? { disabled: "disabled" } : {}),
@@ -772,6 +828,22 @@
       return body;
     }
 
+    /** The next two days' meetings, each with the open items that involve someone at it (#176). */
+    function meetingsBlock() {
+      if (!mainWindow() || !meetings || !meetings.length) return [];
+      const list = el("ul", "", { "data-role": "meetings" });
+      list.replaceChildren(...meetings.map((m) => {
+        const words = el("div", "", { class: "words" });
+        const kids = [el("p", m.title, { class: "title" }), el("p", D.format(m.start, now()), { class: "facts" })];
+        for (const r of m.related || []) kids.push(el("p", `Open: ${r.title}`, { class: "facts", "data-role": "related" }));
+        words.replaceChildren(...kids);
+        const li = el("li", "", { "data-kind": "meeting" });
+        li.replaceChildren(words);
+        return li;
+      }));
+      return [el("h2", "Meetings"), list];
+    }
+
     function group(g) {
       const list = el("ul");
       list.replaceChildren(...g.rows.map(item));
@@ -846,6 +918,7 @@
         body.push(...muted.map(mutedLine));
         const shown = view === "today" ? groups(rows, now()) : sections(rows).filter((s) => s.title !== "Closed" || s.rows.length);
         if (view === "today" && !shown.length) body.push(el("p", EMPTY, { class: "empty" }));
+        if (view === "today") body.push(...meetingsBlock());
         if (view === "tasks") body.push(taskForm());
         body.push(...shown.flatMap(group));
       }
@@ -862,6 +935,7 @@
     api.expand();
     draw();
     refresh();
+    loadMeetings().then(() => { if (meetings && meetings.length) draw(); }).then(openCalendars);
     return {
       refresh: () => refresh(),
       show,

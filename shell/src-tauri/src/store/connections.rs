@@ -279,6 +279,7 @@ impl Store {
             tx.execute("DELETE FROM notifications WHERE item = ?1", [item])?;
         }
         Store::forget_gmail_in(&tx, id)?;
+        Store::forget_calendar_in(&tx, id)?;
         tx.execute("DELETE FROM connections WHERE id = ?1", [id])?;
         audit(&tx, now, "connector_removed", serde_json::json!({ "connection": id, "provider": "google", "items": derived.len(), "revoked": revoked }))?;
         tx.commit()?;
@@ -297,6 +298,7 @@ impl Store {
                     "id": c.id, "provider": c.provider, "address": c.address, "label": c.label.as_str(),
                     "enabled": c.enabled, "access": access_words(&c.scopes), "last_sync": c.last_sync,
                     "mail": c.scopes.split_whitespace().any(|s| s == "https://www.googleapis.com/auth/gmail.readonly"),
+                    "calendar": c.scopes.split_whitespace().any(|s| s == "https://www.googleapis.com/auth/calendar.events.readonly"),
                 })
             })
             .collect();

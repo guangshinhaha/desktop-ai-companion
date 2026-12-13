@@ -8,6 +8,8 @@ pub mod oauth;
 #[cfg(not(feature = "no-keychain"))]
 pub mod gmail;
 #[cfg(not(feature = "no-keychain"))]
+pub mod calendar;
+#[cfg(not(feature = "no-keychain"))]
 pub mod relay;
 pub mod vault;
 
@@ -65,6 +67,26 @@ pub const GMAIL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.readonly";
 
 /// What a sign-in with mail turned on asks for.
 pub const MAIL_SIGN_IN_SCOPES: &str = "openid email https://www.googleapis.com/auth/gmail.readonly";
+
+/// Read-only calendar events, for the meetings view (#176). Asked for only when the user turns the calendar on.
+pub const CALENDAR_SCOPE: &str = "https://www.googleapis.com/auth/calendar.events.readonly";
+
+/// What a sign-in with the calendar turned on asks for.
+pub const CALENDAR_SIGN_IN_SCOPES: &str = "openid email https://www.googleapis.com/auth/calendar.events.readonly";
+
+/// What a sign-in with both turned on asks for.
+pub const MAIL_CALENDAR_SIGN_IN_SCOPES: &str =
+    "openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.events.readonly";
+
+/// The scope set for what the user turned on. Only these four strings exist, so the page cannot name a scope.
+pub fn sign_in_scopes(mail: bool, calendar: bool) -> &'static str {
+    match (mail, calendar) {
+        (false, false) => SIGN_IN_SCOPES,
+        (true, false) => MAIL_SIGN_IN_SCOPES,
+        (false, true) => CALENDAR_SIGN_IN_SCOPES,
+        (true, true) => MAIL_CALENDAR_SIGN_IN_SCOPES,
+    }
+}
 
 /// Why a sign-in or disconnect did not finish. Words only: never a provider's reply, an address or a token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
