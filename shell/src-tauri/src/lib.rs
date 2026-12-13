@@ -11,6 +11,7 @@ pub mod chat;
 pub mod csv;
 pub mod executor;
 pub mod extract;
+pub mod ideas;
 pub mod listrun;
 pub mod progress;
 pub mod quick;
@@ -597,6 +598,20 @@ async fn todo_repeat(id: i64, every: String) -> Result<(), String> {
     let every = rules::Every::parse(&every).ok_or("not a repeat")?;
     tauri::async_runtime::spawn_blocking(move || {
         open_store()?.set_schedule(id, every, &rules::LocalZone, now_secs()).map_err(|e| e.to_string())?;
+        rules::run_now();
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The officer confirmed a "make it repeat" idea card, `weekly` or `monthly` (#182). The idea's to-do
+/// becomes a series and the card closes in one step; nothing repeats until this is called.
+#[tauri::command]
+async fn idea_repeat(id: i64, every: String) -> Result<(), String> {
+    let every = rules::Every::parse(&every).ok_or("not a repeat")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        open_store()?.accept_repeat_idea(id, every, &rules::LocalZone, now_secs()).map_err(|e| e.to_string())?;
         rules::run_now();
         Ok(())
     })
@@ -1431,6 +1446,7 @@ pub fn run() {
             todo_add,
             item_act,
             todo_repeat,
+            idea_repeat,
             rules_muted,
             rule_unmute,
             notify_settings_get,
