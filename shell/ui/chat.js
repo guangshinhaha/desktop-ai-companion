@@ -31,6 +31,14 @@
     secret: "Secret",
   };
   const PROTOTYPE_NOTICE = "Prototype: use made-up data only.";
+  // What a dropped file answers when it cannot go ahead (#286). A drop is never met with silence.
+  const WAIT_DROP = "Wait until I have finished, then drop the file again.";
+  const WAIT_LEVEL = "Wait until I have finished. Your choice is kept, and the waiting document goes then.";
+  const WAIT_ASK = "Wait until I have finished. Your message is still here.";
+  const DOC_HELD = "The waiting document has not gone. Choose a level again, or drop it again, to send it.";
+  const NO_PATHS = "I could not read what you dropped. Drop a .docx, .pdf or .txt file.";
+  const ONE_AT_A_TIME = "Drop one document at a time.";
+  const NO_LISTEN = "Dropping files does not work in this window right now.";
 
   /** Fill the classification select with the build's levels and show or hide the prototype notice. Nothing is pre-selected. */
   function applyProfile(doc, ui, info) {
@@ -70,6 +78,10 @@
     let turns = []; // what the officer sees: { role, text }
     let pendingDoc = null; // a dropped document not yet sent
     let busy = false;
+    let levelDeferred = false; // a level was chosen while something ran and a document waited: send it when that ends
+    let sendingDoc = false; // the waiting document is the one being sent now
+    let kept = null; // the line the last turn put back, so a document that goes right after it does not wipe it (#286)
+    let note = null; // a line to put back when what is running ends, which would otherwise wipe it (#286)
     let opened = false;
     let flow = null; // a question the companion has asked and is waiting on (task offer, inputs, learn)
     let officer = null; // who approves steps in a run; asked once, kept in memory only
@@ -223,6 +235,51 @@
       return ui.select.value;
     }
 
+    /** A refusal that has to outlast what is running. It joins the line already showing, and `settleNote` puts it back. */
+    function refuse(text) {
+      note = text;
+      const now = ui.status.textContent;
+      say(now.includes(text) ? now : now ? `${now} ${text}` : text, true);
+    }
+
+    /** Nothing is running any more, so a line that said to wait goes: from the status and from the note. */
+    function clearNote() {
+      if (!note) return;
+      const text = note;
+      note = null;
+      const rest = ui.status.textContent.replace(text, "").trim();
+      say(rest, rest !== "" && ui.status.getAttribute ? ui.status.getAttribute("role") === "alert" : false);
+    }
+
+    function settleNote() {
+      if (!note) return;
+      const text = note;
+      note = null;
+      kept = text;
+      const now = ui.status.textContent;
+      if (!now.includes(text)) say(now ? `${now} ${text}` : text, true);
+    }
+
+    /** Puts back a line a following turn wiped. */
+    function restoreNote(text) {
+      if (!text) return;
+      const now = ui.status.textContent;
+      if (!now.includes(text)) say(now ? `${now} ${text}` : text, true);
+    }
+
+    /** What ran has ended. A document that waited for the level the officer chose meanwhile goes now, at that level. */
+    async function resumeDoc(ok = true) {
+      const keep = kept;
+      if (!levelDeferred) return;
+      levelDeferred = false;
+      if (!pendingDoc || !classification()) return;
+      if (ok) { await sendDoc(); restoreNote(keep); return; }
+      // What ran failed. Its error stays on screen; the document does not go over it.
+      note = null;
+      const rest = ui.status.textContent.replace(WAIT_LEVEL, "").trim();
+      say(rest ? `${rest} ${DOC_HELD}` : DOC_HELD, true);
+    }
+
     // One turn. `label` is what the officer sees for their side; `content` is what is sent.
     async function turn(content, label) {
       if (busy) return false;
@@ -231,6 +288,7 @@
         return false;
       }
       busy = true;
+      kept = null;
       state("working");
       say("");
       const shown = turns.length;
@@ -261,8 +319,10 @@
         flushBriefing();
         draw();
         say((r.error && r.error.message) || "Could not send that. Your text is still here. Try again.", true);
+        settleNote();
         return false;
       }
+      settleNote();
       messages = [...outgoing, { role: "assistant", content: reply.text }];
       flushBriefing();
       // The reply suggested a to-do (#170). It is already in the list as a proposal; the officer accepts it
@@ -292,6 +352,13 @@
       return ok;
     }
 
+    /** A chat turn that stands on its own: the waiting document goes after it, once its own request is recorded. */
+    async function chatAndResume(text) {
+      const ok = await chatPath(text);
+      await resumeDoc(ok);
+      return ok;
+    }
+
     function offerTask(task, explicit, text) {
       flow = { kind: "offer_task", task, explicit, text };
       lastRequest = { path: "task", task: task.name, started: false };
@@ -317,6 +384,7 @@
       const inputs = {};
       task.inputs.forEach((inp, i) => { inputs[inp.name] = values[i]; });
       busy = true;
+      kept = null; // a line an earlier turn put back is not this run's
       state("working");
       let r;
       try {
@@ -325,16 +393,18 @@
         r = { ok: false, message: "The task could not be started." };
       }
       busy = false;
+      clearNote();
       state(r.ok ? "ready" : "error");
       flushBriefing();
       // A run can fail after it started. That is never "did not run": the officer might redo a step (#148).
       const unfinished = !r.ok && r.started === true;
       lastRequest.started = !!r.ok || unfinished;
       lastRequest.outcome = r.ok ? r.outcome || "done" : unfinished ? "did not finish" : "not started";
-      const note = r.ok && typeof r.verification_note === "string" ? ` ${r.verification_note}` : "";
+      const extra = r.ok && typeof r.verification_note === "string" ? ` ${r.verification_note}` : "";
       const failed = unfinished ? `The run did not finish. ${CHECK_APP} Reason: ${r.message}` : r.message || "The task could not be started.";
-      turns.push({ role: "assistant", text: (r.ok ? `Finished with outcome: ${lastRequest.outcome}.` : failed) + note });
+      turns.push({ role: "assistant", text: (r.ok ? `Finished with outcome: ${lastRequest.outcome}.` : failed) + extra });
       draw();
+      await resumeDoc(r.ok);
     }
 
     // Asks for the officer's name if it is not known, then each input in turn. Nothing is defaulted
@@ -376,7 +446,7 @@
         if (R.isNo(text)) {
           flow = null;
           if (f.explicit) { lastRequest.outcome = "declined"; local(text, "OK. I did not run it."); return true; }
-          return chatPath(f.text); // only mentioned the task: it was a chat after all
+          return chatAndResume(f.text); // only mentioned the task: it was a chat after all
         }
         flow = null;
         return ask(text); // something else: a new request
@@ -387,7 +457,7 @@
           local(text, "Which app will you do it in? Give its bundle id, for example com.apple.TextEdit. Say cancel to stop.");
           return true;
         }
-        if (R.isNo(text)) { flow = null; return chatPath(f.text); }
+        if (R.isNo(text)) { flow = null; return chatAndResume(f.text); }
         flow = null;
         return ask(text);
       }
@@ -470,6 +540,7 @@
       const ok = await turn(typed, typed);
       if (ok) lastRequest = chatRequest(true);
       else { flow = f; draw(); }
+      await resumeDoc(ok);
       return ok;
     }
 
@@ -485,21 +556,26 @@
         return false;
       }
       busy = true;
+      kept = null; // a line an earlier turn put back is not this run's
       say("");
       let r;
       try {
         r = await api.todoAdd({ title, dueAt: f.due, classification: classification(), allowDuplicate });
       } catch (e) {
         busy = false;
+        clearNote();
         flushBriefing();
         say("Could not add that. Try again.", true);
+        await resumeDoc(false);
         return false;
       }
       busy = false;
+      clearNote();
       flushBriefing();
       if (r.duplicate) {
         flow = { kind: "todo_duplicate", title, due: f.due, dated: true };
         reply("You already have this.");
+        await resumeDoc();
         return true;
       }
       flow = null;
@@ -507,6 +583,7 @@
       lastRequest = { path: "todo", state: "added", date };
       reply(`Added: ${title}, ${date || "no date"}.`);
       if (opts.onTodoAdded) opts.onTodoAdded();
+      await resumeDoc();
       return true;
     }
 
@@ -638,6 +715,7 @@
       if (R.isWhatDidYouDo(text)) { clear(); local(text, whatDidYouDo()); return true; }
       let tasks = [];
       try { tasks = (await api.tasks()) || []; } catch (e) { tasks = []; }
+      if (busy) { refuse(WAIT_ASK); return false; } // a file was dropped while the lookup ran; the typed text stays
       const r = R.route(text, tasks, now());
       if (r.path === "todo") { clear(); startTodo(r.todo, text); return true; }
       if (r.path === "task") { clear(); offerTask(r.task, r.explicit, text); return true; }
@@ -656,14 +734,26 @@
       }
       const ok = await chatPath(text);
       if (ok) clear();
+      await resumeDoc(ok);
       return ok;
     }
 
     async function sendDoc() {
       if (!pendingDoc) return false;
       const d = pendingDoc;
-      const ok = await turn(SUMMARY_PROMPT(d.name, d.text), `Summarise: ${d.name}`);
-      if (ok) pendingDoc = null;
+      sendingDoc = true;
+      let ok;
+      try {
+        ok = await turn(SUMMARY_PROMPT(d.name, d.text), `Summarise: ${d.name}`);
+      } finally {
+        sendingDoc = false;
+      }
+      if (ok) {
+        pendingDoc = null;
+        levelDeferred = false;
+      } else {
+        await resumeDoc(false); // a level chosen while it was sent is kept; the line says how to send it
+      }
       return ok;
     }
 
@@ -689,21 +779,46 @@
       sendDoc,
       /** A file dropped on the canvas. Extraction happens on this machine; then a summary is asked for. */
       async drop(paths) {
-        if (busy || !paths || !paths.length) return false;
-        if (paths.length > 1) say("Drop one document at a time.", true);
-        const r = await api.attach(paths[0]);
-        if (!r.ok) {
-          say(r.message, true);
+        if (busy) { refuse(WAIT_DROP); return false; }
+        if (!paths || !paths.length) { say(NO_PATHS, true); return false; }
+        if (paths.length > 1) { say(ONE_AT_A_TIME, true); return false; }
+        pendingDoc = null; // a new drop replaces a document still waiting for a level
+        levelDeferred = false;
+        const name = String(paths[0]).split(/[\\/]/).filter(Boolean).pop() || "the file";
+        // Reading can take a while for a PDF, so the window says so at once. Busy until the text is read.
+        busy = true;
+        say(`Reading ${name}…`);
+        let r;
+        try {
+          r = await api.attach(paths[0]);
+        } catch (e) {
+          r = { ok: false, message: String(e) };
+        }
+        busy = false;
+        if (!r || !r.ok) {
+          say((r && r.message) || NO_PATHS, true);
+          settleNote();
           return false;
         }
         pendingDoc = { name: r.name, text: r.text };
         say("");
         const ok = await sendDoc();
         if (!ok && pendingDoc && !classification()) say(`Ready to summarise ${r.name}. Choose a classification and I will send it.`, false);
+        settleNote();
         return ok;
       },
-      /** The classification changed. A waiting document goes now. */
+      /** The classification changed. A waiting document goes now. While a read or a reply runs, nothing changes on screen. */
       async classificationChanged() {
+        if (busy) {
+          if (sendingDoc) { levelDeferred = true; return false; } // on its way: nothing is said, but a failed send must not lose the choice
+          // The officer's choice is kept, never lowered.
+          if (pendingDoc) {
+            levelDeferred = true;
+            refuse(WAIT_LEVEL);
+          }
+          return false;
+        }
+        levelDeferred = false;
         say("");
         if (pendingDoc && classification()) return sendDoc();
         return false;
@@ -832,25 +947,43 @@
         d.addEventListener("visibilitychange", () => { if (d.visibilityState === "visible") chat.briefing(); });
         root.addEventListener("focus", () => chat.briefing());
       }
-      tauri.event.listen("focus-item", (e) => {
+      // A page hears a drop only for its own window: with no target, a drop on any window would reach every page that
+      // loads this file. Listening needs a permission (#286): the main window has it, the officer popup does not.
+      const label = (d.body && d.body.dataset && d.body.dataset.window) || "canvas";
+      const target = { target: { kind: "WebviewWindow", label } };
+      const listen = async (name, handler, opts, failed) => {
+        try {
+          await tauri.event.listen(name, handler, opts);
+        } catch (e) {
+          if (failed) failed(e);
+        }
+      };
+      listen("focus-item", (e) => {
         if (!Number.isInteger(e.payload) || e.payload <= 0) return;
         if (sidebar) sidebar.showList();
         today.focusItem(e.payload);
       });
-      // Only a drop on this window. A listener with no target hears every window's drop, so a file dropped on the
-      // list-run or approval window would reach chat_attach here (#255).
-      tauri.event.listen(
-        "tauri://drag-drop",
-        (e) => {
-          if (sidebar) sidebar.showChat(); // so the officer sees what the drop did
-          chat.drop(e.payload && e.payload.paths);
-        },
-        { target: { kind: "WebviewWindow", label: "main" } },
-      );
+      // The drop target: text and an outline while a file is over the window. Only the main page has one.
+      const over = d.querySelector("[data-drop]");
+      const showDrop = (on) => { if (over) over.hidden = !on; };
+      listen("tauri://drag-drop", (e) => {
+        showDrop(false);
+        if (sidebar) sidebar.showChat(); // so the officer sees what the drop did
+        chat.drop(e.payload && e.payload.paths);
+      }, target, () => {
+        // The main window has no other way to say so. The officer popup stays quiet, as it always has.
+        if (!sidebar) return;
+        ui.status.textContent = NO_LISTEN;
+        ui.status.setAttribute("role", "alert");
+      });
+      if (over) {
+        listen("tauri://drag-enter", (e) => showDrop(!!(e.payload && e.payload.paths && e.payload.paths.length)), target);
+        listen("tauri://drag-leave", () => showDrop(false), target);
+      }
       // The quick-capture panel (#255) is the prototype's, so only the main page (the one with a sidebar) listens.
       if (sidebar) {
         // Rust announces a to-do written by another window. Idle sends nothing, and reading the list sends nothing.
-        tauri.event.listen("items-changed", () => today.refresh());
+        listen("items-changed", () => today.refresh());
         // A line the panel could not make a to-do of waits in Rust. It goes in the input, after anything already
         // typed there, and is never sent: the officer reads it first.
         const takeLine = async () => {
@@ -865,7 +998,7 @@
           ui.input.value = ui.input.value ? `${ui.input.value} ${line}` : line;
         };
         // Registered first, then asked, so a line that arrived before this page did is still taken.
-        await tauri.event.listen("chat-line", takeLine);
+        await listen("chat-line", takeLine);
         takeLine();
       }
     });

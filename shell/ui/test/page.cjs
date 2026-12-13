@@ -102,7 +102,7 @@ const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((r) 
  * recorded in `calls`; `listeners[type]` is the window's own (DOMContentLoaded); `events[name]` is the last handler a
  * script registered with `event.listen`. `sandbox` is the page's global, for a test that needs to reach into it.
  */
-async function load(file, { invoke, now, hash = "", ready = null }) {
+async function load(file, { invoke, now, hash = "", ready = null, listenFails = false }) {
   const doc = new Doc(text(file));
   const calls = [];
   const listeners = {};
@@ -119,7 +119,7 @@ async function load(file, { invoke, now, hash = "", ready = null }) {
   const events = {};
   const targets = {}; // the `target` option each `event.listen` was given
   const recorded = async (cmd, args) => { calls.push([cmd, args]); return invoke(cmd, args); };
-  sandbox.__TAURI__ = { core: { invoke: recorded, Channel }, event: { listen: (name, f, opts) => { events[name] = f; targets[name] = opts && opts.target; } } };
+  sandbox.__TAURI__ = { core: { invoke: recorded, Channel }, event: { listen: (name, f, opts) => { events[name] = f; targets[name] = opts && opts.target; return listenFails ? Promise.reject(new Error("event.listen not allowed")) : Promise.resolve(() => {}); } } };
   vm.createContext(sandbox);
   const scripts = doc.querySelectorAll("script").map((s) => s.attrs.src);
   for (const src of scripts) vm.runInContext(text(src), sandbox, { filename: src });
