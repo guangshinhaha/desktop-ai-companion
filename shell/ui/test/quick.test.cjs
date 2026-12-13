@@ -230,6 +230,17 @@ test("Return is ignored while an input method is composing", async () => {
   assert.equal(p.count("todo_add"), 0);
 });
 
+test("a held Return adds once and does not open a Today row on the emptied line", async () => {
+  const p = await open();
+  await p.type("remind me to file the claim today 5pm");
+  await p.press("Enter");
+  assert.equal(p.count("todo_add"), 1);
+  await p.press("Enter", { repeat: true });
+  await p.press("Enter", { repeat: true });
+  assert.equal(p.count("todo_add"), 1);
+  assert.equal(p.count("quick_open_item"), 0, "a repeat does not open the first row");
+});
+
 // ---- a line that is not a to-do ------------------------------------------------------------------------------------------
 
 test("a question is handed to chat as typed, and nothing is sent from here", async () => {
@@ -240,6 +251,15 @@ test("a question is handed to chat as typed, and nothing is sent from here", asy
   assert.deepEqual(plain(p.calls.filter((c) => c[0] === "quick_to_chat")), [["quick_to_chat", { line: "what is due" }]]);
   assert.equal(p.count("chat_send"), 0);
   assert.equal(p.count("todo_add"), 0);
+});
+
+test("Return twice before chat answers hands the line over once", async () => {
+  const p = await open();
+  await p.type("what is due");
+  p.doc.fire("keydown", { key: "Enter", isComposing: false, preventDefault() {} });
+  p.doc.fire("keydown", { key: "Enter", isComposing: false, preventDefault() {} });
+  await settle();
+  assert.equal(p.count("quick_to_chat"), 1);
 });
 
 // ---- nothing is lost ---------------------------------------------------------------------------------------------------------

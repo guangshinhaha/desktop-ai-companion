@@ -267,11 +267,15 @@
     };
 
     async function toChat() {
+      if (busy) return;
+      busy = true;
       try {
         await invoke("quick_to_chat", { line });
       } catch (e) {
         notice = "Could not hand that to chat. Try again.";
         draw();
+      } finally {
+        busy = false;
       }
     }
 
@@ -345,7 +349,8 @@
         // Closes the panel. The draft stays.
         Promise.resolve(invoke("quick_close")).catch(() => {});
       } else if (e.key === "Enter" && !e.isComposing) {
-        if (!onControl) commit();
+        // A held key repeats: on the emptied line it would open the first Today row instead of showing "Added".
+        if (!onControl && !e.repeat) commit();
       } else if (e.key === "Tab" && !e.shiftKey && !choices && line.trim()) {
         const r = read();
         if (r && r.title) {
