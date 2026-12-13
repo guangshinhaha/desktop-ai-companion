@@ -57,10 +57,16 @@ fn real(name: &str, cap: u32) -> World {
 
 /// A script as the process, told to answer with `result`, holding the slot first when `model` is true.
 fn scripted(name: &str, result: Value, model: bool) -> (World, PathBuf) {
+    scripted_hold(name, result, if model { Some(0) } else { None })
+}
+
+/// As `scripted`, holding the model slot for `hold_ms` when given.
+fn scripted_hold(name: &str, result: Value, hold: Option<u64>) -> (World, PathBuf) {
+    let model = hold.is_some();
     let dir = tmp(name);
     let log = dir.join("process.log");
     std::fs::write(&log, "").unwrap();
-    let steps = if model { json!([{ "model": true }]) } else { json!([]) };
+    let steps = if model { json!([{ "model": true, "hold_ms": hold.unwrap_or(0) }]) } else { json!([]) };
     let cfg = json!({ "log": log, "steps": steps, "result": result });
     let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mail-service.mjs")).unwrap();
     let script = dir.join("ideas-service.mjs");
@@ -211,7 +217,7 @@ fn a_reply_the_gate_threw_away_makes_no_card() {
     let (w, _log) = scripted("thrown", Value::Null, true);
     let a = todo(&w.dir, "Made-up note", "synthetic", 1);
     let src = std::fs::read_to_string(w.dir.join("ideas-service.mjs")).unwrap();
-    std::fs::write(w.dir.join("ideas-service.mjs"), src.replacen("\"result\":null", &format!("\"result\":{}", hostile(&[a])), 1).replacen("\"steps\":[{\"model\":true}]", "\"steps\":[{\"model\":true,\"hold_ms\":1500}]", 1)).unwrap();
+    std::fs::write(w.dir.join("ideas-service.mjs"), src.replacen("\"result\":null", &format!("\"result\":{}", hostile(&[a])), 1).replacen("\"hold_ms\":0", "\"hold_ms\":1500", 1)).unwrap();
     let dir = w.dir.clone();
     let thrower = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(500));
@@ -225,7 +231,7 @@ fn a_reply_the_gate_threw_away_makes_no_card() {
 }
 
 #[test]
-fn a_process_that_cannot_be_reached_or_answers_with_junk_is_an_error_in_words_only() {
+fn a_process_that_answers_with_junk_is_an_error_in_words_only() {
     let _turn = turn();
     let (w, _) = scripted("junk", json!({ "ideas": "not a list", "stopped": null }), false);
     todo(&w.dir, "SECRET-TITLE to do", "synthetic", 1);
@@ -233,8 +239,36 @@ fn a_process_that_cannot_be_reached_or_answers_with_junk_is_an_error_in_words_on
     assert_eq!(err, AskError::BadReply);
     assert!(!format!("{err:?}").contains("SECRET"));
     assert!(w.cards().is_empty());
-    // A second press while one runs is refused, not queued.
+    // A press after that one still works.
     let ok = real("busy", 40);
     todo(&ok.dir, "Made-up to-do", "synthetic", 1);
     assert!(ok.ask().is_ok());
+}
+
+#[test]
+fn a_second_press_while_one_runs_is_busy_and_the_first_still_finishes() {
+    let _turn = turn();
+    let (w, _) = scripted_hold("busy", json!({ "ideas": [], "stopped": null }), Some(1_500));
+    todo(&w.dir, "Made-up to-do", "synthetic", 1);
+    std::thread::scope(|sc| {
+        let first = sc.spawn(|| w.ask());
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(w.ask().unwrap_err(), AskError::Busy, "refused, not queued");
+        assert_eq!(w.used(), 1, "the refused press made no call");
+        assert!(first.join().unwrap().is_ok());
+    });
+    // The flag is let go: the next press is not told it is busy.
+    assert_ne!(w.ask().err(), Some(AskError::Busy));
+}
+
+#[test]
+fn a_process_that_asks_for_the_model_twice_gets_one_call_through_the_gate() {
+    use companion_shell::service::SyncHost;
+    let _turn = turn();
+    let w = real("twice", 40);
+    let clock = || NOW + 1000;
+    let host = IdeasHost::new(&w.gate, &clock);
+    assert!(host.model_call(&mut |_stopped| ()).is_ok());
+    assert!(host.model_call(&mut |_stopped| ()).is_err(), "the second is refused by the shell");
+    assert_eq!(w.used(), 1, "it never reached the gate");
 }
