@@ -61,4 +61,17 @@ handled oldest first, and `cursor` is the newest time (seconds) of the last thre
 waiting (the shell feeds it back as `after`). One request runs at a time: a second `method` line while one runs ends
 the process, like any framing error. Bad params give `{"id":N,"error":{"kind":"bad_request"}}` and the process goes on.
 
+
+## Meeting notes (`notes_sync`, #262)
+
+Code: `src/notes.ts` (the run), reusing `textDrop` from `src/gmail-filters.ts`, wired in `src/main.ts`. Same shape as
+`gmail_sync`: the process holds no key, lists and reads notes only by asking the shell, runs the address and marking
+filters on the title, the text and every attendee before any model call, and asks the model one note at a time through
+the shell's gate. The reply is data: `{"items":[...]}`, at most 8 items, each with a quote that appears in the note.
+
+Request: `{"id":N,"method":"notes_sync","params":{"connection","since","after","user_domains","confirmed","only_digests","known":{"<note>":ms},"limit"}}`.
+Asks (`line`): `{"connection":C,"notes":"list","after_ms":ms}` and `{"connection":C,"notes":"get","id":"<note>"}`; `model: "begin"|"end"` as for mail.
+Result: `{preview,proposals:[{note,what,owed_by,who,due,quote}],sources:[{note,title,at}],seen:[{note,at}],cursor_ms,stopped,resumes_at,counts}`.
+Note text and addresses are never logged; stderr carries metadata only.
+
 Test: `npm test`.

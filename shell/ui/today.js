@@ -89,6 +89,10 @@
       mailRefresh: (id) => invoke("gmail_refresh", { id }),
       mailConfirm: (id) => invoke("gmail_confirm", { id }),
       mailCancel: (id) => invoke("gmail_cancel", { id }),
+      notesConnect: (address) => invoke("notes_connect", { address, label: "personal" }),
+      notesRefresh: (id) => invoke("notes_refresh", { id }),
+      notesConfirm: (id) => invoke("notes_confirm", { id }),
+      notesCancel: (id) => invoke("notes_cancel", { id }),
       pause: (paused) => invoke("connections_pause", { paused }),
       disconnect: (id) => invoke("connection_remove", { id }),
       // The Feed (#181). The page sends an id or an address it typed, never a link to open.
@@ -121,6 +125,8 @@
     let meetings = null; // [{ start, end, title, related: [{ id, title }] }] for the next two days, or null until read
     let calendarNote = ""; // how the last "Check calendar now" ended, in plain words
     let calendarOpened = false; // the page's own refresh when it opens runs once
+    let notesAddress = ""; // the address typed for a meeting-notes source (#262)
+    let notesConnecting = false;
     const mail = new Map(); // connection id -> { busy, preview: {texts, kept, dropped}, note, problem } (#174)
     let rows = null; // null until the list has been read
     let muted = []; // the series the officer has muted (#164), read with the list
@@ -252,10 +258,13 @@
         return;
       }
       if (r.status === "skipped") { mail.set(id, { note: "Checked a moment ago." }); return; }
-      let note = `${r.created} follow-up${r.created === 1 ? "" : "s"} suggested, ${r.noted} reply note${r.noted === 1 ? "" : "s"}. ${dropText(r.dropped)}.`;
+      let note = r.noted === undefined
+        ? `${r.created} to-do${r.created === 1 ? "" : "s"} suggested from your notes. ${dropText(r.dropped)}.`
+        : `${r.created} follow-up${r.created === 1 ? "" : "s"} suggested, ${r.noted} reply note${r.noted === 1 ? "" : "s"}. ${dropText(r.dropped)}.`;
       const w = r.waiting;
       if (w && w.why === "capped") note += ` Today's background model calls are used. Extraction waits until ${w.resumes_at ? D.format(w.resumes_at, now()) : "tomorrow"}.`;
       else if (w && w.why === "stopped") note += " Background work is stopped, so extraction waited.";
+      else if (w && String(w.why).startsWith("source:")) note += " The notes could not be read. Try again.";
       else if (w) note += " Google could not be reached, or the sign-in ended. Try again, or sign in again.";
       mail.set(id, { note, problem: m.problem && "" });
     }
@@ -273,10 +282,10 @@
       await refresh(true);
     }
 
-    const checkMail = (c) => mailRun(c, api.mailRefresh);
-    const confirmMail = (c) => mailRun(c, api.mailConfirm);
+    const checkMail = (c) => mailRun(c, c.notes ? api.notesRefresh : api.mailRefresh);
+    const confirmMail = (c) => mailRun(c, c.notes ? api.notesConfirm : api.mailConfirm);
     async function cancelMail(c) {
-      try { await api.mailCancel(c.id); } catch (e) { /* nothing was sent either way */ }
+      try { await (c.notes ? api.notesCancel : api.mailCancel)(c.id); } catch (e) { /* nothing was sent either way */ }
       mail.delete(c.id);
       draw();
     }
@@ -284,20 +293,20 @@
     function mailPanel(c) {
       const m = mail.get(c.id);
       if (!m) return [];
-      if (m.busy) return [el("p", "Checking mail…", { class: "facts", role: "status" })];
+      if (m.busy) return [el("p", c.notes ? "Checking notes…" : "Checking mail…", { class: "facts", role: "status" })];
       if (m.problem) return [el("p", m.problem, { class: "problem", role: "alert" })];
       if (m.preview) {
-        const box = el("div", "", { class: "preview", role: "group", "aria-label": "Mail to be sent to the model" });
+        const box = el("div", "", { class: "preview", role: "group", "aria-label": c.notes ? "Notes to be sent to the model" : "Mail to be sent to the model" });
         const kids = [
           el("p", "Before anything goes to a model, read what would be sent.", { class: "title" }),
-          el("p", `${m.preview.kept} conversation${m.preview.kept === 1 ? "" : "s"} passed the filters. ${dropText(m.preview.dropped)}.`, { class: "facts" }),
+          el("p", `${m.preview.kept} ${c.notes ? "note" : "conversation"}${m.preview.kept === 1 ? "" : "s"} passed the filters. ${dropText(m.preview.dropped)}.`, { class: "facts" }),
           ...m.preview.texts.map((t) => el("pre", t, { class: "mail-text" })),
           el("p", m.preview.texts.length ? "Only this text is sent. Nothing leaves until you confirm." : "Nothing to send yet.", { class: "facts" }),
         ];
         const steps = el("div", "", { class: "steps" });
         steps.replaceChildren(
           ...(m.preview.texts.length ? [button("Send these and start", () => confirmMail(c), { "aria-label": `Send these and start: ${c.address}` })] : []),
-          button("Cancel", () => cancelMail(c), { "aria-label": `Cancel: mail preview for ${c.address}` }),
+          button("Cancel", () => cancelMail(c), { "aria-label": `Cancel: ${c.notes ? "notes" : "mail"} preview for ${c.address}` }),
         );
         box.replaceChildren(...kids, steps);
         return [box];
@@ -317,6 +326,23 @@
         connectProblem = e && typeof e.message === "string" ? e.message : "Could not connect that account.";
       }
       connecting = false;
+      await loadConns();
+      draw();
+    }
+
+    async function connectNotes() {
+      if (notesConnecting) return;
+      notesConnecting = true;
+      connectProblem = "";
+      removeNote = "";
+      draw();
+      try {
+        await api.notesConnect(notesAddress.trim());
+        notesAddress = "";
+      } catch (e) {
+        connectProblem = e && typeof e.message === "string" ? e.message : "Could not connect those notes.";
+      }
+      notesConnecting = false;
       await loadConns();
       draw();
     }
@@ -576,6 +602,7 @@
         const kids = [];
         if (c.mail && c.enabled && !conns.paused) kids.push(button("Check mail now", () => checkMail(c), { "aria-label": `Check mail now: ${c.address}` }));
         if (c.calendar && c.enabled && !conns.paused) kids.push(button("Check calendar now", () => checkCalendar(c), { "aria-label": `Check calendar now: ${c.address}` }));
+        if (c.notes && c.enabled && !conns.paused) kids.push(button("Check notes now", () => checkMail(c), { "aria-label": `Check notes now: ${c.address}` }));
         kids.push(button("Disconnect", () => { confirming = c.id; draw(); }, { "aria-label": `Disconnect: ${c.address}` }));
         steps.replaceChildren(...kids);
       }
@@ -630,6 +657,17 @@
       if (conns.connections.length) kids.push(button(conns.paused ? "Resume all" : "Pause all", () => pause(!conns.paused)));
       row.replaceChildren(...kids);
       body.push(row);
+      // A meeting-notes source raises proposed to-dos like mail does. Made-up notes only for now (decision 0023).
+      const addr = el("input", "", { type: "email", id: "notes-address", placeholder: "Your own email address", autocomplete: "off", spellcheck: "false" });
+      addr.value = notesAddress;
+      addr.addEventListener("input", () => { notesAddress = addr.value; });
+      const notesRow = el("div", "", { class: "setting" });
+      notesRow.replaceChildren(
+        el("label", "Meeting notes (made-up notes for now)", { for: "notes-address" }),
+        addr,
+        button("Connect meeting notes", connectNotes, notesConnecting ? { disabled: "disabled" } : {}),
+      );
+      body.push(notesRow);
       const lim = limits();
       if (lim) body.push(lim);
       return body;
