@@ -12,7 +12,10 @@ compile_error!("`no-keychain` keeps the store key in a file; `own-key` needs the
 
 #[cfg(feature = "prototype")]
 mod connections;
+mod ideas;
 mod items;
+#[cfg(feature = "prototype")]
+mod feed;
 #[cfg(feature = "prototype")]
 mod limits;
 #[cfg(any(test, feature = "no-keychain"))]
@@ -26,6 +29,8 @@ pub use items::*;
 pub use limits::{Spend, DAILY_SYNC_CAP};
 #[cfg(feature = "prototype")]
 pub use connections::{access_words, valid_connection_id, Connection as Account, Label};
+#[cfg(feature = "prototype")]
+pub use feed::{normalise_url, plain_refusal, Entry, Source, DAILY_LIMIT, MAX_SOURCES};
 pub use notify::NotifyRun;
 pub use rules::MutedRule;
 
@@ -386,6 +391,8 @@ impl Store {
         store.migrate_limits()?;
         #[cfg(feature = "prototype")]
         store.migrate_connections()?;
+        #[cfg(feature = "prototype")]
+        store.migrate_feed()?;
         drop(lock);
         Ok(store)
     }

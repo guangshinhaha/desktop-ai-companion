@@ -2,7 +2,7 @@
    size, spacing step or duration is written. main.css uses only the second and third blocks; dark mode and reduced
    motion remap names in the second block and nothing else. shell/ui/test/style.test.cjs parses this file by
    position, so keep the four kinds of block in this order.
-   Not loaded by the approval, review, list-run, progress or task windows, or the officer popup. */
+   The quick-capture panel (quick.css) reads the same tokens. Not loaded by the approval, review, list-run, progress or task windows, or the officer popup. */
 
 /* 1. Primitives. Only this file reads them. */
 :root {
@@ -19,6 +19,7 @@
   --type-11: 11px;
   --type-13: 13px;
   --type-15: 15px;
+  --type-16: 16px;
   --type-17: 17px;
   --type-22: 22px;
   --weight-400: 400;
@@ -57,6 +58,10 @@
   --done: #1b7a46;
   --shadow-card: 0 0 0 1px rgb(23 48 44 / 0.06), 0 1px 2px rgb(23 48 44 / 0.06), 0 4px 12px rgb(23 48 44 / 0.05);
   --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);
+  /* The quick-capture panel (#255): the page colour at 84% over a blur, a hairline and a deep soft shadow. */
+  --glass: color-mix(in srgb, var(--bg) 84%, transparent);
+  --glass-filter: blur(30px) saturate(180%);
+  --shadow-panel: 0 0 0 1px rgb(23 48 44 / 0.1), 0 24px 60px rgb(23 48 44 / 0.28);
 
   --radius-window: var(--radius-22);
   --radius-card: var(--radius-16);
@@ -72,6 +77,7 @@
   --size-caption: var(--type-11);
   --size-body: var(--type-13);
   --size-message: var(--type-15);
+  --size-query: var(--type-16);
   --size-heading: var(--type-17);
   --size-title: var(--type-22);
   --weight-body: var(--weight-400);
@@ -97,6 +103,8 @@
   --sidebar-width: 172px;
   --panel-width: 190px;
   --chat-measure: 68ch;
+  --quick-query: 56px;
+  --quick-row: 42px;
 }
 
 /* 4. Remaps. Names from block 2 only. */
@@ -119,6 +127,7 @@
     --done: #4cc68a;
     --shadow-card: 0 0 0 1px rgb(255 255 255 / 0.06);
     --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 40%, transparent);
+    --shadow-panel: 0 0 0 1px rgb(255 255 255 / 0.1), 0 24px 60px rgb(0 0 0 / 0.55);
   }
 }
 

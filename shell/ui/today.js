@@ -15,7 +15,9 @@
   const byDue = (a, b) => (dueOf(a) ?? Infinity) - (dueOf(b) ?? Infinity) || a.id - b.id;
 
   /** Today's groups in their fixed order, empty ones left out. */
-  function groups(rows, now) {
+  function groups(all, now) {
+    // An update (#181) is read in the Feed, never in Today: five a day would bury the proposals that need an answer.
+    const rows = all.filter((r) => r.kind !== "update");
     const t = now.getTime() / 1000;
     const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() / 1000;
     const unknown = (r) => r.state === "open" && (r.kind === "unfinished" || r.kind === "needs_check");
@@ -32,7 +34,8 @@
 
   /** The task list: yours, the assistant's, and what is closed (newest first). */
   function sections(rows) {
-    const live = rows.filter((r) => LIVE.includes(r.state));
+    // Live updates are in the Feed. A closed one stays under Closed, where its Undo is.
+    const live = rows.filter((r) => LIVE.includes(r.state) && r.kind !== "update");
     return [
       { title: "Yours", rows: live.filter((r) => r.owner === "me").sort(byDue) },
       { title: "The assistant's", rows: live.filter((r) => r.owner === "assistant").sort(byDue) },
@@ -69,21 +72,32 @@
       list: () => invoke("items_list"),
       act: (id, action, until) => invoke("item_act", { id, action, until }),
       repeat: (id, every) => invoke("todo_repeat", { id, every }),
+      ideaRepeat: (id, every) => invoke("idea_repeat", { id, every }),
       muted: () => invoke("rules_muted"),
       unmute: (rule, subject) => invoke("rule_unmute", { rule, subject }),
       notifyGet: () => invoke("notify_settings_get"),
       notifySet: ({ hideNames, quietFrom, quietTo }) => invoke("notify_settings_set", { hideNames, quietFrom, quietTo }),
       notifyStatus: () => invoke("notify_status"),
+      taskAdd: (title, classification) => invoke("assistant_task_add", { title, classification }),
+      taskStart: (id) => invoke("assistant_task_start", { id }),
+      taskOutput: (id) => invoke("assistant_task_output", { id }),
       // The prototype's main window only (#173): the officer page never calls these.
       connections: () => invoke("connections_view"),
       connect: (label) => invoke("connection_add", { label }),
       pause: (paused) => invoke("connections_pause", { paused }),
       disconnect: (id) => invoke("connection_remove", { id }),
+      // The Feed (#181). The page sends an id or an address it typed, never a link to open.
+      feedGet: () => invoke("feed_get"),
+      feedRefresh: () => invoke("feed_refresh"),
+      feedAdd: (url) => invoke("feed_source_add", { url }),
+      feedRemove: (id) => invoke("feed_source_remove", { id }),
+      open: (id) => invoke("item_open", { id }),
     };
   }
 
   function createToday(doc, api, ui) {
-    // ui: { root, now, focus, scrollTo, onView, onRows } (focus: the item a clicked notification names)
+    // ui: { root, now, focus, scrollTo, onView, onRows, onDiscuss, classification } (focus: the item a clicked notification names;
+    // classification: the level the officer chose, for a task they give the assistant)
     const now = ui.now || (() => new Date());
     let focus = ui.focus || null;
     let focusPending = focus !== null; // the view moves to the item once, then the officer is on their own
@@ -101,8 +115,16 @@
     let muted = []; // the series the officer has muted (#164), read with the list
     let view = "today";
     let problem = "";
+    let addProblem = ""; // why the last Add was refused: drawn beside the address field, which can be far below the top of the pane
+    let feed = null; // { sources, today, limit, excerpts }, read while the Feed shows
+    let addressField = null; // the typed feed address, kept across redraws
+    let checking = 0; // fetches of the Feed's sources that are waiting or running
+    let fetching = null; // the shell's fetch of the sources, while one is running
     const acted = new Map(); // id -> what was just done, kept on its row until the next read
     const busy = new Set();
+    const drafts = new Map(); // id -> the draft an assistant task made, shown while its row is open
+    let newTask = ""; // what is typed in the "give the assistant a task" box, kept across redraws
+    const choosing = new Set(); // idea cards showing their schedule step (#182)
     let reads = 0;
 
     /** Only the prototype's main page asks (its body says so); the officer canvas page never shows connections. */
@@ -131,10 +153,13 @@
         await loadNotify();
         await loadConns();
       }
+      if (view === "feed") await loadFeed();
       if (mine !== reads) return; // a later read is on its way
       rows = read;
       if (mutedRead !== null) muted = mutedRead;
-      acted.clear();
+      // In the Feed a card's result and its Undo outlast a background read, so a fetch that ends, or a read that
+      // began before the press, cannot take them back. They go when the view changes or on Undo.
+      if (view !== "feed") acted.clear();
       if (!keepProblem) problem = "";
       if (read === null) problem = "Could not read your list. Close the canvas and open it again.";
       draw();
@@ -142,6 +167,10 @@
 
     async function loadMuted() {
       try { muted = (await api.muted()) || []; } catch (e) { /* the line stays as it was */ }
+    }
+
+    async function loadFeed() {
+      try { feed = await api.feedGet(); } catch (e) { /* the Feed shows what it last had */ }
     }
 
     async function loadNotify() {
@@ -214,7 +243,7 @@
 
     /** A clicked notification: show its item, in Today if it is there and in Tasks if not. Once. */
     function showFocus() {
-      if (!focusPending || focus === null || rows === null || view === "settings") return false;
+      if (!focusPending || focus === null || rows === null || view === "settings" || view === "feed") return false;
       focusPending = false;
       const row = rows.find((r) => r.id === focus);
       if (!row) return false;
@@ -236,6 +265,33 @@
       } finally {
         busy.delete(r.id);
       }
+    }
+
+    /** The officer confirmed a schedule on an idea card. Only this makes anything repeat. */
+    async function ideaRepeat(r, every) {
+      if (busy.has(r.id)) return;
+      busy.add(r.id);
+      try {
+        await api.ideaRepeat(r.id, every);
+        choosing.delete(r.id);
+        problem = "";
+        await refresh();
+      } catch (e) {
+        choosing.delete(r.id);
+        problem = "Could not make that repeat. The list shows where things stand.";
+        await refresh(true);
+      } finally {
+        busy.delete(r.id);
+      }
+    }
+
+    /** An idea card has one button for its action, then Dismiss. The button opens the schedule step. */
+    function ideaSteps(r, step) {
+      if (choosing.has(r.id)) {
+        const pick = (label, every) => button(label, () => ideaRepeat(r, every), { "aria-label": `${label}: ${r.title}` });
+        return [pick("Every week", "weekly"), pick("Every month", "monthly"), button("Back", () => { choosing.delete(r.id); draw(); }, { "aria-label": `Back: ${r.title}` })];
+      }
+      return [button("Make it repeat", () => { choosing.add(r.id); draw(); }, { "aria-label": `Make it repeat: ${r.title}` }), step("Dismiss", "dismiss")];
     }
 
     async function unmute(m) {
@@ -262,7 +318,10 @@
         const result = await api.act(r.id, action, until);
         problem = "";
         // Undo and accept move the row elsewhere. The others stay put, so Undo is where the press was.
-        if (action === "undo" || action === "accept") await refresh();
+        if (action === "undo" || action === "accept") {
+          acted.delete(r.id);
+          await refresh();
+        }
         else {
           acted.set(r.id, { state: result.state, until });
           // A dismissal can be the second in a row. The list is not read again, so ask on its own,
@@ -276,6 +335,61 @@
       } finally {
         busy.delete(r.id);
       }
+    }
+
+    /** Start: the officer's press, the only thing that makes an assistant task run (#171). */
+    async function startTask(r) {
+      if (busy.has(r.id)) return;
+      busy.add(r.id);
+      try {
+        await api.taskStart(r.id);
+        problem = "";
+        await refresh();
+      } catch (e) {
+        problem = "Could not start that. The list shows where things stand.";
+        await refresh(true);
+      } finally {
+        busy.delete(r.id);
+      }
+    }
+
+    /** Read the draft an assistant task made, or hide it again. It is kept in the app, so this only reads it. */
+    async function toggleDraft(r) {
+      if (drafts.has(r.id)) { drafts.delete(r.id); draw(); return; }
+      try {
+        const text = await api.taskOutput(r.id);
+        if (text) { drafts.set(r.id, text); problem = ""; } else problem = "There is no draft to show.";
+      } catch (e) {
+        problem = "Could not read that draft.";
+      }
+      draw();
+    }
+
+    async function addTask() {
+      const title = newTask.trim();
+      if (!title) return;
+      const level = ui.classification ? ui.classification() : "";
+      // Never defaulted: the task is sent to a model, so the officer chooses how sensitive it is.
+      if (!level) { problem = "Choose a classification first. Nothing was added."; draw(); return; }
+      try {
+        await api.taskAdd(title, level);
+        newTask = "";
+        problem = "";
+        await refresh();
+      } catch (e) {
+        problem = "Could not add that task. The list shows where things stand.";
+        await refresh(true);
+      }
+    }
+
+    function taskForm() {
+      const input = el("input", "", { type: "text", id: "assistant-task", "aria-label": "Give the assistant a task", placeholder: "Give the assistant a task, such as drafting a reply" });
+      input.value = newTask;
+      input.addEventListener("input", () => { newTask = input.value; });
+      input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { newTask = input.value; addTask(); } });
+      const form = el("div", "", { class: "setting" });
+      form.replaceChildren(input, button("Add task", () => { newTask = input.value; addTask(); }), el("p", "It waits until you press Start. Nothing leaves this app.", { class: "facts" }));
+      return form;
     }
 
     function repeatControl(r) {
@@ -407,17 +521,24 @@
         if (r.due_at !== null) facts.push(`Due ${D.format(r.due_at, now())}`);
         if (state === "snoozed") facts.push(`Snoozed until ${D.format(r.snooze_until, now())}`);
         if (r.work) facts.push(WORK[r.work] || r.work);
+        if (r.work === "failed" && r.work_note) facts.push(r.work_note);
         facts.push(r.closed_why || r.why);
       }
       const step = (label, action) => button(label, () => act(r, action), { "aria-label": `${label}: ${r.title}` });
       let steps;
       if (just) steps = [step("Undo", "undo")];
       else if (state === "open") steps = [step("Done", "done"), step("Snooze", "snooze"), step("Dismiss", "dismiss")];
+      else if (state === "proposed" && r.kind === "idea" && r.action === "set_schedule") steps = ideaSteps(r, step);
       else if (state === "proposed") steps = [step("Accept", "accept"), step("Dismiss", "dismiss")];
       else if (state === "snoozed") steps = [step("Done", "done"), step("Dismiss", "dismiss"), step("Undo snooze", "undo")];
       else steps = state === "expired" ? [] : [step("Undo", "undo")];
+      // An assistant task waits for the officer: Start is the only way it runs. Ready and failed ones are final.
+      if (!just && r.owner === "assistant" && state === "open") {
+        if (r.work === "not_started") steps.unshift(button("Start", () => startTask(r), { "aria-label": `Start: ${r.title}` }));
+        else if (r.work === "ready") steps.unshift(button(drafts.has(r.id) ? "Hide draft" : "Read draft", () => toggleDraft(r), { "aria-label": `Draft: ${r.title}` }));
+      }
       const words = el("div", "", { class: "words" });
-      words.replaceChildren(el("p", r.title, { class: "title" }), el("p", facts.join(" · "), { class: "facts" }));
+      words.replaceChildren(el("p", r.title, { class: "title" }), el("p", facts.join(" · "), { class: "facts" }), ...(drafts.has(r.id) ? [el("p", drafts.get(r.id), { class: "draft" })] : []));
       // Only a to-do of yours can start repeating; a repeating item is already a series.
       if (!just && r.kind === "todo" && r.owner === "me" && (state === "open" || state === "snoozed")) steps.push(repeatControl(r));
       const controls = el("div", "", { class: "steps" });
@@ -435,6 +556,139 @@
       return li;
     }
 
+    /** An update's own card (#181): title, source, excerpt, the whole link as text, and four steps. */
+    function updateCard(r) {
+      const just = acted.get(r.id);
+      const step = (label, press) => button(label, press, { "aria-label": `${label}: ${r.title}` });
+      const words = el("div", "", { class: "words" });
+      const steps = el("div", "", { class: "steps" });
+      if (just) {
+        words.replaceChildren(
+          el("p", r.title, { class: "title" }),
+          el("p", just.state === "snoozed" ? `Snoozed until ${D.format(just.until, now())}` : just.state === "done" ? "Opened" : "Dismissed", { class: "facts" }),
+        );
+        steps.replaceChildren(step("Undo", () => act(r, "undo")));
+      } else {
+        const excerpt = feed && feed.excerpts ? feed.excerpts[String(r.id)] : "";
+        const kids = [el("p", r.title, { class: "title" }), el("p", r.why, { class: "facts" })];
+        if (excerpt) kids.push(el("p", excerpt, { class: "excerpt" }));
+        if (r.link) kids.push(el("p", r.link, { class: "link" }));
+        words.replaceChildren(...kids);
+        steps.replaceChildren(
+          step("Open", () => openCard(r)),
+          step("Snooze", () => act(r, "snooze")),
+          step("Dismiss", () => act(r, "dismiss")),
+          step("Discuss", () => { if (ui.onDiscuss) ui.onDiscuss({ id: r.id, title: r.title }); }),
+        );
+      }
+      const li = el("li", "", { "data-state": just ? just.state : r.state, "data-kind": "update" });
+      li.replaceChildren(words, steps);
+      return li;
+    }
+
+    /** Opens the article in the browser by its id. The shell reads the link from its own store. */
+    async function openCard(r) {
+      if (busy.has(r.id)) return;
+      busy.add(r.id);
+      try {
+        await api.open(r.id);
+        problem = "";
+        acted.set(r.id, { state: "done", until: null });
+        draw();
+      } catch (e) {
+        problem = "Could not open that link. The card is where it was.";
+        await refresh(true);
+      } finally {
+        busy.delete(r.id);
+      }
+    }
+
+    async function addSource() {
+      const url = addressField ? addressField.value.trim() : "";
+      if (!url || busy.has("source:add")) return;
+      busy.add("source:add");
+      addProblem = "";
+      try {
+        await api.feedAdd(url);
+        problem = "";
+        if (addressField) addressField.value = "";
+        await refresh();
+      } catch (e) {
+        // The shell's reason is plain words about the address, never about anything read.
+        addProblem = typeof e === "string" && e ? e : "Could not add that address.";
+        draw();
+        return;
+      } finally {
+        busy.delete("source:add");
+      }
+      // Adding checks the address: a feed that cannot be read is said so now, not when the Feed is next opened.
+      // The guard is released first, so a second Add during this fetch is taken; check() queues behind a running one.
+      await check();
+    }
+
+    async function removeSource(s) {
+      const key = `source:${s.id}`;
+      if (busy.has(key)) return;
+      busy.add(key);
+      try {
+        await api.feedRemove(s.id);
+        problem = "";
+        await refresh();
+      } catch (e) {
+        problem = "Could not remove that source.";
+        await refresh(true);
+      } finally {
+        busy.delete(key);
+      }
+    }
+
+    function sourcesBlock() {
+      const limit = feed && feed.limit ? feed.limit : 5;
+      const sources = feed && Array.isArray(feed.sources) ? feed.sources : [];
+      const list = el("ul");
+      list.replaceChildren(...sources.map((s) => {
+        const li = el("li", "", { "data-kind": "source" });
+        const words = el("div", "", { class: "words" });
+        const kids = [el("p", s.name, { class: "title" }), el("p", s.url, { class: "link" })];
+        if (s.problem) kids.push(el("p", s.problem, { class: "problem" }));
+        words.replaceChildren(...kids);
+        const steps = el("div", "", { class: "steps" });
+        steps.replaceChildren(button("Remove", () => removeSource(s), { "aria-label": `Remove: ${s.name}` }));
+        li.replaceChildren(words, steps);
+        return li;
+      }));
+      // One field for the page's life: a redraw moves it, so what was typed and the caret stay (draw restores focus).
+      if (!addressField) {
+        addressField = el("input", "", { type: "text", "aria-label": "Feed address", placeholder: "https://example.com/feed.xml", autocomplete: "off", spellcheck: "false" });
+        addressField.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) addSource(); });
+      }
+      const form = el("div", "", { class: "source-add" });
+      form.replaceChildren(addressField, button("Add", addSource));
+      const refused = addProblem ? [el("p", addProblem, { class: "problem", role: "alert" })] : [];
+      return [
+        el("h2", "Sources"),
+        ...(sources.length ? [list] : [el("p", "No sources yet. Add the address of a public RSS or Atom feed.", { class: "empty" })]),
+        form,
+        ...refused,
+        el("p", `${limit} a day`, { class: "facts" }),
+      ];
+    }
+
+    function feedView() {
+      const body = [];
+      body.push(...muted.map(mutedLine));
+      body.push(...groups(rows, now()).flatMap(group));
+      const cards = rows.filter((r) => r.kind === "update" && (acted.has(r.id) || r.state === "open" || r.state === "proposed")).sort((a, b) => b.id - a.id);
+      const list = el("ul");
+      list.replaceChildren(...cards.map(updateCard));
+      body.push(el("h2", "Updates"));
+      if (checking > 0 && !cards.length) body.push(el("p", "Checking your sources…", { class: "empty", role: "status" }));
+      else if (!cards.length) body.push(el("p", "Nothing new from your sources.", { class: "empty" }));
+      else body.push(list);
+      body.push(...sourcesBlock());
+      return body;
+    }
+
     function group(g) {
       const list = el("ul");
       list.replaceChildren(...g.rows.map(item));
@@ -443,9 +697,45 @@
 
     /** Switch to a view: draw it now, then read the list again. What a tab press does. */
     function show(name) {
+      addProblem = "";
       view = name;
+      acted.clear();
       draw();
-      refresh();
+      if (name === "feed") openFeed();
+      else refresh();
+    }
+
+    /**
+     * Asks the shell to fetch the sources not read today, then reads the list again. Never on a timer. The shell
+     * runs one fetch at a time, and the page is its only caller, so a check that finds the page's own fetch still
+     * going waits for it to end and then fetches again: a source added meanwhile is still fetched. If the shell
+     * says it is busy anyway, nothing ran, and that is said.
+     */
+    async function check() {
+      checking += 1;
+      draw();
+      try {
+        while (fetching) await fetching.catch(() => {});
+        const mine = api.feedRefresh();
+        fetching = mine;
+        let result;
+        try {
+          result = await mine;
+        } finally {
+          if (fetching === mine) fetching = null;
+        }
+        if (result && result.busy) problem = "Could not check your sources just now. Try again in a moment.";
+      } catch (e) {
+        problem = "Could not check your sources. What is stored is shown.";
+      }
+      checking -= 1;
+      if (view === "feed") await refresh(!!problem);
+    }
+
+    /** The Feed was opened (#181): draw what is stored, then check. A failure leaves what is stored on screen. */
+    async function openFeed() {
+      await refresh();
+      if (view === "feed") await check();
     }
 
     function draw() {
@@ -467,13 +757,22 @@
       const body = [];
       if (problem) body.push(el("p", problem, { class: "problem", role: "alert" }));
       if (view === "settings") body.push(...settings());
-      else if (rows !== null) {
+      else if (view === "feed") {
+        if (rows !== null) body.push(...feedView());
+      } else if (rows !== null) {
         body.push(...muted.map(mutedLine));
         const shown = view === "today" ? groups(rows, now()) : sections(rows).filter((s) => s.title !== "Closed" || s.rows.length);
         if (view === "today" && !shown.length) body.push(el("p", EMPTY, { class: "empty" }));
+        if (view === "tasks") body.push(taskForm());
         body.push(...shown.flatMap(group));
       }
+      // Taking the address field out of the page drops its focus, so put the focus and caret back.
+      const field = addressField && doc.activeElement === addressField ? { from: addressField.selectionStart, to: addressField.selectionEnd } : null;
       ui.root.replaceChildren(...tabs, ...body);
+      if (field && view === "feed") {
+        addressField.focus();
+        try { addressField.setSelectionRange(field.from, field.to); } catch (e) { /* a field type without a caret */ }
+      }
       if (arrived && ui.scrollTo) ui.scrollTo(focus);
     }
 
@@ -487,7 +786,7 @@
       focusItem: async (id) => {
         focus = id;
         focusPending = true;
-        if (view === "settings") view = "today";
+        if (view === "settings" || view === "feed") view = "today";
         await refresh();
       },
     };

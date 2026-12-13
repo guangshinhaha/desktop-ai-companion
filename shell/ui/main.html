@@ -12,11 +12,13 @@
   <nav aria-label="Views">
     <button type="button" data-view="chat" aria-pressed="true">Chat</button>
     <button type="button" data-view="today" aria-pressed="false">Today</button>
+    <button type="button" data-view="feed" aria-pressed="false">Feed</button>
     <button type="button" data-view="tasks" aria-pressed="false">Tasks</button>
     <button type="button" data-view="settings" aria-pressed="false">Settings</button>
   </nav>
   <main>
     <p id="notice" hidden></p>
+    <p data-drop hidden>Drop a document to summarise it</p>
     <section id="today" aria-label="Today" hidden></section>
     <section data-pane="chat" aria-label="Chat">
       <div data-thread>

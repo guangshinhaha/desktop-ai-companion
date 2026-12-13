@@ -1,10 +1,10 @@
-// The prototype main window's sidebar (#258, decision 0018): Chat, Today, Tasks and Settings. Only main.html
+// The prototype main window's sidebar (#258, decision 0018): Chat, Today, Feed, Tasks and Settings. Only main.html
 // loads this file; the officer page does not, so it never builds a sidebar. The sidebar owns two values: whether the
 // list section is showing or chat, and which view `today.js` last reported. Nothing is stored and nothing is timed.
 (function (root) {
   "use strict";
 
-  const LIST_VIEWS = ["today", "tasks", "settings"];
+  const LIST_VIEWS = ["today", "feed", "tasks", "settings"];
 
   /**
    * `opts.onList`: start with the list showing (a clicked notification names an item). Returns `onView`, which
