@@ -69,6 +69,7 @@
       list: () => invoke("items_list"),
       act: (id, action, until) => invoke("item_act", { id, action, until }),
       repeat: (id, every) => invoke("todo_repeat", { id, every }),
+      ideaRepeat: (id, every) => invoke("idea_repeat", { id, every }),
       muted: () => invoke("rules_muted"),
       unmute: (rule, subject) => invoke("rule_unmute", { rule, subject }),
       notifyGet: () => invoke("notify_settings_get"),
@@ -77,6 +78,11 @@
       taskAdd: (title, classification) => invoke("assistant_task_add", { title, classification }),
       taskStart: (id) => invoke("assistant_task_start", { id }),
       taskOutput: (id) => invoke("assistant_task_output", { id }),
+      // The prototype's main window only (#173): the officer page never calls these.
+      connections: () => invoke("connections_view"),
+      connect: (label) => invoke("connection_add", { label }),
+      pause: (paused) => invoke("connections_pause", { paused }),
+      disconnect: (id) => invoke("connection_remove", { id }),
     };
   }
 
@@ -89,6 +95,13 @@
     let notifyRead = false;
     let notify = null; // { hide_names, quiet_from, quiet_to }, read when Settings shows
     let permission = "";
+    // Connections (#173), read only in the prototype's main window: { paused, connections: [...] }, or null.
+    let conns = null;
+    let connsRead = false;
+    let connecting = false;
+    let confirming = null; // the id whose "Disconnect and delete" is waiting for a second press
+    let connectProblem = "";
+    let removeNote = "";
     let rows = null; // null until the list has been read
     let muted = []; // the series the officer has muted (#164), read with the list
     let view = "today";
@@ -97,7 +110,11 @@
     const busy = new Set();
     const drafts = new Map(); // id -> the draft an assistant task made, shown while its row is open
     let newTask = ""; // what is typed in the "give the assistant a task" box, kept across redraws
+    const choosing = new Set(); // idea cards showing their schedule step (#182)
     let reads = 0;
+
+    /** Only the prototype's main page asks (its body says so); the officer canvas page never shows connections. */
+    const mainWindow = () => Boolean(doc.body && doc.body.dataset && doc.body.dataset.window === "main");
 
     function el(tag, text, attrs) {
       const e = doc.createElement(tag);
@@ -118,7 +135,10 @@
       try { read = (await api.list()) || []; } catch (e) { read = null; }
       let mutedRead = null;
       try { mutedRead = (await api.muted()) || []; } catch (e) { mutedRead = null; }
-      if (view === "settings") await loadNotify();
+      if (view === "settings") {
+        await loadNotify();
+        await loadConns();
+      }
       if (mine !== reads) return; // a later read is on its way
       rows = read;
       if (mutedRead !== null) muted = mutedRead;
@@ -136,6 +156,56 @@
       try { notify = await api.notifyGet(); } catch (e) { /* the controls stay as they were */ }
       notifyRead = true;
       try { permission = String((await api.notifyStatus()) || ""); } catch (e) { permission = ""; }
+    }
+
+    async function loadConns() {
+      if (!mainWindow()) return;
+      try { conns = await api.connections(); } catch (e) { conns = null; }
+      connsRead = true;
+    }
+
+    async function connect(label) {
+      if (connecting) return;
+      connecting = true;
+      connectProblem = "";
+      removeNote = "";
+      draw();
+      try {
+        await api.connect(label);
+      } catch (e) {
+        connectProblem = e && typeof e.message === "string" ? e.message : "Could not connect that account.";
+      }
+      connecting = false;
+      await loadConns();
+      draw();
+    }
+
+    async function pause(paused) {
+      try {
+        conns = await api.pause(paused);
+        problem = "";
+      } catch (e) {
+        problem = "Could not save that. The settings show where things stand.";
+        await loadConns();
+      }
+      draw();
+    }
+
+    async function disconnect(c) {
+      if (busy.has(c.id)) return;
+      busy.add(c.id);
+      confirming = null;
+      removeNote = "";
+      draw();
+      try {
+        const done = await api.disconnect(c.id);
+        if (done && done.revoked === false) removeNote = "Could not reach Google. Remove access at myaccount.google.com/connections";
+      } catch (e) {
+        problem = "Could not disconnect that account. The settings show where things stand.";
+      }
+      busy.delete(c.id);
+      // The items that came from it are gone too, so the list is read again.
+      await refresh(true);
     }
 
     async function saveNotify(change) {
@@ -174,6 +244,33 @@
       } finally {
         busy.delete(r.id);
       }
+    }
+
+    /** The officer confirmed a schedule on an idea card. Only this makes anything repeat. */
+    async function ideaRepeat(r, every) {
+      if (busy.has(r.id)) return;
+      busy.add(r.id);
+      try {
+        await api.ideaRepeat(r.id, every);
+        choosing.delete(r.id);
+        problem = "";
+        await refresh();
+      } catch (e) {
+        choosing.delete(r.id);
+        problem = "Could not make that repeat. The list shows where things stand.";
+        await refresh(true);
+      } finally {
+        busy.delete(r.id);
+      }
+    }
+
+    /** An idea card has one button for its action, then Dismiss. The button opens the schedule step. */
+    function ideaSteps(r, step) {
+      if (choosing.has(r.id)) {
+        const pick = (label, every) => button(label, () => ideaRepeat(r, every), { "aria-label": `${label}: ${r.title}` });
+        return [pick("Every week", "weekly"), pick("Every month", "monthly"), button("Back", () => { choosing.delete(r.id); draw(); }, { "aria-label": `Back: ${r.title}` })];
+      }
+      return [button("Make it repeat", () => { choosing.add(r.id); draw(); }, { "aria-label": `Make it repeat: ${r.title}` }), step("Dismiss", "dismiss")];
     }
 
     async function unmute(m) {
@@ -317,6 +414,53 @@
       return [...body, hideRow, quietRow, el("p", "Times you set yourself always arrive. Quiet hours only move what the assistant chose.", { class: "facts" })];
     }
 
+    function connectionRow(c) {
+      const status = conns.paused ? "Paused" : c.enabled ? "On" : "Off: work accounts stay off";
+      const facts = [c.label === "work" ? "Work" : "Personal", c.access, c.last_sync === null ? "Not synced yet" : `Last synced ${D.format(c.last_sync, now())}`, status];
+      const words = el("div", "", { class: "words" });
+      words.replaceChildren(el("p", c.address, { class: "title" }), el("p", facts.join(" · "), { class: "facts" }));
+      const steps = el("div", "", { class: "steps" });
+      if (busy.has(c.id)) {
+        steps.replaceChildren(el("span", "Disconnecting and deleting what came from this account…", { class: "facts", role: "status" }));
+      } else if (confirming === c.id) {
+        steps.replaceChildren(
+          el("span", "Disconnect and delete what came from this account?", { class: "facts", role: "status" }),
+          button("Disconnect and delete", () => disconnect(c), { "aria-label": `Disconnect and delete: ${c.address}` }),
+          button("Cancel", () => { confirming = null; draw(); }, { "aria-label": `Cancel: ${c.address}` }),
+        );
+      } else {
+        steps.replaceChildren(button("Disconnect", () => { confirming = c.id; draw(); }, { "aria-label": `Disconnect: ${c.address}` }));
+      }
+      const li = el("li", "", { "data-state": c.enabled && !conns.paused ? "on" : "off" });
+      li.replaceChildren(words, steps);
+      return li;
+    }
+
+    function connections() {
+      if (!mainWindow()) return [];
+      const body = [el("h2", "Connections")];
+      if (conns === null) return connsRead ? [...body, el("p", "Could not read the connections", { class: "empty" })] : body;
+      if (connectProblem) body.push(el("p", connectProblem, { class: "problem", role: "alert" }));
+      if (removeNote) body.push(el("p", removeNote, { class: "facts", role: "status" }));
+      if (connecting) body.push(el("p", "Finish signing in in your browser.", { class: "facts", role: "status" }));
+      if (conns.connections.length) {
+        const list = el("ul");
+        list.replaceChildren(...conns.connections.map(connectionRow));
+        body.push(list);
+      } else {
+        body.push(el("p", "No accounts connected", { class: "empty" }));
+      }
+      const row = el("div", "", { class: "setting" });
+      const kids = [
+        button("Connect a personal account", () => connect("personal"), connecting ? { disabled: "disabled" } : {}),
+        button("Connect a work account", () => connect("work"), connecting ? { disabled: "disabled" } : {}),
+      ];
+      if (conns.connections.length) kids.push(button(conns.paused ? "Resume all" : "Pause all", () => pause(!conns.paused)));
+      row.replaceChildren(...kids);
+      body.push(row);
+      return body;
+    }
+
     function settings() {
       const list = el("ul");
       list.replaceChildren(...muted.map((m) => {
@@ -328,7 +472,7 @@
         li.replaceChildren(words, steps);
         return li;
       }));
-      return [...notifications(), el("h2", "Muted reminders"), ...(muted.length ? [list] : [el("p", "Nothing is muted", { class: "empty" })])];
+      return [...connections(), ...notifications(), el("h2", "Muted reminders"), ...(muted.length ? [list] : [el("p", "Nothing is muted", { class: "empty" })])];
     }
 
     function item(r) {
@@ -348,6 +492,7 @@
       let steps;
       if (just) steps = [step("Undo", "undo")];
       else if (state === "open") steps = [step("Done", "done"), step("Snooze", "snooze"), step("Dismiss", "dismiss")];
+      else if (state === "proposed" && r.kind === "idea" && r.action === "set_schedule") steps = ideaSteps(r, step);
       else if (state === "proposed") steps = [step("Accept", "accept"), step("Dismiss", "dismiss")];
       else if (state === "snoozed") steps = [step("Done", "done"), step("Dismiss", "dismiss"), step("Undo snooze", "undo")];
       else steps = state === "expired" ? [] : [step("Undo", "undo")];

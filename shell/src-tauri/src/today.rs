@@ -44,6 +44,9 @@ pub fn list(store: &Store, now: i64) -> Result<Vec<Value>, String> {
                 "owner": i.owner.as_str(), "work": i.work.map(|w| w.as_str()), "state": state.as_str(),
                 "due_at": i.due_at, "snooze_until": i.snooze_until, "close_reason": i.close_reason,
                 "closed_why": closed_why(i), "woke": woken, "work_note": work_note(store, i),
+                // What an idea offers: a word from the closed set and the to-do it acts on.
+                "action": match &i.action { Action::SetSchedule(_) => "set_schedule", _ => "none" },
+                "action_ref": match &i.action { Action::SetSchedule(r) => json!(r), _ => Value::Null },
             })
         })
         .collect())

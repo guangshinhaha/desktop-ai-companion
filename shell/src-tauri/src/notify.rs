@@ -139,6 +139,114 @@ fn out_of_quiet(zone: &dyn Zone, q: Option<QuietHours>, t: i64) -> i64 {
     zone.at(target, q.end)
 }
 
+/// Live items split into groups by subject (TD 2B "one per task") and the items that stand alone.
+fn grouped<'a>(live: &[&'a PlanItem]) -> (std::collections::BTreeMap<&'a str, Vec<&'a PlanItem>>, Vec<&'a PlanItem>) {
+    let mut groups: std::collections::BTreeMap<&str, Vec<&PlanItem>> = std::collections::BTreeMap::new();
+    let mut singles: Vec<&PlanItem> = Vec::new();
+    for item in live {
+        match group_of(item) {
+            Some(subject) => groups.entry(subject).or_default().push(item),
+            None => singles.push(item),
+        }
+    }
+    (groups, singles)
+}
+
+/// The one member of a group that is shown; the rest only lend it a due time.
+fn head_of<'a>(members: &[&'a PlanItem]) -> &'a PlanItem {
+    members
+        .iter()
+        .min_by_key(|m| (rank(m.kind).unwrap_or(u8::MAX), m.due_at.unwrap_or(i64::MAX), m.id))
+        .copied()
+        .expect("a group has a member")
+}
+
+/// What the officer sees as separate things: one item per group, plus every item that stands alone.
+fn shown(items: &[PlanItem]) -> Vec<&PlanItem> {
+    let live: Vec<&PlanItem> = items.iter().filter(|i| notifiable(i)).collect();
+    let (groups, singles) = grouped(&live);
+    let mut out: Vec<&PlanItem> = groups.values().map(|m| head_of(m)).collect();
+    out.extend(singles);
+    out
+}
+
+/// What is due on `day`, one item per group. The morning summary counts this and the briefing lists it, so
+/// the two cannot disagree on what is due.
+pub fn due_on<'a>(items: &'a [PlanItem], zone: &dyn Zone, day: Date) -> Vec<&'a PlanItem> {
+    shown(items).into_iter().filter(|i| i.due_at.is_some_and(|t| zone.date_of(t) == day)).collect()
+}
+
+/// What the briefing says when nothing is due.
+pub const NOTHING_DUE: &str = "Nothing due today";
+
+/// One line of the briefing: an item and why it is listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BriefingLine {
+    pub item: i64,
+    pub title: String,
+    pub reason: String,
+}
+
+/// The morning briefing (#260): what is due today and what slipped, each with its reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Briefing {
+    pub due_today: Vec<BriefingLine>,
+    pub overdue: Vec<BriefingLine>,
+}
+
+impl Briefing {
+    pub fn is_empty(&self) -> bool {
+        self.due_today.is_empty() && self.overdue.is_empty()
+    }
+}
+
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+fn clock_text(minute: u32) -> String {
+    let (h, m) = (minute / 60, minute % 60);
+    let suffix = if h < 12 { "am" } else { "pm" };
+    let h12 = if h % 12 == 0 { 12 } else { h % 12 };
+    if m == 0 { format!("{h12}{suffix}") } else { format!("{h12}:{m:02}{suffix}") }
+}
+
+fn snooze_text(n: u32) -> Option<String> {
+    match n {
+        0 | 1 => None,
+        2 => Some("snoozed twice".to_string()),
+        n => Some(format!("snoozed {n} times")),
+    }
+}
+
+/// The briefing for the day `now` falls on. Pure: `snoozes` is how many times each item was snoozed, read by
+/// the store. An item due earlier today stays under "due today", so the count matches the morning summary.
+pub fn briefing(items: &[PlanItem], snoozes: &std::collections::BTreeMap<i64, u32>, zone: &dyn Zone, now: i64) -> Briefing {
+    let today = zone.date_of(now);
+    let start = zone.at(today, 0);
+    let line = |i: &PlanItem, when: String| {
+        let reason = match snooze_text(snoozes.get(&i.id).copied().unwrap_or(0)) {
+            Some(s) => format!("{when}, {s}"),
+            None => when,
+        };
+        BriefingLine { item: i.id, title: i.title.trim().to_string(), reason }
+    };
+    let mut due: Vec<&PlanItem> = due_on(items, zone, today);
+    due.sort_by_key(|i| (i.due_at, i.id));
+    let due_today = due
+        .iter()
+        .map(|i| line(i, format!("due today {}", clock_text(minute_of(zone, i.due_at.unwrap_or(start)).1))))
+        .collect();
+    let mut late: Vec<&PlanItem> = shown(items).into_iter().filter(|i| i.due_at.is_some_and(|t| t < start)).collect();
+    late.sort_by_key(|i| (i.due_at, i.id));
+    let overdue = late
+        .iter()
+        .map(|i| {
+            let d = zone.date_of(i.due_at.unwrap_or(start));
+            line(i, format!("due {} {}", d.d, MONTHS[(d.m as usize - 1) % 12]))
+        })
+        .collect();
+    Briefing { due_today, overdue }
+}
+
 /// What should be pending now, soonest first and at most [`MAX_PENDING`]. Order of work: item
 /// notifications, quiet-hour moves, the daily cap, summaries, the cut.
 pub fn plan(items: &[PlanItem], settings: &NotifySettings, zone: &dyn Zone, now: i64) -> Vec<Planned> {
@@ -152,24 +260,11 @@ pub fn plan(items: &[PlanItem], settings: &NotifySettings, zone: &dyn Zone, now:
     };
 
     // One shown item per group; the rest of the group only lends it a due time.
-    let mut groups: std::collections::BTreeMap<&str, Vec<&PlanItem>> = std::collections::BTreeMap::new();
-    let mut singles: Vec<&PlanItem> = Vec::new();
-    for item in &live {
-        match group_of(item) {
-            Some(subject) => groups.entry(subject).or_default().push(item),
-            None => singles.push(item),
-        }
-    }
+    let (groups, singles) = grouped(&live);
     // (item, fire_at, set by officer)
     let mut entries: Vec<(&PlanItem, i64, bool)> = Vec::new();
-    let mut shown: Vec<&PlanItem> = Vec::new();
     for members in groups.values() {
-        let head = members
-            .iter()
-            .min_by_key(|m| (rank(m.kind).unwrap_or(u8::MAX), m.due_at.unwrap_or(i64::MAX), m.id))
-            .copied()
-            .expect("a group has a member");
-        shown.push(head);
+        let head = head_of(members);
         // A quiet member contributes no time, so a quiet item never hides a new due period.
         let best = members.iter().filter(|m| !m.quiet).filter_map(|m| own_time(m, now)).min_by_key(|(t, _)| *t);
         if let Some((t, officer)) = best {
@@ -177,7 +272,6 @@ pub fn plan(items: &[PlanItem], settings: &NotifySettings, zone: &dyn Zone, now:
         }
     }
     for item in &singles {
-        shown.push(item);
         if !item.quiet {
             if let Some((t, officer)) = own_time(item, now) {
                 entries.push((item, t, officer));
@@ -216,11 +310,7 @@ pub fn plan(items: &[PlanItem], settings: &NotifySettings, zone: &dyn Zone, now:
         if day.weekday() >= 5 {
             continue;
         }
-        let due_that_day = shown
-            .iter()
-            .filter(|i| notifiable(i))
-            .filter(|i| i.due_at.is_some_and(|t| zone.date_of(t) == day))
-            .count();
+        let due_that_day = due_on(items, zone, day).len();
         if due_that_day == 0 {
             continue;
         }
