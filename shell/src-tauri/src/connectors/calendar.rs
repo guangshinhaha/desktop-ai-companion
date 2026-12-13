@@ -148,6 +148,18 @@ fn clean(s: &str, max: usize) -> Option<String> {
     (!t.is_empty()).then(|| t.chars().take(max).collect())
 }
 
+/// The most a meeting may last. Longer ones (a year-long block, a bad end time) are not meetings.
+const MAX_LENGTH_SECS: i64 = 7 * 86_400;
+
+/// What a title holds that looks like an address: each whitespace or bracket separated piece with an `@`
+/// that has text on both sides. A title is typed by whoever made the invite, so it can carry anything.
+fn address_like(title: &str) -> Vec<&str> {
+    title
+        .split(|c: char| c.is_whitespace() || "<>()[],;:\"'".contains(c))
+        .filter(|t| t.split_once('@').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty()))
+        .collect()
+}
+
 /// One sync of one connection. `manual` is the user's own refresh, which ignores the five-minute gap.
 pub fn sync(open: &dyn Fn() -> Result<Store, CalendarError>, host: &dyn CalendarHost, connection: &str, manual: bool) -> Result<Outcome, CalendarError> {
     let _one_at_a_time = InFlight::take(connection)?;
@@ -216,6 +228,9 @@ pub fn sync(open: &dyn Fn() -> Result<Store, CalendarError>, host: &dyn Calendar
     }
     let mut drafts: Vec<Draft> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
+    // An id one copy of which is blocked stays out, whichever copy came first: a second copy of an event
+    // (a page boundary that moved) must not slip past the filter behind a clean first one.
+    let mut dead: HashSet<String> = HashSet::new();
     let (mut dropped_address, mut left_out) = (0usize, 0usize);
     let own = address.to_lowercase();
     for e in &raw {
@@ -231,7 +246,12 @@ pub fn sync(open: &dyn Fn() -> Result<Store, CalendarError>, host: &dyn Calendar
             continue;
         }
         let Some(id) = o.get("id").and_then(Value::as_str).filter(|i| id_ok(i)) else { continue };
-        if !seen.insert(id.to_string()) {
+        // An event that ends before it starts, or lasts more than a week, is not a meeting.
+        if end <= start || (end - start).whole_seconds() > MAX_LENGTH_SECS {
+            left_out += 1;
+            continue;
+        }
+        if dead.contains(id) {
             continue;
         }
         let mut addresses: Vec<String> = Vec::new();
@@ -245,8 +265,19 @@ pub fn sync(open: &dyn Fn() -> Result<Store, CalendarError>, host: &dyn Calendar
                 addresses.push(a.to_string());
             }
         }
-        if addresses.iter().any(|a| blocked(a, &user_list)) {
+        // The title is checked as the mail subject is (decision 0017 section 2): a blocked address in it drops the
+        // meeting, and any other address in it is not kept in clear.
+        let summary = o.get("summary").and_then(Value::as_str).unwrap_or("");
+        let in_title = address_like(summary);
+        if addresses.iter().any(|a| blocked(a, &user_list)) || in_title.iter().any(|a| blocked(a, &user_list)) {
             dropped_address += 1;
+            dead.insert(id.to_string());
+            if let Some(at) = drafts.iter().position(|d| d.id == id) {
+                drafts.remove(at);
+            }
+            continue;
+        }
+        if !seen.insert(id.to_string()) {
             continue;
         }
         let mut people: Vec<String> = Vec::new();
@@ -256,7 +287,11 @@ pub fn sync(open: &dyn Fn() -> Result<Store, CalendarError>, host: &dyn Calendar
                 people.push(a);
             }
         }
-        let title = o.get("summary").and_then(Value::as_str).and_then(|t| clean(t, MAX_TITLE)).unwrap_or_else(|| "(No title)".to_string());
+        let mut shown = summary.to_string();
+        for a in address_like(summary) {
+            shown = shown.replace(a, "[address]");
+        }
+        let title = clean(&shown, MAX_TITLE).unwrap_or_else(|| "(No title)".to_string());
         drafts.push(Draft { id: id.to_string(), start: start.unix_timestamp(), end: end.unix_timestamp(), title, people });
         if drafts.len() == CALENDAR_MAX_EVENTS {
             cut_off = true;
@@ -294,6 +329,11 @@ pub fn sync(open: &dyn Fn() -> Result<Store, CalendarError>, host: &dyn Calendar
             CalendarEvent { id: d.id, start: d.start, end: d.end, title: d.title, people }
         })
         .collect();
-    let kept = open()?.apply_calendar(connection, &events, now).map_err(|_| CalendarError::Store)?;
+    // The switch may have been thrown, or the account turned off, while the pages were being read.
+    let mut store = open()?;
+    if !store.may_sync(connection) {
+        return Err(CalendarError::Off);
+    }
+    let kept = store.apply_calendar(connection, &events, now).map_err(|_| CalendarError::Store)?;
     Ok(Outcome::Done { kept, dropped_address, left_out, cut_off })
 }

@@ -388,3 +388,72 @@ fn the_title_is_cleaned_and_a_missing_one_is_named() {
     let titles: Vec<String> = w.meetings().into_iter().map(|m| m.title).collect();
     assert_eq!(titles, vec!["Lineonetwo", "(No title)"]);
 }
+
+// ---------------------------------------------------------------- found by the adversarial review
+
+#[test]
+fn a_blocked_address_in_the_title_drops_the_meeting_and_another_address_is_not_kept_in_clear() {
+    let w = world("title-address");
+    w.answer(vec![
+        event("a", "Call pat@moe.gov.sg about the budget", NOW + 600, NOW + 1200, &["dev@example.com"]),
+        event("b", "Lunch with <kim@example.org>, then (lee@example.net).", NOW + 600, NOW + 1200, &[]),
+        event("c", "Email me@ at noon", NOW + 600, NOW + 1200, &[]),
+    ]);
+    let out = w.sync(true).unwrap();
+    assert!(matches!(out, Outcome::Done { kept: 2, dropped_address: 1, .. }), "{out:?}");
+    let mut titles: Vec<String> = w.meetings().into_iter().map(|m| m.title).collect();
+    titles.sort();
+    assert_eq!(titles, vec!["Email me@ at noon", "Lunch with <[address]>, then ([address])."]);
+}
+
+#[test]
+fn a_blocked_copy_of_an_event_id_keeps_the_event_out_whichever_copy_came_first() {
+    for (name, first_is_clean) in [("dup-clean-first", true), ("dup-blocked-first", false)] {
+        let w = world(name);
+        let clean = event("d1", "Clean copy", NOW + 600, NOW + 1200, &["dev@example.com"]);
+        let blocked = event("d1", "Blocked copy", NOW + 600, NOW + 1200, &["pat@moe.gov.sg"]);
+        w.answer(if first_is_clean { vec![clean, blocked] } else { vec![blocked, clean] });
+        w.sync(true).unwrap();
+        assert!(w.meetings().is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn an_event_that_ends_before_it_starts_or_lasts_more_than_a_week_is_not_a_meeting() {
+    let w = world("times");
+    w.answer(vec![
+        event("rev", "Backwards", NOW + 1200, NOW + 600, &[]),
+        event("zero", "Zero", NOW + 600, NOW + 600, &[]),
+        event("forever", "Never ends", NOW + 600, NOW + 3 * 365 * 86_400, &[]),
+        event("long", "Conference", NOW + 600, NOW + 600 + 3 * 86_400, &[]),
+    ]);
+    let out = w.sync(true).unwrap();
+    assert!(matches!(out, Outcome::Done { kept: 1, left_out: 3, .. }), "{out:?}");
+    assert_eq!(w.meetings()[0].title, "Conference");
+}
+
+#[test]
+fn a_sync_that_finds_the_account_paused_after_reading_saves_nothing() {
+    let w = world("pause-late");
+    w.answer(vec![event("a", "Old", NOW + 600, NOW + 1200, &[])]);
+    w.sync(true).unwrap();
+    // The relay allows a request only while the account may sync, so pause lands between the last page and the
+    // save: the save is checked again.
+    struct Pausing<'a>(&'a World);
+    impl calendar::CalendarHost for Pausing<'_> {
+        fn line(&self, line: &Value) -> Value {
+            let reply = self.0.relay.handle(line);
+            if line.get("hash").is_some() {
+                open_at(&self.0.dir).set_paused(true, NOW).unwrap();
+            }
+            reply
+        }
+        fn now(&self) -> i64 {
+            NOW
+        }
+    }
+    w.answer(vec![event("b", "New", NOW + 600, NOW + 1200, &["dev@example.com"])]);
+    let open = || Ok(open_at(&w.dir));
+    assert_eq!(calendar::sync(&open, &Pausing(&w), &w.conn, true).unwrap_err(), CalendarError::Off);
+    assert_eq!(w.meetings().into_iter().map(|m| m.title).collect::<Vec<_>>(), vec!["Old"]);
+}
