@@ -2,7 +2,7 @@
 //! on one row. Every change is the officer's (`Via::Shell`). Item text is personal data: it goes to
 //! the canvas only, and no error here carries it.
 
-use crate::store::{same_title, Action, ItemDraft, ItemEvent, ItemView, Kind, Origin, Owner, State, Store, Via};
+use crate::store::{same_title, Action, ItemDraft, ItemEvent, ItemView, Kind, Origin, Owner, State, Store, Via, Work};
 use serde_json::{json, Value};
 
 /// A snooze whose time has passed.
@@ -21,6 +21,15 @@ fn closed_why(item: &ItemView) -> Option<String> {
     Some(item.close_reason.clone().unwrap_or_else(|| by_officer.into()))
 }
 
+/// Why an assistant task failed, in plain words (#171). Only a failed task has one.
+fn work_note(store: &Store, item: &ItemView) -> Option<&'static str> {
+    if item.work != Some(Work::Failed) {
+        return None;
+    }
+    let note = store.work_note(item.id).ok().flatten()?;
+    Some(crate::assistant::failed_plain(&note))
+}
+
 /// Every item that still has its text. Reading writes nothing: a snooze whose time has passed is
 /// shown as open and stays stored as snoozed until the officer acts on it.
 pub fn list(store: &Store, now: i64) -> Result<Vec<Value>, String> {
@@ -34,7 +43,7 @@ pub fn list(store: &Store, now: i64) -> Result<Vec<Value>, String> {
                 "id": i.id, "kind": i.kind.as_str(), "title": i.title, "why": i.why,
                 "owner": i.owner.as_str(), "work": i.work.map(|w| w.as_str()), "state": state.as_str(),
                 "due_at": i.due_at, "snooze_until": i.snooze_until, "close_reason": i.close_reason,
-                "closed_why": closed_why(i), "woke": woken,
+                "closed_why": closed_why(i), "woke": woken, "work_note": work_note(store, i),
                 // What an idea offers: a word from the closed set and the to-do it acts on.
                 "action": match &i.action { Action::SetSchedule(_) => "set_schedule", _ => "none" },
                 "action_ref": match &i.action { Action::SetSchedule(r) => json!(r), _ => Value::Null },

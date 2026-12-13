@@ -157,6 +157,7 @@ canvas[data-orb="20"] { width: 20px; height: 20px; }
 #today .title { font-size: var(--size-message); font-weight: var(--weight-label); text-wrap: balance; }
 #today .facts, #today .empty { color: var(--text-secondary); }
 #today .facts { margin-top: var(--gap-xs); font-variant-numeric: tabular-nums; }
+#today .draft { margin-top: var(--gap-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
 #today .empty { margin-top: var(--gap-xl); font-size: var(--size-message); }
 #today .problem { margin-top: var(--gap-s); color: var(--overdue); }
 #today .steps { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--gap-xs); flex: none; }

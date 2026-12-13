@@ -46,3 +46,4 @@ button:focus-visible { outline: 2px solid Highlight; outline-offset: 1px; }
 #today .setting input[type="time"] { padding: 4px 8px; font-size: 13px; max-width: none; }
 #today .setting input[type="checkbox"] { flex: none; width: auto; margin: 0; }
 #today .facts { margin-top: 4px; }
+#today .draft { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }

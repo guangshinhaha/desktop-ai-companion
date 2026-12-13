@@ -32,9 +32,9 @@ class Node {
 const all = (n) => [n, ...n.children.flatMap(all)];
 const tick = () => new Promise((r) => setImmediate(r));
 
-async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify, status, notifySet, main, view: connView, connect, pause, disconnect } = {}) {
+async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify, status, notifySet, main, view: connView, connect, pause, disconnect, taskStart, taskOutput, taskAdd, level } = {}) {
   const box = new Node("section");
-  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], ideaRepeat: [], unmute: [], notifySet: [], scrolled: [], connections: 0, connect: [], pause: [], disconnect: [] };
+  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], ideaRepeat: [], unmute: [], notifySet: [], scrolled: [], connections: 0, connect: [], pause: [], disconnect: [], start: [], output: [], add: [] };
   let connState = connView || { paused: false, connections: [] };
   const settings = notify || { hide_names: false, quiet_from: 1320, quiet_to: 480 };
   const api = {
@@ -44,6 +44,9 @@ async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify
     ideaRepeat: async (id, every) => { calls.ideaRepeat.push([id, every]); if (ideaRepeat) ideaRepeat(id, every); },
     muted: async () => { calls.muted++; return muted ? muted(calls.muted) : []; },
     unmute: async (rule, subject) => { calls.unmute.push([rule, subject]); },
+    taskStart: async (id) => { calls.start.push(id); if (taskStart) return taskStart(id); return { work: "working" }; },
+    taskOutput: async (id) => { calls.output.push(id); return taskOutput ? taskOutput(id) : "A made-up draft."; },
+    taskAdd: async (title, classification) => { calls.add.push([title, classification]); if (taskAdd) return taskAdd(title); return { added: 1 }; },
     notifyGet: async () => settings,
     notifyStatus: async () => status || "on",
     notifySet: async (change) => { calls.notifySet.push(change); if (notifySet) return notifySet(change); return { hide_names: change.hideNames, quiet_from: change.quietFrom, quiet_to: change.quietTo }; },
@@ -55,7 +58,7 @@ async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify
   };
   const doc = { createElement: (t) => new Node(t) };
   if (main) doc.body = { dataset: { window: "main" } };
-  const today = T.createToday(doc, api, { root: box, now: () => NOW, focus, scrollTo: (id) => calls.scrolled.push(id) });
+  const today = T.createToday(doc, api, { root: box, now: () => NOW, focus, scrollTo: (id) => calls.scrolled.push(id), classification: () => (level === undefined ? "synthetic" : level) });
   await tick();
   const nodes = () => all(box);
   const headings = () => nodes().filter((n) => n.tag === "h2").map((n) => n.textContent);
@@ -410,6 +413,109 @@ test("the time helpers round-trip and refuse anything that is not HH:MM", () => 
   assert.equal(T.toTime(null), "");
   assert.equal(T.fromTime("08:05"), 485);
   for (const bad of ["", "8:05", "24:00", "12:60", "ab:cd", null]) assert.equal(T.fromTime(bad), null, String(bad));
+});
+
+// ---- Tasks for the assistant (#171) ----
+
+const mine = (title, work, more = {}) => row(title, { owner: "assistant", work, why: "You gave this to the assistant", ...more });
+
+test("a task for the assistant that has not started shows Start, and nothing runs until it is pressed", async () => {
+  const t = await setup([mine("Draft a reply to the made-up supplier", "not_started")]);
+  await t.view("Tasks");
+  assert.ok(t.buttons("Draft a reply").includes("Start"));
+  assert.ok(t.item("Draft a reply").textContent.includes("Not started"));
+  assert.deepEqual(t.calls.start, []);
+});
+
+test("Start asks the shell to start that one task, then reads the list again", async () => {
+  const rows = [mine("Draft a reply", "not_started")];
+  let started = false;
+  const t = await setup(rows, { list: () => (started ? [{ ...rows[0], work: "working" }] : rows), taskStart: () => { started = true; } });
+  await t.view("Tasks");
+  const reads = t.calls.list;
+  await t.press("Draft a reply", "Start");
+  assert.deepEqual(t.calls.start, [rows[0].id]);
+  assert.ok(t.calls.list > reads);
+  assert.ok(t.item("Draft a reply").textContent.includes("Working"));
+  assert.ok(!t.buttons("Draft a reply").includes("Start"), "a working task cannot be started again");
+});
+
+test("each of the five states is labelled, and only a task that has not started has Start", async () => {
+  const states = [["not_started", "Not started"], ["working", "Working"], ["waiting_approval", "Waiting for your approval"], ["ready", "Ready"], ["failed", "Failed"]];
+  const t = await setup(states.map(([w]) => mine(`task ${w}`, w)));
+  await t.view("Tasks");
+  for (const [w, label] of states) {
+    assert.ok(t.item(`task ${w}`).textContent.includes(label), w);
+    assert.equal(t.buttons(`task ${w}`).includes("Start"), w === "not_started", w);
+  }
+});
+
+test("a failed task says why in plain words, and cannot be started again", async () => {
+  const t = await setup([mine("Draft x", "failed", { work_note: "The app closed while this was running, so it stopped. Nothing was sent anywhere." })]);
+  await t.view("Tasks");
+  assert.ok(t.item("Draft x").textContent.includes("Failed"));
+  assert.ok(t.item("Draft x").textContent.includes("The app closed while this was running"));
+  assert.ok(!t.buttons("Draft x").includes("Start"));
+});
+
+test("a ready task shows its draft on Read draft and hides it again", async () => {
+  const t = await setup([mine("Draft y", "ready")], { taskOutput: () => "Dear made-up supplier,\nThank you." });
+  await t.view("Tasks");
+  assert.ok(!t.item("Draft y").textContent.includes("Dear made-up supplier"));
+  await t.press("Draft y", "Read draft");
+  assert.ok(t.item("Draft y").textContent.includes("Dear made-up supplier"));
+  assert.deepEqual(t.calls.output, [next]);
+  await t.press("Draft y", "Hide draft");
+  assert.ok(!t.item("Draft y").textContent.includes("Dear made-up supplier"));
+});
+
+test("a task that could not start says so and the list shows where things stand", async () => {
+  const t = await setup([mine("Draft z", "not_started")], { taskStart: () => { throw new Error("secret detail"); } });
+  await t.view("Tasks");
+  await t.press("Draft z", "Start");
+  assert.match(t.box.textContent, /Could not start that/);
+  assert.ok(!t.box.textContent.includes("secret detail"));
+});
+
+test("giving the assistant a task sends the title and the chosen classification, and it is not started", async () => {
+  const t = await setup([]);
+  await t.view("Tasks");
+  t.field("assistant-task").value = "  Draft the made-up agenda ";
+  t.field("assistant-task").on.input();
+  const add = all(t.box).find((n) => n.tag === "button" && n.textContent === "Add task");
+  add.click();
+  await tick();
+  assert.deepEqual(t.calls.add, [["Draft the made-up agenda", "synthetic"]]);
+  assert.deepEqual(t.calls.start, []);
+});
+
+test("a task is not added with no classification chosen", async () => {
+  const t = await setup([], { level: "" });
+  await t.view("Tasks");
+  t.field("assistant-task").value = "Draft the made-up agenda";
+  t.field("assistant-task").on.input();
+  all(t.box).find((n) => n.tag === "button" && n.textContent === "Add task").click();
+  await tick();
+  assert.deepEqual(t.calls.add, []);
+  assert.match(t.box.textContent, /Choose a classification first/);
+  assert.equal(t.field("assistant-task").value, "Draft the made-up agenda", "what was typed is kept");
+});
+
+test("the page asks the shell for Start and nothing else on load", async () => {
+  const seen = [];
+  const api = T.todayApi((cmd) => { seen.push(cmd); return Promise.resolve([]); });
+  await Promise.all([api.list(), api.muted()]);
+  assert.ok(!seen.some((c) => c.startsWith("assistant_task")), seen.join());
+  await api.taskStart(1);
+  assert.deepEqual(seen.slice(-1), ["assistant_task_start"]);
+});
+
+test("only the Start button's handler calls taskStart", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "today.js"), "utf8");
+  const uses = src.split("\n").filter((l) => /api\.taskStart\(/.test(l));
+  assert.equal(uses.length, 1);
+  const chat = fs.readFileSync(path.join(__dirname, "..", "chat.js"), "utf8");
+  assert.ok(!/taskStart|assistant_task_start/.test(chat), "no other page code starts a task");
 });
 
 // MARK: idea cards (#182)

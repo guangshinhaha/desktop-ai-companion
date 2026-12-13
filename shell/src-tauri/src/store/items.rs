@@ -160,6 +160,92 @@ fn is_closed(state: State) -> bool {
     matches!(state, State::Done | State::Dismissed | State::Expired)
 }
 
+/// The closed table of an assistant item's `work` (#171). One move per line, and nothing else is allowed:
+/// a task is never set back to `not_started`, and a `ready` or `failed` one is final (a second try is a
+/// new task). `waiting_approval` is in the table and in the list, but nothing in M1 produces it, because
+/// nothing in M1 sends or changes anything outside the app.
+pub fn next_work(from: Work, to: Work) -> bool {
+    use Work::*;
+    matches!(
+        (from, to),
+        (NotStarted, Working)
+            | (Working, Ready | Failed | WaitingApproval)
+            | (WaitingApproval, Working | Failed)
+    )
+}
+
+/// The officer pressing Start. It is the only way into `working`: [`Store::start_work`] takes one, and
+/// nothing builds one except the Start command in `lib.rs` (a test reads the source to check that). A rule,
+/// a notification, a sync, an accepted proposal, a launch or a wake has none to give.
+#[derive(Debug)]
+pub struct UserStart(());
+
+impl UserStart {
+    /// Called only by the Start command, which is the officer's button press.
+    pub fn from_start_button() -> UserStart {
+        UserStart(())
+    }
+}
+
+/// How a working task ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkEnd {
+    Ready,
+    Failed,
+    WaitingApproval,
+}
+
+impl WorkEnd {
+    fn work(self) -> Work {
+        match self {
+            WorkEnd::Ready => Work::Ready,
+            WorkEnd::Failed => Work::Failed,
+            WorkEnd::WaitingApproval => Work::WaitingApproval,
+        }
+    }
+
+    fn recorded(self) -> &'static str {
+        match self {
+            WorkEnd::Ready => "work_ready",
+            WorkEnd::Failed => "work_failed",
+            WorkEnd::WaitingApproval => "work_waiting_approval",
+        }
+    }
+}
+
+/// An assistant item's `work` and `state`, read in a transaction.
+fn work_of(tx: &Transaction<'_>, id: i64) -> Result<(State, Work)> {
+    let (state, work): (String, Option<String>) = tx
+        .query_row(
+            "SELECT state, work FROM items WHERE id = ?1 AND owner = 'assistant' AND purged_at IS NULL",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| refused("no such assistant task"))?;
+    Ok((State::parse(&state)?, Work::parse(&work.ok_or_else(unreadable)?)?))
+}
+
+/// One `work` move and its history row, inside the caller's transaction. The move must be in [`next_work`].
+fn move_work(tx: &Transaction<'_>, id: i64, to: Work, event: &str, via: Via, reason: Option<&str>, now: i64) -> Result<()> {
+    let (state, from) = work_of(tx, id)?;
+    if !next_work(from, to) {
+        return Err(refused("the task cannot move that way from where it is"));
+    }
+    // A closed item keeps the time it was closed (the purge counts from it), even if its run ends later.
+    tx.execute(
+        "UPDATE items SET work = ?2, updated_at = CASE WHEN state IN ('done', 'dismissed', 'expired') THEN updated_at ELSE ?3 END
+         WHERE id = ?1",
+        params![id, to.as_str(), now],
+    )?;
+    // `from_state` and `to_state` hold the item's state, which a work move does not change; the move itself is the reason.
+    tx.execute(
+        "INSERT INTO item_events (item, at, event, via, from_state, to_state, reason) VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
+        params![id, now, event, via.as_str(), state.as_str(), reason],
+    )?;
+    Ok(())
+}
+
 /// An item as a rule or the officer writes it. It has no state or work status: the store sets both.
 #[derive(Debug, Clone)]
 pub struct ItemDraft<'a> {
@@ -356,7 +442,7 @@ pub(super) fn apply_in(
             return Err(refused("only a done or dismissed item can be undone"));
         }
         let earlier: String = tx.query_row(
-            "SELECT from_state FROM item_events WHERE item = ?1 AND to_state = ?2 ORDER BY id DESC LIMIT 1",
+            "SELECT from_state FROM item_events WHERE item = ?1 AND to_state = ?2 AND substr(event, 1, 5) <> 'work_' ORDER BY id DESC LIMIT 1",
             params![id, word],
             |r| r.get(0),
         )?;
@@ -464,6 +550,9 @@ impl Store {
                via TEXT NOT NULL CHECK (via IN ('shell', 'rule', 'assistant', 'channel', 'sync')),
                from_state TEXT, to_state TEXT NOT NULL, reason TEXT);
              CREATE INDEX IF NOT EXISTS item_events_by_item ON item_events (item, id);
+             -- What an assistant task made, kept in the app and linked to its item (#171). Purged with the item.
+             CREATE TABLE IF NOT EXISTS assistant_output (
+               item INTEGER PRIMARY KEY REFERENCES items(id), at INTEGER NOT NULL, body TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS rule_state (
                rule TEXT NOT NULL, subject TEXT NOT NULL, schedule TEXT,
                dismiss_streak INTEGER NOT NULL DEFAULT 0,
@@ -556,7 +645,7 @@ impl Store {
             "SELECT id, kind, title, why, rule, account, owner, work, state, due_at, snooze_until,
                action, action_ref, classification,
                CASE WHEN state IN ('done', 'dismissed', 'expired') THEN
-                 (SELECT reason FROM item_events e WHERE e.item = items.id AND e.to_state = items.state
+                 (SELECT reason FROM item_events e WHERE e.item = items.id AND e.to_state = items.state AND substr(e.event, 1, 5) <> 'work_'
                   ORDER BY e.id DESC LIMIT 1) END
              FROM items WHERE purged_at IS NULL ORDER BY id",
         )?;
@@ -566,6 +655,76 @@ impl Store {
             items.push(read_item(row)?);
         }
         Ok(items)
+    }
+
+    /// The officer presses Start on an open assistant task that has not started (#171). The token is the
+    /// officer's press, so no other caller can reach `working`. Records `started` with `via = shell`.
+    pub fn start_work(&mut self, id: i64, _press: UserStart, now: i64) -> Result<()> {
+        let tx = self.write_tx()?;
+        let (state, _) = work_of(&tx, id)?;
+        if state != State::Open {
+            return Err(refused("only an open task can be started"));
+        }
+        move_work(&tx, id, Work::Working, "work_started", Via::Shell, None, now)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// A working task ends. `output` is the draft: required for `Ready`, kept in the app and linked to the
+    /// item. `note` is a short plain reason for a failure or a wait, never item text.
+    pub fn finish_work(&mut self, id: i64, end: WorkEnd, output: Option<&str>, note: Option<&str>, now: i64) -> Result<()> {
+        let output = output.filter(|o| !o.trim().is_empty());
+        if (end == WorkEnd::Ready) != output.is_some() {
+            return Err(refused("a ready task has its draft and no other ending has one"));
+        }
+        let tx = self.write_tx()?;
+        move_work(&tx, id, end.work(), end.recorded(), Via::Assistant, note, now)?;
+        if let Some(body) = output {
+            tx.execute("INSERT INTO assistant_output (item, at, body) VALUES (?1, ?2, ?3)", params![id, now, body])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Launch: every task still `working` died with the last run, so it is `failed` with an `interrupted`
+    /// note. Never back to `not_started` and never resumed, which is what #113 taught (a task that ran twice).
+    pub fn fail_interrupted(&mut self, now: i64) -> Result<usize> {
+        let tx = self.write_tx()?;
+        let ids: Vec<i64> = {
+            let mut st = tx.prepare("SELECT id FROM items WHERE owner = 'assistant' AND work = 'working' AND purged_at IS NULL")?;
+            let rows = st.query_map([], |r| r.get(0))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        for id in &ids {
+            move_work(&tx, *id, Work::Failed, "work_interrupted", Via::Rule, Some("interrupted"), now)?;
+        }
+        tx.commit()?;
+        Ok(ids.len())
+    }
+
+    /// The draft an assistant task made, if it has one.
+    pub fn task_output(&self, id: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT body FROM assistant_output WHERE item = ?1 AND (SELECT purged_at FROM items WHERE id = ?1) IS NULL",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Why a task is failed or waiting: the note on its latest work move.
+    pub fn work_note(&self, id: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT reason FROM item_events WHERE item = ?1 AND substr(event, 1, 5) = 'work_' ORDER BY id DESC LIMIT 1",
+                [id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
     }
 
     /// Removes the text of items closed more than `retention_days` ago, with their history and
@@ -595,6 +754,7 @@ impl Store {
             )?;
             tx.execute("DELETE FROM item_events WHERE item = ?1", [id])?;
             tx.execute("DELETE FROM notifications WHERE item = ?1", [id])?;
+            tx.execute("DELETE FROM assistant_output WHERE item = ?1", [id])?;
         }
         tx.commit()?;
         Ok(due.len())
