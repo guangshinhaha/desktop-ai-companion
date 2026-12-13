@@ -205,7 +205,7 @@ test("nothing main.ts loads can open a socket, spawn a process or start a thread
 // The chat files hold no tools (#170). Start from the two chat files, not from main.ts, so a later route
 // (#168) added elsewhere in service/ is not blocked. Every import, type-only or not, must be a relative one
 // inside model-adapter/src or service/src; no fetch, eval, require or stream call.
-const CHAT_ROOTS = ["chat-adapter.ts", "propose.ts"].map((f) => path.join(here, "../src", f));
+const CHAT_ROOTS = ["chat-adapter.ts", "propose.ts", "turn.ts"].map((f) => path.join(here, "../src", f));
 const UNDER = [path.resolve(here, "../../model-adapter/src"), path.resolve(here, "../src")];
 
 export function allSpecifiers(text) {
@@ -235,5 +235,20 @@ test("the chat files import only relative files under model-adapter/src and serv
     }
   }
   const names = [...seen].map((f) => path.basename(f));
-  assert.ok(names.includes("chat-adapter.ts") && names.includes("propose.ts") && names.includes("adapter.ts"), names.join());
+  assert.ok(names.includes("chat-adapter.ts") && names.includes("propose.ts") && names.includes("turn.ts") && names.includes("adapter.ts"), names.join());
+});
+
+test("a discuss request is answered in text only, and any value but true is bad_request", async () => {
+  const s = run();
+  s.send({ id: 1, method: "chat", params: { classification: "personal", discuss: true, messages: [{ role: "user", content: "Quoted.\n\nWhy?" }] } });
+  await s.lines(4).catch(() => s.out);
+  const last = s.out.findIndex((l) => l.done);
+  assert.ok(last > 0, JSON.stringify(s.out));
+  assert.equal(s.out.slice(0, last).map((l) => l.text).join(""), SENTENCE);
+  const bad = [false, "true", 1, null, {}];
+  bad.forEach((discuss, i) => s.send({ id: 10 + i, method: "chat", params: { classification: "personal", discuss, messages: [{ role: "user", content: "x" }] } }));
+  await s.lines(last + 1 + bad.length);
+  assert.deepEqual(s.out.slice(last + 1), bad.map((_, i) => ({ id: 10 + i, error: { kind: "bad_request" } })));
+  s.child.stdin.end();
+  assert.equal((await s.waitExit()).code, 0);
 });

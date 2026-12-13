@@ -98,7 +98,7 @@ States:
 | open, snoozed | expired | The next period's item replaces a `task_due` item, or an update is 14 days old |
 | done, dismissed | its earlier state | Undo, offered in the list until the item is purged |
 
-The 14 days are starting values. An undo is an event (`undone`) like any other.
+The 14 days are starting values. An update's 14 days count from when the card was added, whatever its state. An undo is an event (`undone`) like any other.
 
 Rules the store enforces:
 
@@ -199,7 +199,7 @@ The usage log gains content-free events: `reminder_delivered`, `item_acted`, `it
 
 **Today** (M1) is a fixed ordering of items: unknown outcomes, overdue, due today, proposals. No model ranks it. The task list view shows the user's tasks and the assistant's, with the work status of each.
 
-**Feed** (M3) is the same list plus `update` and `idea` items. Each card has act, snooze, dismiss and discuss. Discuss opens chat with the card's text, which sends that text to the model under the card's classification. For updates, the user picks public RSS or Atom sources and topics. The background process fetches them, removes repeats by URL, summarises with the model and adds a limited number a day. Updates never raise a notification.
+**Feed** (M3) is the same list plus `update` and `idea` items. Each card has act, snooze, dismiss and discuss. Discuss opens chat with the card's text, which sends that text to the model under the card's classification. For updates, the user picks public RSS or Atom sources. In the prototype the shell fetches them (decision 0020), when the Feed opens and at most once a day per source, from public https addresses only. It removes repeats by article URL, adds the feed's own excerpt (no model summary yet) and adds at most 5 updates a day across all sources. Topics and summaries come later. Open is the card's act: it opens the article in the browser and marks the card done. Discuss is its own conversation with no tools and no to-do suggestions. Updates never raise a notification and expire 14 days after they were added.
 
 **Ideas.** Each idea offers one action from the closed set in Section 2A, so the assistant cannot offer what it cannot do. At most three are open.
 
@@ -410,7 +410,7 @@ The executor is one native process for each operating system. It contains the re
 
 | Stage | Where | Does |
 |---|---|---|
-| M1 to M3 | A local background process on the Mac, started when needed and stopped when idle | Chat adapter, model adapter, then connectors (2E) and public updates |
+| M1 to M3 | A local background process on the Mac, started when needed and stopped when idle | Chat adapter, model adapter, then connectors (2E). The shell, not this process, fetches public feeds in the prototype (decision 0020), so this process stays without network access |
 | M4 | A hosted service | The same, plus the background worker (2F) and the phone channel (2G) |
 | Officer rollout | A thin service in GCC | Model adapter, audit sync, agent registration, and what officers are approved to use |
 
@@ -433,6 +433,7 @@ SQLite on the device, in the user's application-support folder, encrypted at res
 | `chat` | Chat history, kept on the device only |
 | `items`, `item_events`, `rule_state`, `notifications` | The one list and its rules (Section 2A). Built: the tables and the store's item API. The run rules also need `ended_at` and `end_reason` on `runs`, to be added |
 | `connections`, `sync_state`, `pending_changes` | Connected accounts, cursors, and Google Tasks changes waiting to be sent or approved. Tokens are not in these tables. M2, to be added |
+| `feed_sources`, `update_texts` | The feeds the user follows, and each update's excerpt, which goes at 14 days. Prototype only. Built (#181) |
 | `dashboards` | Saved view descriptions, prototype only. M3, to be added |
 
 The store also holds task notes and verification state, which already exist.
@@ -642,7 +643,7 @@ Chat is deliberately thin: one conversation view, drafting and summarising, and 
 | Mail bodies (prototype) | Memory during extraction. The M4 service does the same | To the prototype route, after the filters in 2E. Never stored |
 | Follow-up summary and quote (prototype) | Prototype store, encrypted. From M4 also the hosted service | The title and due time to the phone app. Quotes do not go. A title reaches Google Tasks only if the user approves |
 | Connector tokens (prototype) | macOS keychain through M3, then the service's secret store | Only to the provider |
-| Public feed articles (prototype) | Background process cache | To the prototype route |
+| Public feed articles (prototype) | Title, link and excerpt in the prototype store, encrypted. The excerpt goes at 14 days | To the prototype route, as `personal`, only if the user discusses a card. The shell fetches the feed itself from the public internet |
 | Password fields | Never read | No |
 
 The companion service checks each request against the route's classification ceiling. Each request carries a classification set by the task, or by the officer for chat. A request above the ceiling is refused, never downgraded. M1 is built and tested on made-up data. Before the author's own key is used on real information, he chooses the model account and checks its data terms. Real mail and Google Tasks also need the Mac chosen, GovTech device policy checked and GRL's data governance view on other people's mail. Before either, every review owed in issue #195 is done or has a follow-up issue (CLAUDE.md, Review rules). The repository is public. The prototype's code lives in it, but no mail content, token, key, screenshot of personal data or fixture taken from real data is ever committed.
@@ -725,6 +726,8 @@ docs/               PRD, this TD, decisions/
 12. `0013-serve-trusts-its-caller.md`: the device does not defend against another local process; revisited before any officer build.
 13. `0014-approved-after-stop-is-kept.md`: an `approved` after a yes and a stop is kept; the rest of #130 is refused. Written.
 14. `0017-connector-data-and-google-tasks.md`: what connectors store, the filters before a model call, sync timing, Google tokens, delete rules and two-way Google Tasks, with Google's rules checked. Proposed.
+
+15. `0020-public-feed.md`: the prototype's public feed: the shell fetches public https addresses only, 5 updates a day, 14 days, Discuss with no tools. Written.
 
 Still to write, each before the code that depends on it: the M4 host and the phone channel. Any performance exception gets its own record.
 

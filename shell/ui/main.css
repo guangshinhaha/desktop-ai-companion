@@ -179,3 +179,14 @@ canvas[data-orb="20"] { width: 20px; height: 20px; }
 #today .setting input[type="checkbox"]:focus-visible { box-shadow: none; }
 #today .setting input[type="checkbox"]:focus-visible::before { box-shadow: var(--focus-ring); }
 #log p[data-kind="briefing"] { white-space: pre-line; }
+
+/* The Feed (#181): update cards, sources and the Discuss banner, on the same tokens as Today. */
+#today .excerpt { margin-top: var(--gap-xs); font-size: var(--size-body); color: var(--text-secondary); overflow-wrap: anywhere; }
+#today .link { margin-top: var(--gap-xs); font-size: var(--size-caption); color: var(--text-tertiary); overflow-wrap: anywhere; word-break: break-all; }
+#today li[data-kind="update"] .steps { max-width: 210px; }
+#today li[data-kind="update"][data-state="done"] .title, #today li[data-kind="update"][data-state="dismissed"] .title { color: var(--text-tertiary); }
+#today .source-add { display: flex; gap: var(--gap-s); align-items: center; padding: var(--gap-xs) 0; }
+#today .source-add input { flex: 1; min-width: 0; }
+#today .empty[role="status"] { margin-top: var(--gap-s); }
+#log .card[data-discuss] { align-self: stretch; }
+#log .card[data-discuss] p { flex: 1; min-width: 0; margin: 0; padding: 0 var(--gap-s); background: none; box-shadow: none; max-width: none; }
