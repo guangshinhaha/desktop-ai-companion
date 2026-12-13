@@ -193,35 +193,50 @@ fn only_one_function_builds_the_token_and_the_button_is_named_in_one_place() {
     }
     let mut files = vec![];
     walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
-    let code = |text: &str| -> Vec<String> {
-        // Whole-line comments and doc lines are not code; a line ending in a comment keeps its code part only.
-        text.lines()
-            .map(|l| l.split("//").next().unwrap_or("").to_string())
-            .filter(|l| !l.trim().is_empty())
-            .collect()
+    // Code with every comment and every space, tab and line break removed, so `UserStart :: confirmed (` and a
+    // call split over two lines are the same text as the plain one. A helper that wraps the call is one more
+    // mention in its file, and is counted.
+    let code = |text: &str| -> String {
+        text.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<String>().split_whitespace().collect::<String>()
     };
     let (mut mints, mut buttons, mut ctors, mut claims) = (vec![], vec![], vec![], vec![]);
     for f in &files {
         let name = f.file_name().unwrap().to_string_lossy().into_owned();
-        let lines = code(&std::fs::read_to_string(f).unwrap());
-        let n = |pat: &str, skip: &str| lines.iter().filter(|l| l.contains(pat) && (skip.is_empty() || !l.contains(skip))).count();
+        let text = code(&std::fs::read_to_string(f).unwrap());
+        let n = |pat: &str| text.matches(pat).count();
         for (found, list) in [
-            (n("UserStart::confirmed(", "fn confirmed"), &mut mints),
-            (n("StartedBy::Button", "StartedBy::Button =>"), &mut buttons),
-            (n("UserStart(match", ""), &mut ctors),
-            (n("Claim { schedule:", ""), &mut claims),
+            (n("UserStart::confirmed("), &mut mints),
+            (n("StartedBy::Button"), &mut buttons),
+            (n("UserStart("), &mut ctors),
+            (n("Claim{schedule:"), &mut claims),
         ] {
             if found > 0 {
                 list.push((name.clone(), found));
             }
         }
     }
-    assert_eq!(mints, vec![("assistant.rs".to_string(), 1)], "UserStart::confirmed is called in one place");
-    assert_eq!(buttons, vec![("lib.rs".to_string(), 1)], "StartedBy::Button is named in one place");
-    // items.rs builds the value inside the one function that makes it, and no other file builds one.
-    assert_eq!(ctors, vec![("items.rs".to_string(), 1)]);
+    buttons.sort();
+    assert_eq!(mints, vec![("assistant.rs".to_string(), 1)], "UserStart::confirmed is called in one place, wrapped or not");
+    // The Start command in lib.rs, and the one match arm in items.rs that reads it.
+    assert_eq!(buttons, vec![("items.rs".to_string(), 1), ("lib.rs".to_string(), 1)], "StartedBy::Button is named in two places");
+    // items.rs holds the type's definition and the one constructor; no other file builds one.
+    assert_eq!(ctors, vec![("items.rs".to_string(), 2)]);
     // A Claim is built in one place, where the run's row is inserted.
     assert_eq!(claims, vec![("schedules.rs".to_string(), 1)]);
+}
+
+#[test]
+fn the_token_scan_sees_a_wrapped_call_and_a_spaced_path() {
+    // The two ways round the scan the verifier found (#261): a helper whose name starts with `confirmed`, and
+    // a path written with spaces. Both must read as the plain text the scan counts.
+    let code = |text: &str| -> String {
+        text.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<String>().split_whitespace().collect::<String>()
+    };
+    let helper = code("fn confirmed_x(b: StartedBy) -> UserStart { UserStart::confirmed(b) }");
+    assert_eq!(helper.matches("UserStart::confirmed(").count(), 1);
+    assert_eq!(code("let b = StartedBy :: Button;").matches("StartedBy::Button").count(), 1);
+    assert_eq!(code("UserStart\n    ::confirmed\n(by)").matches("UserStart::confirmed(").count(), 1);
+    assert_eq!(code("// UserStart::confirmed(by)").matches("UserStart::confirmed(").count(), 0, "a comment is not a call");
 }
 
 // ---- Done when 2: the five states, a crash shows failed ----
