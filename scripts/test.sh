@@ -39,7 +39,7 @@ if ! command -v cargo >/dev/null; then
   failed+=("shell")
 elif ! (cd "$root/executor-macos" && swift build) \
   || ! (cd "$root/shell/src-tauri" && EXECUTOR_BIN="$root/executor-macos/.build/debug/executor-macos" cargo test) \
-  || ! (cd "$root/shell/src-tauri" && COMPANION_NODE="$(node -p process.execPath)" cargo test --features prototype --test profile --test items --test assistant --test service --test service_env --test card --test window --test lifecycle --test connections --test quick --test feed --test events --test background --test google_relay --test gmail_sync --test gmail_service) \
+  || ! (cd "$root/shell/src-tauri" && COMPANION_NODE="$(node -p process.execPath)" cargo test --features prototype --test profile --test items --test assistant --test service --test service_env --test card --test window --test lifecycle --test connections --test quick --test feed --test events --test background --test google_relay --test gmail_sync --test gmail_service --test calendar_sync) \
   || ! (cd "$root/shell/src-tauri" && cargo test --features no-keychain --test profile --test connections) \
   || ! "$root/scripts/check-no-relay.sh"; then
   failed+=("shell")
