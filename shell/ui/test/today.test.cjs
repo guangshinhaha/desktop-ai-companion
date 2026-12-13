@@ -590,6 +590,39 @@ test("settings in the main window shows each account with its label, access and 
   assert.ok(ben.includes("Work") && ben.includes("Last synced") && ben.includes("Off: work accounts stay off"), ben);
 });
 
+// MARK: spending cap and stop switch (#175)
+
+const LIMITS = (more = {}) => ({ stopped: false, cap: 40, used: 3, waiting: false, resumes_at: null, ...more });
+
+test("settings shows today's count against the cap", async () => {
+  const t = await setup([], { main: true, view: { ...TWO(), background: LIMITS() } });
+  await t.view("Settings");
+  assert.ok(t.box.textContent.includes("Background model calls today: 3 of 40."));
+});
+
+test("settings says when extraction waits once the cap is used", async () => {
+  const resumes = at(2026, 11, 14, 0, 0);
+  const t = await setup([], { main: true, view: { ...TWO(), background: LIMITS({ used: 40, waiting: true, resumes_at: resumes }) } });
+  await t.view("Settings");
+  const text = t.box.textContent;
+  assert.ok(text.includes("Today's 40 background model calls are used. Extraction waits until"), text);
+  assert.ok(text.includes("12:00 am"), text);
+});
+
+test("settings says background work is stopped, whatever the count", async () => {
+  const t = await setup([], { main: true, view: { ...TWO(), paused: true, background: LIMITS({ stopped: true, used: 40, waiting: true, resumes_at: at(2026, 11, 14, 0, 0) }) } });
+  await t.view("Settings");
+  const text = t.box.textContent;
+  assert.ok(text.includes("Background work is stopped. Nothing syncs and no model call is made until you resume."), text);
+  assert.ok(!text.includes("Extraction waits"), "one message, the stronger one");
+});
+
+test("a view with no limits draws none (an older build's answer)", async () => {
+  const t = await setup([], { main: true, view: TWO() });
+  await t.view("Settings");
+  assert.ok(!t.box.textContent.includes("background model calls"));
+});
+
 test("zero accounts says so, and still offers both connect buttons", async () => {
   const t = await setup([], { main: true });
   await t.view("Settings");

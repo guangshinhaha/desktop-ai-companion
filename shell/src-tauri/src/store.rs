@@ -16,6 +16,8 @@ mod ideas;
 mod items;
 #[cfg(feature = "prototype")]
 mod feed;
+#[cfg(feature = "prototype")]
+mod limits;
 #[cfg(any(test, feature = "no-keychain"))]
 mod keyfile;
 mod notify;
@@ -23,6 +25,8 @@ mod rules;
 #[cfg(feature = "no-keychain")]
 pub use keyfile::KeyFile;
 pub use items::*;
+#[cfg(feature = "prototype")]
+pub use limits::{Spend, DAILY_SYNC_CAP};
 #[cfg(feature = "prototype")]
 pub use connections::{access_words, valid_connection_id, Connection as Account, Label};
 #[cfg(feature = "prototype")]
@@ -383,6 +387,8 @@ impl Store {
         store.migrate_verification()?;
         store.migrate_items()?;
         store.migrate_notify()?;
+        #[cfg(feature = "prototype")]
+        store.migrate_limits()?;
         #[cfg(feature = "prototype")]
         store.migrate_connections()?;
         #[cfg(feature = "prototype")]

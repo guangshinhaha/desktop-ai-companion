@@ -5,6 +5,8 @@
 
 pub mod approval;
 pub mod assistant;
+#[cfg(feature = "prototype")]
+pub mod background;
 pub mod card;
 #[cfg(feature = "prototype")]
 pub mod connectors;
@@ -638,11 +640,20 @@ async fn notify_settings_set(hide_names: bool, quiet_from: Option<u32>, quiet_to
     .map_err(|e| e.to_string())?
 }
 
+/// The connections view plus the limits on background model calls (#175): whether background work is stopped
+/// ("Pause all" is the one switch), the daily cap, today's count and when extraction waits until.
+#[cfg(feature = "prototype")]
+fn connections_with_limits(store: &store::Store) -> Result<serde_json::Value, String> {
+    let mut view = store.connections_view_json().map_err(|e| e.to_string())?;
+    view["background"] = store.background_view_json(now_secs(), store::DAILY_SYNC_CAP).map_err(|e| e.to_string())?;
+    Ok(view)
+}
+
 /// The connections for Settings (#173): address, label, access in plain words, last sync. No token.
 #[cfg(feature = "prototype")]
 #[tauri::command]
 async fn connections_view() -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(|| open_store()?.connections_view_json().map_err(|e| e.to_string()))
+    tauri::async_runtime::spawn_blocking(|| connections_with_limits(&open_store()?))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -694,7 +705,7 @@ async fn connections_pause(paused: bool) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut store = open_store()?;
         store.set_paused(paused, now_secs()).map_err(|e| e.to_string())?;
-        store.connections_view_json().map_err(|e| e.to_string())
+        connections_with_limits(&store)
     })
     .await
     .map_err(|e| e.to_string())?
