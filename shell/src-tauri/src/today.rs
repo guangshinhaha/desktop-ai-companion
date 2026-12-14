@@ -111,6 +111,12 @@ pub fn add_todo(
     Ok(json!({ "added": id }))
 }
 
+/// The officer edits a to-do's title or time (#177). `Ok({"edited": id})`.
+pub fn edit_todo(store: &mut Store, id: i64, title: Option<&str>, due_at: Option<i64>, now: i64) -> Result<Value, String> {
+    store.edit_todo(id, title, due_at, Via::Shell, now).map_err(|e| e.to_string())?;
+    Ok(json!({ "edited": id }))
+}
+
 /// One step on one row: `done`, `dismiss`, `accept`, `snooze` (with `until`) or `undo`.
 /// Returns the new state.
 pub fn act(store: &mut Store, id: i64, action: &str, until: Option<i64>, now: i64) -> Result<Value, String> {

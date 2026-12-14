@@ -631,7 +631,8 @@ fn push(store: &mut Store, host: &dyn TasksHost, connection: &str, list: &str, c
                     body.insert("title".into(), json!(title));
                 }
                 Move::Adopt(t) => adopt.agree_title = Some(t),
-                _ => c.conflicts += 1,
+                // A conflict the pull already counted, or a change in Google since: left for the next sync.
+                _ => {}
             }
         }
         if want_due {
@@ -641,7 +642,8 @@ fn push(store: &mut Store, host: &dyn TasksHost, connection: &str, list: &str, c
                         body.insert("due".into(), json!(format!("{date}T00:00:00.000Z")));
                     }
                     Move::Adopt(d) => adopt.agree_due = Some(d),
-                    _ => c.conflicts += 1,
+                    // A conflict the pull already counted, or a change in Google since: left for the next sync.
+                _ => {}
                 }
             }
         }
@@ -651,7 +653,8 @@ fn push(store: &mut Store, host: &dyn TasksHost, connection: &str, list: &str, c
                     body.insert("status".into(), json!(if lc { "completed" } else { "needsAction" }));
                 }
                 Move::Adopt(d) => adopt.agree_completed = Some(d),
-                _ => c.conflicts += 1,
+                // A conflict the pull already counted, or a change in Google since: left for the next sync.
+                _ => {}
             }
         }
         if !body.is_empty() {
