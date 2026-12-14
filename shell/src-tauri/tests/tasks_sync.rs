@@ -5,10 +5,10 @@
 
 use companion_shell::connectors::calendar::rfc3339_utc;
 use companion_shell::connectors::relay::{Incoming, Outgoing, Relay, TokenError, TokenSource, Transport, TransportError};
-use companion_shell::connectors::tasks::{self, Counts, Host, Outcome, TasksError};
+use companion_shell::connectors::tasks::{self, Asker, Counts, Host, Outcome, TasksError};
 use companion_shell::connectors::TASKS_SCOPE;
 use companion_shell::rules::{FixedZone, Zone};
-use companion_shell::store::{Fixed, ItemEvent, Label, State, Store, Via};
+use companion_shell::store::{ChangeKind, Fixed, ItemEvent, Label, State, Store, Via};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -47,6 +47,8 @@ struct State_ {
     lose_next_post_reply: bool,
     /// The next POST never arrives.
     drop_next_post: bool,
+    /// The next DELETE never arrives.
+    drop_next_delete: bool,
 }
 
 #[derive(Clone, Default)]
@@ -158,6 +160,22 @@ impl Transport for Fake {
                 }
                 t["updated"] = json!(updated);
                 reply(200, t.clone())
+            }
+            ("DELETE", ["tasks", "v1", "lists", _, "tasks", id]) => {
+                if s.drop_next_delete {
+                    s.drop_next_delete = false;
+                    return Err(TransportError::Failed);
+                }
+                let updated = Fake::stamp(&mut s);
+                match s.tasks.iter_mut().find(|t| t["id"] == *id) {
+                    // Google keeps a tombstone, which a listing with `showDeleted` returns.
+                    Some(t) => {
+                        t["deleted"] = json!(true);
+                        t["updated"] = json!(updated);
+                        Ok(Incoming { status: 204, body: Vec::new() })
+                    }
+                    None => reply(404, json!({})),
+                }
             }
             _ => reply(400, json!({})),
         }
@@ -619,7 +637,7 @@ fn the_sync_has_no_path_to_a_model() {
                 for ident in names {
                     let top = ident.split("::").next().unwrap().to_string();
                     assert!(
-                        allowed.contains(&top.as_str()) || ["Agreed", "LinkedItem", "Reconciled", "State", "Store", "Action", "ItemDraft", "ItemEvent", "Kind", "Origin", "Owner", "Result", "StoreError", "Via", "apply_in", "upsert_in"].contains(&top.as_str()),
+                        allowed.contains(&top.as_str()) || ["Agreed", "LinkedItem", "Reconciled", "State", "Store", "Action", "Change", "ChangeKind", "append_in", "AuditEntry", "ItemDraft", "ItemEvent", "Kind", "Origin", "Owner", "Result", "StoreError", "Via", "apply_in", "upsert_in"].contains(&top.as_str()),
                         "{file} reaches `{prefix}{ident}`"
                     );
                 }
@@ -697,4 +715,343 @@ fn only_the_officer_edits_an_open_to_do_they_own() {
     assert_eq!(s.list_items().unwrap()[0].title, "Renamed");
     s.apply(id, ItemEvent::Done, Via::Shell, None, NOW + 2).unwrap();
     assert!(s.edit_todo(id, Some("again"), None, Via::Shell, NOW + 3).is_err(), "a closed item is not edited");
+}
+
+// ---------------------------------------------------------------- #178: approval, delete and conflict
+
+impl World {
+    fn approve(&self, id: i64, now: i64) -> Result<(), TasksError> {
+        self.host(now, |h| tasks::approve(&|| self.open(), h, id))
+    }
+    fn resolve(&self, id: i64, mine: bool, now: i64) -> Result<(), TasksError> {
+        self.host(now, |h| tasks::resolve(&|| self.open(), h, id, mine))
+    }
+    fn waiting(&self) -> Vec<companion_shell::store::Change> {
+        open_at(&self.dir).task_changes(&self.conn, false).unwrap()
+    }
+    fn waiting_of(&self, kind: ChangeKind) -> Vec<companion_shell::store::Change> {
+        self.waiting().into_iter().filter(|c| c.kind == kind).collect()
+    }
+    fn audit(&self) -> String {
+        open_at(&self.dir).export_audit().unwrap()
+    }
+    fn audit_count(&self, event: &str) -> usize {
+        self.audit().lines().filter(|l| l.contains(&format!("\"event\":\"{event}\""))).count()
+    }
+    fn writes(&self) -> Vec<String> {
+        self.fake.methods().into_iter().filter(|m| m != "GET").collect()
+    }
+    /// A rule rewrites an item's title the way `upsert_item` does (no event is recorded for it).
+    fn rule_retitle(&self, task: &str, title: &str, now: i64) {
+        use companion_shell::store::{Action, ItemDraft, Kind, Origin, Owner};
+        let key = companion_shell::store::tasks_dedupe_key(&self.conn, task);
+        let d = ItemDraft {
+            kind: Kind::Todo, title, why: "From Google Tasks", rule: "google_tasks", owner: Owner::Me, account: Some(&self.conn), external: None,
+            subject: None, dedupe_key: &key, due_at: None, action: Action::None, classification: "personal", origin: Origin::Typed,
+        };
+        open_at(&self.dir).upsert_item(&d, Via::Rule, now).unwrap();
+    }
+}
+
+#[test]
+fn what_a_rule_or_the_assistant_changes_waits_and_nothing_reaches_google_until_approved() {
+    use companion_shell::store::{Action, ItemDraft, Kind, Origin, Owner};
+    let w = linked("pending");
+    let t1 = w.fake.add("Water the plants", None, false);
+    let t2 = w.fake.add("Order paper", None, false);
+    w.sync();
+    // A rule retitles one, the assistant completes the other, and a rule makes a new to-do.
+    w.rule_retitle(&t1, "Water all the plants", NOW + 20);
+    let paper = w.item("Order paper").id;
+    open_at(&w.dir).apply(paper, ItemEvent::Done, Via::Assistant, Some("The invoice shows it was ordered"), NOW + 21).unwrap();
+    let made = ItemDraft {
+        kind: Kind::Todo, title: "Renew the licence", why: "Made-up", rule: "renewals", owner: Owner::Me, account: None, external: None, subject: None,
+        dedupe_key: "renewals:licence", due_at: None, action: Action::None, classification: "personal", origin: Origin::Typed,
+    };
+    open_at(&w.dir).upsert_item(&made, Via::Rule, NOW + 22).unwrap();
+    w.fake.clear_seen();
+    let c = w.sync();
+    assert_eq!(c.queued, 3);
+    assert_eq!(w.writes(), Vec::<String>::new(), "nothing reaches Google while it waits");
+    assert_eq!(w.fake.get(&t1)["title"], "Water the plants");
+    assert_eq!(w.fake.get(&t2)["status"], "needsAction");
+    assert_eq!(w.fake.live().len(), 2);
+    assert_eq!(w.waiting_of(ChangeKind::Update).len(), 2);
+    assert_eq!(w.waiting_of(ChangeKind::Create).len(), 1);
+    // A second sync asks nothing new and still sends nothing.
+    assert_eq!(w.sync().queued, 3);
+    assert_eq!(w.writes(), Vec::<String>::new());
+    // Approving each sends exactly what was shown.
+    for ch in w.waiting() {
+        w.approve(ch.id, NOW + 30).unwrap();
+    }
+    assert_eq!(w.fake.get(&t1)["title"], "Water all the plants");
+    assert_eq!(w.fake.get(&t2)["status"], "completed");
+    assert!(w.fake.live().iter().any(|t| t["title"] == "Renew the licence"));
+    assert!(w.waiting().is_empty());
+    assert_eq!(w.audit_count("external_change_approved"), 3);
+    // The record names the task and the fields, never a value.
+    let trail = w.audit();
+    assert!(trail.contains("\"fields\":[\"title\"]") || trail.contains("\\\"fields\\\":[\\\"title\\\"]"), "{trail}");
+    for secret in ["Water all the plants", "Renew the licence", "Order paper", "invoice"] {
+        assert!(!trail.contains(secret), "the audit trail holds {secret}");
+    }
+    // The next sync finds nothing left to do.
+    w.fake.clear_seen();
+    let c = w.sync();
+    assert_eq!((c.queued, c.pushed_changed, c.pushed_new), (0, 0, 0));
+    assert_eq!(w.writes(), Vec::<String>::new());
+}
+
+#[test]
+fn an_approval_sends_the_values_that_were_shown_not_what_the_item_holds_now() {
+    let w = linked("shown");
+    let t = w.fake.add("Book the room", None, false);
+    w.sync();
+    w.rule_retitle(&t, "Book room 4", NOW + 20);
+    w.sync();
+    let ch = w.waiting_of(ChangeKind::Update)[0].clone();
+    // The rule changes its mind before the officer answers.
+    w.rule_retitle(&t, "Book room 9", NOW + 25);
+    w.approve(ch.id, NOW + 30).unwrap();
+    assert_eq!(w.fake.get(&t)["title"], "Book room 4", "what the card showed is what was sent");
+    // The newer change waits for its own card.
+    w.sync();
+    assert_eq!(w.waiting_of(ChangeKind::Update).len(), 1);
+}
+
+#[test]
+fn a_rejected_change_is_never_sent_is_audited_and_is_not_asked_again() {
+    let w = linked("reject");
+    let t = w.fake.add("Call the bank", None, false);
+    w.sync();
+    w.rule_retitle(&t, "Call the bank about the loan", NOW + 20);
+    w.sync();
+    let ch = w.waiting_of(ChangeKind::Update)[0].clone();
+    w.fake.clear_seen();
+    tasks::reject(&|| w.open(), ch.id, NOW + 30).unwrap();
+    assert!(w.waiting().is_empty());
+    assert_eq!(w.audit_count("external_change_rejected"), 1);
+    assert_eq!(w.audit_count("external_change_approved"), 0);
+    for _ in 0..2 {
+        assert_eq!(w.sync().queued, 0, "the same proposal does not ask again");
+    }
+    assert_eq!(w.writes(), Vec::<String>::new());
+    assert_eq!(w.fake.get(&t)["title"], "Call the bank");
+    // A different proposal does.
+    w.rule_retitle(&t, "Call the bank about the card", NOW + 40);
+    assert_eq!(w.sync().queued, 1);
+}
+
+#[test]
+fn a_to_do_a_rule_made_that_the_officer_rejects_stays_here_only() {
+    use companion_shell::store::{Action, ItemDraft, Kind, Origin, Owner};
+    let w = linked("reject-create");
+    let made = ItemDraft {
+        kind: Kind::Todo, title: "Rule made this", why: "Made-up", rule: "renewals", owner: Owner::Me, account: None, external: None, subject: None,
+        dedupe_key: "renewals:x", due_at: None, action: Action::None, classification: "personal", origin: Origin::Typed,
+    };
+    open_at(&w.dir).upsert_item(&made, Via::Rule, NOW + 5).unwrap();
+    assert_eq!(w.sync().queued, 1);
+    let ch = w.waiting_of(ChangeKind::Create)[0].clone();
+    tasks::reject(&|| w.open(), ch.id, NOW + 30).unwrap();
+    assert_eq!(w.sync().queued, 0);
+    assert!(w.fake.live().is_empty());
+    assert_eq!(w.items().len(), 1, "the to-do is still here");
+}
+
+#[test]
+fn a_delete_from_any_asker_asks_first_and_one_yes_sends_one_delete() {
+    for (name, asker) in [("officer", Asker::Officer), ("assistant", Asker::Assistant), ("rule", Asker::Rule)] {
+        let w = linked(&format!("delete-{name}"));
+        let t = w.fake.add("Old chore", None, false);
+        let other = w.fake.add("Keep this one", None, false);
+        w.sync();
+        let item = w.item("Old chore").id;
+        w.fake.clear_seen();
+        let id = tasks::request_delete(&|| w.open(), item, asker, NOW + 20).unwrap();
+        assert_eq!(w.waiting_of(ChangeKind::Delete).len(), 1, "{name}");
+        // Asking and syncing send nothing.
+        w.sync();
+        assert!(!w.fake.methods().iter().any(|m| m == "DELETE"), "{name}: a delete left before the yes");
+        assert_eq!(w.fake.live().len(), 2);
+        // The yes sends one delete, for that task only.
+        w.approve(id, NOW + 30).unwrap();
+        let deletes: Vec<String> = w.fake.0.lock().unwrap().seen.iter().filter(|s| s.0 == "DELETE").map(|s| s.1.clone()).collect();
+        assert_eq!(deletes, [format!("tasks/v1/lists/L1/tasks/{t}")], "{name}");
+        assert_eq!(w.fake.live().iter().map(|x| x["id"].as_str().unwrap().to_string()).collect::<Vec<_>>(), [other.clone()]);
+        // Here the item is dismissed and unlinked, with its reason.
+        let v = w.item("Old chore");
+        assert_eq!(v.state, State::Dismissed);
+        assert!(open_at(&w.dir).tasks_linked_items().unwrap().is_empty() || !open_at(&w.dir).tasks_linked_items().unwrap().contains(&item));
+        assert_eq!(w.audit_count("external_change_approved"), 1, "{name}");
+        // The yes was one-use: the same row cannot be approved again, and the relay refuses a replayed delete.
+        assert_eq!(w.approve(id, NOW + 31), Err(TasksError::NoSuchChange));
+        let replay = w.relay.handle(&json!({ "connection": w.conn, "method": "DELETE", "host": "tasks.googleapis.com", "path": format!("tasks/v1/lists/L1/tasks/{other}") }));
+        assert_eq!(replay["ok"], json!(false), "{name}: an approval for one task covers no other");
+        assert_eq!(w.fake.live().len(), 1);
+    }
+}
+
+#[test]
+fn a_delete_that_is_rejected_or_fails_leaves_the_task_in_google() {
+    let w = linked("delete-no");
+    w.fake.add("Stay", None, false);
+    w.sync();
+    let item = w.item("Stay").id;
+    let id = tasks::request_delete(&|| w.open(), item, Asker::Assistant, NOW + 20).unwrap();
+    tasks::reject(&|| w.open(), id, NOW + 21).unwrap();
+    assert!(w.waiting().is_empty());
+    assert_eq!(w.audit_count("external_change_rejected"), 1);
+    assert_eq!(w.approve(id, NOW + 22), Err(TasksError::NoSuchChange));
+    assert_eq!(w.fake.live().len(), 1);
+    // A yes whose request fails leaves the item open and the question waiting, and the approval is spent.
+    let id = tasks::request_delete(&|| w.open(), item, Asker::Officer, NOW + 30).unwrap();
+    w.fake.0.lock().unwrap().drop_next_delete = true;
+    assert_eq!(w.approve(id, NOW + 31), Err(TasksError::Unavailable));
+    assert_eq!(w.item("Stay").state, State::Open);
+    assert_eq!(w.waiting_of(ChangeKind::Delete).len(), 1);
+    assert_eq!(w.fake.live().len(), 1);
+    let leftover = w.relay.handle(&json!({ "connection": w.conn, "method": "DELETE", "host": "tasks.googleapis.com", "path": format!("tasks/v1/lists/L1/tasks/{}", w.fake.live()[0]["id"].as_str().unwrap()) }));
+    assert_eq!(leftover["ok"], json!(false), "a failed attempt leaves no open approval behind");
+    // Asking again and saying yes works.
+    w.approve(id, NOW + 40).unwrap();
+    assert!(w.fake.live().is_empty());
+}
+
+#[test]
+fn a_delete_cannot_be_asked_for_an_item_that_has_no_google_task() {
+    let w = linked("delete-unlinked");
+    let id = w.type_todo("Only here", None);
+    assert_eq!(tasks::request_delete(&|| w.open(), id, Asker::Officer, NOW + 20), Err(TasksError::NotLinked));
+}
+
+#[test]
+fn a_delete_in_google_dismisses_the_item_and_undo_restores_it_here_without_a_write() {
+    let w = linked("gone-undo");
+    let t = w.fake.add("Was in Google", Some("2027-01-20"), false);
+    w.sync();
+    let id = w.item("Was in Google").id;
+    w.fake.delete(&t);
+    w.fake.clear_seen();
+    let c = w.sync();
+    assert_eq!(c.gone, 1);
+    let v = w.item("Was in Google");
+    assert_eq!(v.state, State::Dismissed);
+    assert_eq!(v.close_reason.as_deref(), Some("Deleted in Google Tasks"));
+    // Undo is the officer's, and brings it back here, unlinked.
+    open_at(&w.dir).apply(id, ItemEvent::Undo, Via::Shell, None, NOW + 30).unwrap();
+    assert_eq!(w.item("Was in Google").state, State::Open);
+    assert!(!open_at(&w.dir).tasks_linked_items().unwrap().contains(&id));
+    // Later syncs send nothing, make no second item and do not link it again; an edit here stays here.
+    open_at(&w.dir).edit_todo(id, Some("Was in Google, kept"), None, Via::Shell, NOW + 31).unwrap();
+    for _ in 0..2 {
+        let c = w.sync();
+        assert_eq!((c.pulled_new, c.pushed_new, c.pushed_changed, c.queued), (0, 0, 0, 0));
+    }
+    assert_eq!(w.writes(), Vec::<String>::new(), "no write to Google at any point: {:?}", w.fake.methods());
+    assert_eq!(w.items().len(), 1);
+    assert!(w.fake.live().is_empty());
+}
+
+#[test]
+fn a_same_field_conflict_asks_and_the_pick_decides() {
+    let w = linked("conflict-pick");
+    let t = w.fake.add("Plan the trip", None, false);
+    w.sync();
+    let id = w.item("Plan the trip").id;
+    open_at(&w.dir).edit_todo(id, Some("Plan the trip to Penang"), None, Via::Shell, NOW + 20).unwrap();
+    w.fake.edit(&t, "title", json!("Plan the trip to Ipoh"));
+    w.fake.clear_seen();
+    let c = w.sync();
+    assert_eq!((c.conflicts, c.queued), (1, 1));
+    assert_eq!(w.writes(), Vec::<String>::new(), "a clash sends nothing");
+    let ch = w.waiting_of(ChangeKind::Conflict)[0].clone();
+    assert_eq!((ch.field.as_str(), ch.detail["mine"].as_str(), ch.detail["theirs"].as_str()), ("title", Some("Plan the trip to Penang"), Some("Plan the trip to Ipoh")));
+    // Asking again does not make a second card.
+    w.sync();
+    assert_eq!(w.waiting_of(ChangeKind::Conflict).len(), 1);
+    // Keep Google's: taken here, nothing sent.
+    w.fake.clear_seen();
+    w.resolve(ch.id, false, NOW + 40).unwrap();
+    assert_eq!(w.items()[0].title, "Plan the trip to Ipoh");
+    assert_eq!(w.fake.get(&t)["title"], "Plan the trip to Ipoh");
+    assert_eq!(w.writes(), Vec::<String>::new());
+    assert!(w.waiting().is_empty());
+    let c = w.sync();
+    assert_eq!((c.conflicts, c.queued), (0, 0));
+}
+
+#[test]
+fn keeping_mine_sends_my_value_once_and_audits_it() {
+    let w = linked("conflict-mine");
+    let t = w.fake.add("Plan the trip", None, false);
+    w.sync();
+    let id = w.item("Plan the trip").id;
+    open_at(&w.dir).edit_todo(id, Some("Plan the trip to Penang"), None, Via::Shell, NOW + 20).unwrap();
+    w.fake.edit(&t, "title", json!("Plan the trip to Ipoh"));
+    w.sync();
+    let ch = w.waiting_of(ChangeKind::Conflict)[0].clone();
+    w.fake.clear_seen();
+    w.resolve(ch.id, true, NOW + 40).unwrap();
+    assert_eq!(w.fake.get(&t)["title"], "Plan the trip to Penang");
+    let patches: Vec<Value> = w.fake.0.lock().unwrap().seen.iter().filter(|s| s.0 == "PATCH").filter_map(|s| s.3.clone()).collect();
+    assert_eq!(patches, vec![json!({ "title": "Plan the trip to Penang" })]);
+    assert_eq!(w.audit_count("external_change_approved"), 1);
+    assert!(!w.audit().contains("Penang"));
+    assert!(w.waiting().is_empty());
+    let c = w.sync();
+    assert_eq!((c.conflicts, c.queued, c.pushed_changed), (0, 0, 0));
+    assert_eq!(w.items()[0].title, "Plan the trip to Penang");
+}
+
+#[test]
+fn a_clash_on_a_completion_and_a_date_each_ask_and_a_different_field_merges_without_asking() {
+    let w = linked("conflict-fields");
+    let a = w.fake.add("Tidy the desk", Some("2027-01-20"), false);
+    let b = w.fake.add("Pay the bill", Some("2027-01-21"), false);
+    w.sync();
+    // Same field on both sides: a date and a completion.
+    let ia = w.item("Tidy the desk").id;
+    open_at(&w.dir).edit_todo(ia, None, Some(w.local("2027-01-22", 9, 0)), Via::Shell, NOW + 20).unwrap();
+    w.fake.edit(&a, "due", json!("2027-01-25"));
+    let ib = w.item("Pay the bill").id;
+    open_at(&w.dir).apply(ib, ItemEvent::Done, Via::Shell, None, NOW + 21).unwrap();
+    w.fake.edit(&b, "title", json!("Pay the electricity bill"));
+    let c = w.sync();
+    // The date clashes. The completion here and a rename there are different fields, so neither asks.
+    assert_eq!((c.conflicts, c.queued), (1, 1));
+    assert_eq!(w.waiting_of(ChangeKind::Conflict)[0].field, "due");
+    assert_eq!(w.fake.get(&b)["status"], "completed", "my completion reached Google without asking");
+    assert_eq!(w.item("Pay the bill").state, State::Done, "a closed item keeps its text, and the rename asked nothing");
+    // Pick Google's date.
+    w.resolve(w.waiting_of(ChangeKind::Conflict)[0].id, false, NOW + 40).unwrap();
+    assert_eq!(w.item("Tidy the desk").due_at, Some(w.local("2027-01-25", 9, 0)));
+    assert!(w.waiting().is_empty());
+}
+
+#[test]
+fn a_clash_that_both_sides_settle_by_themselves_stops_asking() {
+    let w = linked("conflict-settled");
+    let t = w.fake.add("Plan the trip", None, false);
+    w.sync();
+    let id = w.item("Plan the trip").id;
+    open_at(&w.dir).edit_todo(id, Some("Plan the trip to Penang"), None, Via::Shell, NOW + 20).unwrap();
+    w.fake.edit(&t, "title", json!("Plan the trip to Ipoh"));
+    assert_eq!(w.sync().queued, 1);
+    w.fake.edit(&t, "title", json!("Plan the trip to Penang"));
+    assert_eq!(w.sync().queued, 0);
+    assert!(w.waiting().is_empty());
+}
+
+#[test]
+fn waiting_changes_go_with_the_link_the_item_and_the_connection() {
+    let w = linked("waiting-cleanup");
+    let t = w.fake.add("Cleanup", None, false);
+    w.sync();
+    w.rule_retitle(&t, "Cleanup renamed", NOW + 20);
+    w.sync();
+    assert_eq!(w.waiting().len(), 1);
+    open_at(&w.dir).unlink_tasks_list(&w.conn, NOW + 30).unwrap();
+    assert!(open_at(&w.dir).task_changes(&w.conn, true).unwrap().is_empty());
 }

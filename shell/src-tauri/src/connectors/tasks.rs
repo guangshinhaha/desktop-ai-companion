@@ -26,7 +26,7 @@
 use super::relay::{Relay, TASKS_HOST};
 use super::{blocked, TASKS_SCOPE};
 use crate::rules::{Date, Zone};
-use crate::store::{Agreed, LinkedItem, Reconciled, State, Store};
+use crate::store::{Agreed, Change, ChangeKind, LinkedItem, Reconciled, State, Store, Via};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -57,6 +57,10 @@ pub enum TasksError {
     Unavailable,
     /// The list the page named is not one of this account's lists.
     NoSuchList,
+    /// No such waiting change, or it is not the kind the call is for.
+    NoSuchChange,
+    /// Google changed the task since the officer was asked, so nothing was sent. The next check asks again.
+    Changed,
     Store,
 }
 
@@ -69,6 +73,8 @@ impl TasksError {
             TasksError::Busy => "busy",
             TasksError::Unavailable => "unavailable",
             TasksError::NoSuchList => "no_such_list",
+            TasksError::NoSuchChange => "no_such_change",
+            TasksError::Changed => "changed",
             TasksError::Store => "store",
         }
     }
@@ -95,6 +101,8 @@ pub struct Counts {
     pub failed: usize,
     /// The list had more than one sync reads.
     pub cut_off: bool,
+    /// Changes and new to-dos from rules or the assistant, and deletes, waiting for the officer (#178).
+    pub queued: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +118,7 @@ impl Outcome {
             Outcome::Done(c) => json!({
                 "status": "done", "pulled_new": c.pulled_new, "pulled_changed": c.pulled_changed, "pushed_new": c.pushed_new,
                 "pushed_changed": c.pushed_changed, "conflicts": c.conflicts, "gone": c.gone, "ambiguous": c.ambiguous,
-                "failed": c.failed, "cut_off": c.cut_off,
+                "failed": c.failed, "cut_off": c.cut_off, "queued": c.queued,
             }),
         }
     }
@@ -124,6 +132,8 @@ pub trait TasksHost {
     fn zone(&self) -> &dyn Zone;
     /// Tells the relay which list a connection is linked to. False if it refused the id.
     fn link_list(&self, connection: &str, list: &str) -> bool;
+    /// Gives the relay a one-use approval for one delete. Called only just after the officer approved that delete.
+    fn approve_delete(&self, connection: &str, list: &str, task: &str);
 }
 
 pub struct Host<'a> {
@@ -144,6 +154,9 @@ impl TasksHost for Host<'_> {
     }
     fn link_list(&self, connection: &str, list: &str) -> bool {
         self.relay.link_list(connection, list)
+    }
+    fn approve_delete(&self, connection: &str, list: &str, task: &str) {
+        self.relay.approve_delete(connection, list, task)
     }
 }
 
@@ -497,7 +510,15 @@ pub fn sync(open: &dyn Fn() -> Result<Store, TasksError>, host: &dyn TasksHost, 
             }
             Some(l) => {
                 let (change, conflicts, changed) = reconcile(zone, l, r, &user_list);
-                c.conflicts += conflicts;
+                c.conflicts += conflicts.len();
+                // A clash waits for the officer's pick, one row per field. One that no longer clashes goes.
+                for (field, mine, theirs) in &conflicts {
+                    store
+                        .task_change_queue(connection, &link.list_id, l.item, ChangeKind::Conflict, field, "automatic", &json!({ "mine": mine, "theirs": theirs }), now)
+                        .map_err(|_| TasksError::Store)?;
+                }
+                let keep: Vec<&str> = conflicts.iter().map(|(f, ..)| *f).collect();
+                store.task_changes_keep(l.item, ChangeKind::Conflict, &keep).map_err(|_| TasksError::Store)?;
                 if let Some(change) = change {
                     store.task_reconcile(l.item, &change, now).map_err(|_| TasksError::Store)?;
                     if changed {
@@ -532,9 +553,9 @@ fn shift_back(w: &str) -> Option<String> {
 }
 
 /// What a remote task changes here. `(None, 0, false)` when nothing does.
-fn reconcile(zone: &dyn Zone, l: &LinkedItem, r: &Remote, user_list: &[String]) -> (Option<Reconciled>, usize, bool) {
+fn reconcile(zone: &dyn Zone, l: &LinkedItem, r: &Remote, user_list: &[String]) -> (Option<Reconciled>, Vec<(&'static str, Value, Value)>, bool) {
     let mut change = Reconciled::default();
-    let (mut conflicts, mut changed) = (0, false);
+    let (mut conflicts, mut changed) = (Vec::new(), false);
     let open = open_ish(l.state);
 
     let local_title = norm_title(&l.title);
@@ -546,17 +567,18 @@ fn reconcile(zone: &dyn Zone, l: &LinkedItem, r: &Remote, user_list: &[String]) 
             changed = open;
         }
         Move::Adopt(t) => change.agree_title = Some(t),
-        Move::Conflict => conflicts += 1,
+        Move::Conflict => conflicts.push(("title", json!(local_title), json!(r.title))),
         Move::Keep => {}
     }
-    match decide(&local_due(zone, l), &l.agreed.due, &r.due) {
+    let mine_due = local_due(zone, l);
+    match decide(&mine_due, &l.agreed.due, &r.due) {
         Move::TakeRemote(d) => {
             change.local_due_at = Some(d.as_deref().and_then(|d| due_at_for(zone, d, l.due_at)));
             change.agree_due = Some(d);
             changed |= open;
         }
         Move::Adopt(d) => change.agree_due = Some(d),
-        Move::Conflict => conflicts += 1,
+        Move::Conflict => conflicts.push(("due", json!(mine_due), json!(r.due))),
         Move::Keep => {}
     }
     match decide(&local_completed(l), &l.agreed.completed, &r.completed) {
@@ -566,7 +588,7 @@ fn reconcile(zone: &dyn Zone, l: &LinkedItem, r: &Remote, user_list: &[String]) 
             changed = true;
         }
         Move::Adopt(done) => change.agree_completed = Some(done),
-        Move::Conflict => conflicts += 1,
+        Move::Conflict => conflicts.push(("done", json!(local_completed(l)), json!(r.completed))),
         Move::Keep => {}
     }
     if r.updated != l.agreed.updated {
@@ -582,8 +604,143 @@ fn reconcile(zone: &dyn Zone, l: &LinkedItem, r: &Remote, user_list: &[String]) 
     (any.then_some(change), conflicts, changed)
 }
 
-/// Sends the user's own changes and new to-dos. A request that fails leaves the difference in place, so the next
-/// sync sends it again.
+/// What to send for one linked item: only the fields that are `Some`.
+#[derive(Debug, Clone, Default)]
+struct Wants {
+    title: Option<String>,
+    due: Option<String>,
+    done: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sent {
+    /// A PATCH went and Google took it.
+    Sent,
+    /// Nothing needed sending: Google already held the value.
+    Nothing,
+    /// Google changed a wanted field since the last sync, so nothing was sent for it. The next sync raises it.
+    Skipped,
+    /// Google no longer has the task. The item was dismissed here.
+    Gone,
+    /// The request failed. The difference stays.
+    Failed,
+}
+
+/// Reads the task, then sends the wanted fields that Google still holds at the agreed value. Google has no
+/// conditional write, so the read narrows the window in which an edit made there meanwhile could be overwritten
+/// (decision 0017 section 7). Every PATCH carries only the fields named here.
+fn send_fields(store: &mut Store, host: &dyn TasksHost, connection: &str, list: &str, l: &LinkedItem, w: &Wants, c: &mut Counts) -> Result<Sent, TasksError> {
+    let now = host.now();
+    let path = format!("{}/{}", list_path(list), l.task);
+    let got = match call(host, connection, "GET", path.clone(), vec![], None) {
+        Ok((200, body)) => Remote::parse(&body),
+        Ok((404, _)) => {
+            store.task_gone_in_google(l.item, now).map_err(|_| TasksError::Store)?;
+            c.gone += 1;
+            return Ok(Sent::Gone);
+        }
+        _ => None,
+    };
+    let Some(r) = got else {
+        c.failed += 1;
+        return Ok(Sent::Failed);
+    };
+    if r.deleted {
+        store.task_gone_in_google(l.item, now).map_err(|_| TasksError::Store)?;
+        c.gone += 1;
+        return Ok(Sent::Gone);
+    }
+    let mut body = serde_json::Map::new();
+    let mut adopt = Reconciled::default();
+    let mut skipped = false;
+    if let Some(title) = &w.title {
+        match decide(title, &l.agreed.title, &r.title) {
+            // Google is where it was agreed to be, or already holds this value: send it, or just note it.
+            Move::Keep => {
+                body.insert("title".into(), json!(title));
+            }
+            Move::Adopt(t) => adopt.agree_title = Some(t),
+            // Google changed it since: left for the next sync to raise.
+            _ => skipped = true,
+        }
+    }
+    if let Some(date) = &w.due {
+        match decide(&Some(date.clone()), &l.agreed.due, &r.due) {
+            Move::Keep => {
+                body.insert("due".into(), json!(format!("{date}T00:00:00.000Z")));
+            }
+            Move::Adopt(d) => adopt.agree_due = Some(d),
+            _ => skipped = true,
+        }
+    }
+    if let Some(done) = w.done {
+        match decide(&done, &l.agreed.completed, &r.completed) {
+            Move::Keep => {
+                body.insert("status".into(), json!(if done { "completed" } else { "needsAction" }));
+            }
+            Move::Adopt(d) => adopt.agree_completed = Some(d),
+            _ => skipped = true,
+        }
+    }
+    let mut sent = false;
+    if !body.is_empty() {
+        match call(host, connection, "PATCH", path, vec![], Some(Value::Object(body.clone()))) {
+            Ok((200, reply)) => match Remote::parse(&reply) {
+                Some(after) => {
+                    // Only the fields that were sent move the agreed value; the rest stay as they were.
+                    if body.contains_key("title") {
+                        adopt.agree_title = Some(after.title.clone());
+                    }
+                    if body.contains_key("due") {
+                        adopt.agree_due = Some(after.due.clone());
+                    }
+                    if body.contains_key("status") {
+                        adopt.agree_completed = Some(after.completed);
+                    }
+                    adopt.updated = Some(after.updated);
+                    c.pushed_changed += 1;
+                    sent = true;
+                }
+                None => {
+                    c.failed += 1;
+                    return Ok(Sent::Failed);
+                }
+            },
+            _ => {
+                c.failed += 1;
+                return Ok(Sent::Failed);
+            }
+        }
+    }
+    if adopt.agree_title.is_some() || adopt.agree_due.is_some() || adopt.agree_completed.is_some() {
+        store.task_reconcile(l.item, &adopt, now).map_err(|_| TasksError::Store)?;
+    }
+    Ok(if skipped {
+        Sent::Skipped
+    } else if sent {
+        Sent::Sent
+    } else {
+        Sent::Nothing
+    })
+}
+
+/// A move a rule or the assistant made to a linked item that Google has not seen: done where it is open there, or
+/// open where it is done there. None for the officer's own moves (those are pushed) and for the sync's.
+fn automatic_completed(l: &LinkedItem) -> Option<bool> {
+    if !matches!(l.moved_via.as_deref(), Some("rule" | "assistant")) {
+        return None;
+    }
+    let done = match l.state {
+        State::Done => true,
+        State::Open | State::Snoozed | State::Proposed => false,
+        _ => return None,
+    };
+    (done != l.agreed.completed).then_some(done)
+}
+
+/// Sends the officer's own changes and new to-dos. What a rule or the assistant changed or made is put in the
+/// queue instead and goes only after an approval (#178). A request that fails leaves the difference in place, so
+/// the next sync sends it again.
 fn push(store: &mut Store, host: &dyn TasksHost, connection: &str, list: &str, c: &mut Counts) -> Result<(), TasksError> {
     let zone = host.zone();
     let now = host.now();
@@ -593,97 +750,45 @@ fn push(store: &mut Store, host: &dyn TasksHost, connection: &str, list: &str, c
         }
         let open = open_ish(l.state);
         let title = norm_title(&l.title);
-        let want_title = open && title != l.agreed.title;
         let ld = local_due(zone, &l);
-        let want_due = open && ld != l.agreed.due;
+        // A title or date that differs from the agreed value is the officer's only if it is what they last set.
+        let title_diff = open && title != l.agreed.title;
+        let title_mine = title_diff && l.user_title.as_deref().is_some_and(|u| norm_title(u) == title);
+        let due_diff = open && ld != l.agreed.due;
+        let due_mine = due_diff && ld.is_some() && l.user_due_at.map(|u| day_of(zone, u)) == ld;
         let lc = local_completed(&l);
-        let want_done = lc != l.agreed.completed;
-        if !(want_title || want_due || want_done) {
-            continue;
+        let done_diff = lc != l.agreed.completed;
+        // What a rule or the assistant changed waits as one row per item.
+        let mut waiting = serde_json::Map::new();
+        if title_diff && !title_mine {
+            waiting.insert("title".into(), json!(title));
         }
-        // Read the task first: Google has no conditional write, so this narrows the window in which an edit made
-        // there meanwhile could be overwritten (decision 0017 section 7).
-        let path = format!("{}/{}", list_path(list), l.task);
-        let got = match call(host, connection, "GET", path.clone(), vec![], None) {
-            Ok((200, body)) => Remote::parse(&body),
-            Ok((404, _)) => {
-                store.task_gone_in_google(l.item, now).map_err(|_| TasksError::Store)?;
-                c.gone += 1;
-                continue;
+        if due_diff && !due_mine {
+            if let Some(d) = &ld {
+                waiting.insert("due".into(), json!(d));
             }
-            _ => None,
+        }
+        if let Some(done) = automatic_completed(&l) {
+            waiting.insert("done".into(), json!(done));
+        }
+        if waiting.is_empty() {
+            store.task_changes_keep(l.item, ChangeKind::Update, &[]).map_err(|_| TasksError::Store)?;
+        } else {
+            store
+                .task_change_queue(connection, list, l.item, ChangeKind::Update, "", "automatic", &Value::Object(waiting), now)
+                .map_err(|_| TasksError::Store)?;
+        }
+        let wants = Wants {
+            title: title_mine.then(|| title.clone()),
+            due: if due_mine { ld.clone() } else { None },
+            done: done_diff.then_some(lc),
         };
-        let Some(r) = got else {
-            c.failed += 1;
-            continue;
-        };
-        if r.deleted {
-            store.task_gone_in_google(l.item, now).map_err(|_| TasksError::Store)?;
-            c.gone += 1;
+        if wants.title.is_none() && wants.due.is_none() && wants.done.is_none() {
             continue;
         }
-        let mut body = serde_json::Map::new();
-        let mut adopt = Reconciled::default();
-        if want_title {
-            match decide(&title, &l.agreed.title, &r.title) {
-                // Google is where it was agreed to be, or already holds this value: send it, or just note it.
-                Move::Keep => {
-                    body.insert("title".into(), json!(title));
-                }
-                Move::Adopt(t) => adopt.agree_title = Some(t),
-                // A conflict the pull already counted, or a change in Google since: left for the next sync.
-                _ => {}
-            }
-        }
-        if want_due {
-            if let Some(date) = &ld {
-                match decide(&ld, &l.agreed.due, &r.due) {
-                    Move::Keep => {
-                        body.insert("due".into(), json!(format!("{date}T00:00:00.000Z")));
-                    }
-                    Move::Adopt(d) => adopt.agree_due = Some(d),
-                    // A conflict the pull already counted, or a change in Google since: left for the next sync.
-                _ => {}
-                }
-            }
-        }
-        if want_done {
-            match decide(&lc, &l.agreed.completed, &r.completed) {
-                Move::Keep => {
-                    body.insert("status".into(), json!(if lc { "completed" } else { "needsAction" }));
-                }
-                Move::Adopt(d) => adopt.agree_completed = Some(d),
-                // A conflict the pull already counted, or a change in Google since: left for the next sync.
-                _ => {}
-            }
-        }
-        if !body.is_empty() {
-            match call(host, connection, "PATCH", path, vec![], Some(Value::Object(body.clone()))) {
-                Ok((200, reply)) => match Remote::parse(&reply) {
-                    Some(after) => {
-                        // Only the fields that were sent move the agreed value; the rest stay as they were.
-                        if body.contains_key("title") {
-                            adopt.agree_title = Some(after.title.clone());
-                        }
-                        if body.contains_key("due") {
-                            adopt.agree_due = Some(after.due.clone());
-                        }
-                        if body.contains_key("status") {
-                            adopt.agree_completed = Some(after.completed);
-                        }
-                        adopt.updated = Some(after.updated);
-                        c.pushed_changed += 1;
-                    }
-                    None => c.failed += 1,
-                },
-                _ => c.failed += 1,
-            }
-        }
-        if adopt.agree_title.is_some() || adopt.agree_due.is_some() || adopt.agree_completed.is_some() {
-            store.task_reconcile(l.item, &adopt, now).map_err(|_| TasksError::Store)?;
-        }
+        send_fields(store, host, connection, list, &l, &wants, c)?;
     }
-    // New to-dos the user typed since they linked the list.
+    // New to-dos the officer typed since they linked the list.
     for t in store.tasks_unsent(connection).map_err(|_| TasksError::Store)?.into_iter().take(MAX_INSERTS) {
         if !store.may_sync(connection) {
             return Err(TasksError::Off);
@@ -693,6 +798,19 @@ fn push(store: &mut Store, host: &dyn TasksHost, connection: &str, list: &str, c
             false => c.failed += 1,
         }
     }
+    // To-dos a rule or the assistant made wait for an approval, and so do their changes.
+    let automatic = store.tasks_unsent_automatic(connection).map_err(|_| TasksError::Store)?;
+    for t in automatic.iter().take(MAX_INSERTS) {
+        let detail = json!({ "title": norm_title(&t.title), "due": t.due_at.map(|d| day_of(zone, d)) });
+        store.task_change_queue(connection, list, t.item, ChangeKind::Create, "", "automatic", &detail, now).map_err(|_| TasksError::Store)?;
+    }
+    // A create whose item has since been linked, closed or purged no longer waits.
+    for ch in store.task_changes(connection, true).map_err(|_| TasksError::Store)? {
+        if ch.kind == ChangeKind::Create && !automatic.iter().any(|t| t.item == ch.item) {
+            store.task_change_settle(ch.id).map_err(|_| TasksError::Store)?;
+        }
+    }
+    c.queued = store.task_changes(connection, false).map_err(|_| TasksError::Store)?.len();
     Ok(())
 }
 
@@ -767,4 +885,198 @@ fn recover_inserts(open: &dyn Fn() -> Result<Store, TasksError>, host: &dyn Task
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------- what waits for the officer (#178)
+
+/// Who asked for a delete. Whoever it is, a delete that would reach Google waits for the officer's yes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asker {
+    Officer,
+    Assistant,
+    Rule,
+}
+
+impl Asker {
+    fn as_str(self) -> &'static str {
+        match self {
+            Asker::Officer => "officer",
+            Asker::Assistant => "assistant",
+            Asker::Rule => "rule",
+        }
+    }
+}
+
+/// Asks for a delete of a linked item's Google task. Nothing is sent: this only queues the question. The officer's
+/// yes is `approve`, which is the only way a delete leaves the shell. Returns the waiting row's id.
+pub fn request_delete(open: &dyn Fn() -> Result<Store, TasksError>, item: i64, asker: Asker, now: i64) -> Result<i64, TasksError> {
+    let mut store = open()?;
+    let (connection, list, _task) = store.task_link_of(item).map_err(|_| TasksError::Store)?.ok_or(TasksError::NotLinked)?;
+    check_account(&store, &connection)?;
+    store
+        .task_change_queue(&connection, &list, item, ChangeKind::Delete, "", asker.as_str(), &json!({}), now)
+        .map_err(|_| TasksError::Store)
+}
+
+/// Loads a waiting change and checks the account and list it names still hold, and tells the relay the list.
+fn load_change(store: &Store, host: &dyn TasksHost, id: i64) -> Result<Change, TasksError> {
+    let ch = store.task_change(id).map_err(|_| TasksError::Store)?.ok_or(TasksError::NoSuchChange)?;
+    check_account(store, &ch.connection)?;
+    let link = store.tasks_link(&ch.connection).map_err(|_| TasksError::Store)?.ok_or(TasksError::NotLinked)?;
+    if link.list_id != ch.list_id || !host.link_list(&ch.connection, &link.list_id) {
+        return Err(TasksError::NotLinked);
+    }
+    Ok(ch)
+}
+
+fn linked_item(store: &Store, connection: &str, item: i64) -> Result<LinkedItem, TasksError> {
+    store.tasks_linked(connection).map_err(|_| TasksError::Store)?.into_iter().find(|l| l.item == item).ok_or(TasksError::NotLinked)
+}
+
+/// The officer said yes to a waiting update, create or delete. The approval is audited first, then what was shown
+/// is sent: the values stored with the row, not whatever the item holds now. A delete is the one thing that
+/// needs the relay's one-use approval, given here and used up by the request that follows.
+pub fn approve(open: &dyn Fn() -> Result<Store, TasksError>, host: &dyn TasksHost, id: i64) -> Result<(), TasksError> {
+    let mut store = open()?;
+    let ch = load_change(&store, host, id)?;
+    if ch.kind == ChangeKind::Conflict {
+        return Err(TasksError::NoSuchChange);
+    }
+    let now = host.now();
+    store.task_change_approved(id, now).map_err(|_| TasksError::Store)?;
+    match ch.kind {
+        ChangeKind::Delete => {
+            let task = ch.task.clone().ok_or(TasksError::NotLinked)?;
+            host.approve_delete(&ch.connection, &ch.list_id, &task);
+            let path = format!("{}/{}", list_path(&ch.list_id), task);
+            match call(host, &ch.connection, "DELETE", path, vec![], None) {
+                // Google answers 204. A task already gone is the state asked for.
+                Ok((200 | 204 | 404 | 410, _)) => {}
+                _ => return Err(TasksError::Unavailable),
+            }
+            store.task_dismiss_unlinked(ch.item, Via::Shell, "Deleted here and in Google Tasks", now).map_err(|_| TasksError::Store)?;
+        }
+        ChangeKind::Update => {
+            let l = linked_item(&store, &ch.connection, ch.item)?;
+            let wants = Wants {
+                title: ch.detail.get("title").and_then(Value::as_str).map(str::to_string),
+                due: ch.detail.get("due").and_then(Value::as_str).filter(|d| Date::parse(d).is_some()).map(str::to_string),
+                done: ch.detail.get("done").and_then(Value::as_bool),
+            };
+            let mut c = Counts::default();
+            match send_fields(&mut store, host, &ch.connection, &ch.list_id, &l, &wants, &mut c)? {
+                Sent::Sent | Sent::Nothing => store.task_change_settle(id).map_err(|_| TasksError::Store)?,
+                Sent::Gone => {}
+                Sent::Skipped => return Err(TasksError::Changed),
+                Sent::Failed => return Err(TasksError::Unavailable),
+            }
+        }
+        ChangeKind::Create => {
+            let state = store.task_item_state(ch.item).map_err(|_| TasksError::Store)?;
+            let unlinked = store.task_link_of(ch.item).map_err(|_| TasksError::Store)?.is_none();
+            let waiting = store.tasks_pending(&ch.connection).map_err(|_| TasksError::Store)?.iter().any(|p| p.item == ch.item);
+            if !state.is_some_and(open_ish) || !unlinked || waiting {
+                store.task_change_settle(id).map_err(|_| TasksError::Store)?;
+                return Ok(());
+            }
+            let title = ch.detail.get("title").and_then(Value::as_str).map(norm_title).ok_or(TasksError::NoSuchChange)?;
+            let due = ch.detail.get("due").and_then(Value::as_str).filter(|d| Date::parse(d).is_some());
+            if !send_insert(&mut store, host, &ch.connection, &ch.list_id, ch.item, &title, due)? {
+                return Err(TasksError::Unavailable);
+            }
+            store.task_change_settle(id).map_err(|_| TasksError::Store)?;
+        }
+        ChangeKind::Conflict => unreachable!("refused above"),
+    }
+    Ok(())
+}
+
+/// The officer said no. Nothing is sent and the no is audited.
+pub fn reject(open: &dyn Fn() -> Result<Store, TasksError>, id: i64, now: i64) -> Result<(), TasksError> {
+    let mut store = open()?;
+    store.task_change(id).map_err(|_| TasksError::Store)?.ok_or(TasksError::NoSuchChange)?;
+    store.task_change_reject(id, now).map_err(|_| TasksError::Store)
+}
+
+/// The officer picked one side of a clash. Google's value is taken here and nothing is sent; their own is sent
+/// to Google, which is a change in a connected system and is audited as an approval.
+pub fn resolve(open: &dyn Fn() -> Result<Store, TasksError>, host: &dyn TasksHost, id: i64, keep_mine: bool) -> Result<(), TasksError> {
+    let mut store = open()?;
+    let ch = load_change(&store, host, id)?;
+    if ch.kind != ChangeKind::Conflict {
+        return Err(TasksError::NoSuchChange);
+    }
+    let now = host.now();
+    let zone = host.zone();
+    let l = linked_item(&store, &ch.connection, ch.item)?;
+    if !keep_mine {
+        let theirs = ch.detail.get("theirs").cloned().unwrap_or(Value::Null);
+        let mut change = Reconciled::default();
+        match ch.field.as_str() {
+            "title" => {
+                let t = theirs.as_str().map(norm_title).ok_or(TasksError::NoSuchChange)?;
+                let user_list = store.blocked_domains().map_err(|_| TasksError::Store)?;
+                change.classification = Some(classify(&t, &user_list));
+                change.local_title = Some(t.clone());
+                change.agree_title = Some(t);
+            }
+            "due" => {
+                let d = theirs.as_str().filter(|d| Date::parse(d).is_some()).map(str::to_string);
+                change.local_due_at = Some(d.as_deref().and_then(|d| due_at_for(zone, d, l.due_at)));
+                change.agree_due = Some(d);
+            }
+            "done" => {
+                let done = theirs.as_bool().ok_or(TasksError::NoSuchChange)?;
+                change.local_completed = Some(done);
+                change.agree_completed = Some(done);
+            }
+            _ => return Err(TasksError::NoSuchChange),
+        }
+        store.task_reconcile(l.item, &change, now).map_err(|_| TasksError::Store)?;
+        return store.task_change_settle(id).map_err(|_| TasksError::Store);
+    }
+    // Keep mine: take Google's value as the one both agree on now, so the officer's value is the only difference,
+    // then send it. The row is audited as an approval of that one field.
+    store.task_change_approved(id, now).map_err(|_| TasksError::Store)?;
+    let path = format!("{}/{}", list_path(&ch.list_id), l.task);
+    let r = match call(host, &ch.connection, "GET", path, vec![], None) {
+        Ok((200, body)) => Remote::parse(&body).ok_or(TasksError::Unavailable)?,
+        Ok((404, _)) => {
+            store.task_gone_in_google(l.item, now).map_err(|_| TasksError::Store)?;
+            return Ok(());
+        }
+        _ => return Err(TasksError::Unavailable),
+    };
+    if r.deleted {
+        store.task_gone_in_google(l.item, now).map_err(|_| TasksError::Store)?;
+        return Ok(());
+    }
+    let mine = ch.detail.get("mine").cloned().unwrap_or(Value::Null);
+    let mut agree = Reconciled::default();
+    let mut wants = Wants::default();
+    match ch.field.as_str() {
+        "title" => {
+            agree.agree_title = Some(r.title.clone());
+            wants.title = Some(mine.as_str().map(norm_title).ok_or(TasksError::NoSuchChange)?);
+        }
+        "due" => {
+            agree.agree_due = Some(r.due.clone());
+            // A date to send; a cleared one is not sent (the app cannot clear a date).
+            wants.due = mine.as_str().filter(|d| Date::parse(d).is_some()).map(str::to_string);
+        }
+        "done" => {
+            agree.agree_completed = Some(r.completed);
+            wants.done = Some(mine.as_bool().ok_or(TasksError::NoSuchChange)?);
+        }
+        _ => return Err(TasksError::NoSuchChange),
+    }
+    store.task_reconcile(l.item, &agree, now).map_err(|_| TasksError::Store)?;
+    let l = linked_item(&store, &ch.connection, ch.item)?;
+    let mut c = Counts::default();
+    match send_fields(&mut store, host, &ch.connection, &ch.list_id, &l, &wants, &mut c)? {
+        Sent::Sent | Sent::Nothing => store.task_change_settle(id).map_err(|_| TasksError::Store),
+        Sent::Gone => Ok(()),
+        Sent::Skipped => Err(TasksError::Changed),
+        Sent::Failed => Err(TasksError::Unavailable),
+    }
 }

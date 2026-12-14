@@ -44,7 +44,7 @@ pub use gmail::{dedupe_key as gmail_dedupe_key, Applied, FollowUp, GmailState, T
 #[cfg(feature = "prototype")]
 pub use calendar::{CalendarEvent, Meeting, Related, MAX_EVENTS as CALENDAR_MAX_EVENTS, MAX_PEOPLE as CALENDAR_MAX_PEOPLE, WINDOW_SECS as CALENDAR_WINDOW_SECS};
 #[cfg(feature = "prototype")]
-pub use tasks::{dedupe_key as tasks_dedupe_key, Agreed, LinkedItem, NewTodo, Pending, Reconciled, TasksLink, RULE as TASKS_RULE};
+pub use tasks::{dedupe_key as tasks_dedupe_key, Agreed, Change, ChangeKind, LinkedItem, NewTodo, Pending, Reconciled, TasksLink, RULE as TASKS_RULE};
 #[cfg(feature = "prototype")]
 pub use connections::{access_words, valid_connection_id, Connection as Account, Label};
 #[cfg(feature = "prototype")]
@@ -322,7 +322,7 @@ pub struct AuditEntry<'a> {
 }
 
 /// The events of TD 7.2, plus the one the store writes for itself. `append_event` accepts nothing else.
-pub const AUDIT_EVENTS: [&str; 21] = [
+pub const AUDIT_EVENTS: [&str; 23] = [
     "run_started",
     "approved",
     "rejected",
@@ -344,6 +344,8 @@ pub const AUDIT_EVENTS: [&str; 21] = [
     "schedule_changed",
     "schedule_run_started",
     "schedule_run_ended",
+    "external_change_approved",
+    "external_change_rejected",
 ];
 
 /// A step id as the task schema writes it: `s` and digits (`schema/task.v1.json`). Nothing else is stored.
