@@ -85,7 +85,13 @@
       taskOutput: (id) => invoke("assistant_task_output", { id }),
       // The prototype's main window only (#173): the officer page never calls these.
       connections: () => invoke("connections_view"),
-      connect: (label, mail, calendar) => invoke("connection_add", { label, mail, calendar }),
+      connect: (label, mail, calendar, tasks) => invoke("connection_add", { label, mail, calendar, tasks }),
+      tasksLists: (id) => invoke("tasks_lists", { id }),
+      tasksLink: (id, list) => invoke("tasks_link", { id, list }),
+      tasksUnlink: (id) => invoke("tasks_unlink", { id }),
+      tasksSender: (id) => invoke("tasks_sender", { id }),
+      tasksRefresh: (id, manual) => invoke("tasks_refresh", { id, manual }),
+      edit: (id, title, dueAt) => invoke("item_edit", { id, title, dueAt }),
       calendarRefresh: (id, manual) => invoke("calendar_refresh", { id, manual }),
       calendarMeetings: () => invoke("calendar_meetings"),
       mailRefresh: (id) => invoke("gmail_refresh", { id }),
@@ -129,6 +135,9 @@
     let removeNote = "";
     let mailOn = false; // the "read mail" box beside the connect buttons
     let calendarOn = false; // the "read calendar" box beside it (#176)
+    let tasksOn = false; // the "sync Google Tasks" box beside it (#177)
+    const tasksUi = new Map(); // connection id -> { lists, picking, note, problem } for the Google Tasks controls
+    const editing = new Map(); // item id -> { title, date } while its edit form is open (#177)
     let meetings = null; // [{ start, end, title, related: [{ id, title }] }] for the next two days, or null until read
     let calendarNote = ""; // how the last "Check calendar now" ended, in plain words
     let calendarOpened = false; // the page's own refresh when it opens runs once
@@ -380,7 +389,7 @@
       removeNote = "";
       draw();
       try {
-        await api.connect(label, mailOn, calendarOn);
+        await api.connect(label, mailOn, calendarOn, tasksOn);
       } catch (e) {
         connectProblem = e && typeof e.message === "string" ? e.message : "Could not connect that account.";
       }
@@ -643,9 +652,91 @@
       return [...body, hideRow, quietRow, el("p", "Times you set yourself always arrive. Quiet hours only move what the assistant chose.", { class: "facts" })];
     }
 
+    // Google Tasks (#177). The page learns only the list's name and whether it takes new to-dos: never an id of a task.
+    const tasksState = (c) => tasksUi.get(c.id) || {};
+    function tasksSet(c, patch) { tasksUi.set(c.id, { ...tasksState(c), ...patch }); draw(); }
+
+    async function tasksChoose(c) {
+      tasksSet(c, { busy: true, problem: "", note: "" });
+      try {
+        tasksSet(c, { busy: false, lists: (await api.tasksLists(c.id)) || [], picking: true });
+      } catch (e) {
+        tasksSet(c, { busy: false, problem: e && typeof e.message === "string" ? e.message : "Could not read your lists." });
+      }
+    }
+
+    async function tasksPick(c, list) {
+      if (!list) return;
+      tasksSet(c, { busy: true, problem: "" });
+      try {
+        await api.tasksLink(c.id, list);
+        tasksUi.delete(c.id);
+        await loadConns();
+        draw();
+      } catch (e) {
+        tasksSet(c, { busy: false, problem: e && typeof e.message === "string" ? e.message : "Could not link that list." });
+      }
+    }
+
+    async function tasksCheck(c) {
+      if (tasksState(c).busy) return;
+      tasksSet(c, { busy: true, problem: "", note: "Checking Google Tasks…" });
+      try {
+        const r = await api.tasksRefresh(c.id, true);
+        const n = (r && r.status === "done") ? r : {};
+        const parts = [];
+        if (n.pulled_new) parts.push(`${n.pulled_new} new from Google`);
+        if (n.pulled_changed) parts.push(`${n.pulled_changed} changed here`);
+        if (n.pushed_new) parts.push(`${n.pushed_new} sent to Google`);
+        if (n.pushed_changed) parts.push(`${n.pushed_changed} changed in Google`);
+        if (n.gone) parts.push(`${n.gone} gone from Google`);
+        if (n.conflicts) parts.push(`${n.conflicts} changed in both places, left as they are`);
+        if (n.ambiguous) parts.push(`${n.ambiguous} to-do could not be matched, left alone`);
+        if (n.failed) parts.push(`${n.failed} will be tried again`);
+        tasksSet(c, { busy: false, note: parts.length ? `${parts.join(", ")}.` : "Everything is in step." });
+        await refresh(true);
+      } catch (e) {
+        tasksSet(c, { busy: false, note: "", problem: e && typeof e.message === "string" ? e.message : "Could not check Google Tasks right now." });
+      }
+    }
+
+    async function tasksUnlinkList(c) {
+      tasksSet(c, { busy: true, problem: "" });
+      try {
+        await api.tasksUnlink(c.id);
+      } catch (e) { /* the settings read again below */ }
+      tasksUi.delete(c.id);
+      await loadConns();
+      await refresh(true);
+    }
+
+    async function tasksSend(c) {
+      try { await api.tasksSender(c.id); } catch (e) { /* read again below */ }
+      await loadConns();
+      draw();
+    }
+
+    function tasksPanel(c) {
+      if (!c.tasks || !c.enabled || conns.paused) return [];
+      const u = tasksState(c);
+      const out = [];
+      if (u.picking && u.lists) {
+        const select = el("select", "", { "aria-label": `Google Tasks list for ${c.address}` });
+        select.replaceChildren(el("option", u.lists.length ? "Pick a list…" : "This account has no lists", { value: "" }), ...u.lists.map((l) => el("option", l.title, { value: l.id })));
+        out.push(el("div", "", { class: "setting" }));
+        out[0].replaceChildren(select, button("Link this list", () => tasksPick(c, select.value), { "aria-label": `Link this list: ${c.address}` }), button("Cancel", () => tasksSet(c, { picking: false, lists: null }), { "aria-label": `Cancel: pick a list for ${c.address}` }));
+      }
+      if (u.note) out.push(el("p", u.note, { class: "facts", role: "status" }));
+      if (u.problem) out.push(el("p", u.problem, { class: "problem", role: "alert" }));
+      return out;
+    }
+
     function connectionRow(c) {
       const status = conns.paused ? "Paused" : c.enabled ? "On" : "Off: work accounts stay off";
       const facts = [c.label === "work" ? "Work" : "Personal", c.access, c.last_sync === null ? "Not synced yet" : `Last synced ${D.format(c.last_sync, now())}`, status];
+      if (c.tasks_link) facts.push(`Google Tasks list: ${c.tasks_link.list}${c.tasks_link.sends_new ? " (new to-dos go here)" : ""}`);
+      else if (c.tasks) facts.push("No Tasks list linked");
+      if (c.tasks_link && c.tasks_link.waiting) facts.push(`${c.tasks_link.waiting} to-do could not be matched in Google and is waiting for you`);
       const words = el("div", "", { class: "words" });
       words.replaceChildren(el("p", c.address, { class: "title" }), el("p", facts.join(" · "), { class: "facts" }));
       const steps = el("div", "", { class: "steps" });
@@ -661,11 +752,21 @@
         const kids = [];
         if (c.mail && c.enabled && !conns.paused) kids.push(button("Check mail now", () => checkMail(c), { "aria-label": `Check mail now: ${c.address}` }));
         if (c.calendar && c.enabled && !conns.paused) kids.push(button("Check calendar now", () => checkCalendar(c), { "aria-label": `Check calendar now: ${c.address}` }));
+        if (c.tasks && c.enabled && !conns.paused) {
+          const u = tasksState(c);
+          if (!c.tasks_link) {
+            if (!u.picking) kids.push(button("Choose a Tasks list", () => tasksChoose(c), { "aria-label": `Choose a Google Tasks list: ${c.address}`, ...(u.busy ? { disabled: "disabled" } : {}) }));
+          } else {
+            kids.push(button("Check tasks now", () => tasksCheck(c), { "aria-label": `Check tasks now: ${c.address}`, ...(u.busy ? { disabled: "disabled" } : {}) }));
+            if (!c.tasks_link.sends_new) kids.push(button("Send new to-dos here", () => tasksSend(c), { "aria-label": `Send new to-dos here: ${c.address}` }));
+            kids.push(button("Unlink the list", () => tasksUnlinkList(c), { "aria-label": `Unlink the Tasks list: ${c.address}` }));
+          }
+        }
         if (c.notes && c.enabled && !conns.paused) kids.push(button("Check notes now", () => checkMail(c), { "aria-label": `Check notes now: ${c.address}` }));
         kids.push(button("Disconnect", () => { confirming = c.id; draw(); }, { "aria-label": `Disconnect: ${c.address}` }));
         steps.replaceChildren(...kids);
       }
-      const panel = mailPanel(c);
+      const panel = [...mailPanel(c), ...tasksPanel(c)];
       const li = el("li", "", { "data-state": c.enabled && !conns.paused ? "on" : "off", ...(panel.length ? { class: "has-panel" } : {}) });
       li.replaceChildren(words, steps, ...panel);
       return li;
@@ -707,6 +808,12 @@
       const calRow = el("div", "", { class: "setting" });
       calRow.replaceChildren(calBox, el("label", "Also read this account's calendar for the next two days (read-only, no model is asked)", { for: "connect-calendar" }));
       body.push(calRow);
+      const taskBox = el("input", "", { type: "checkbox", id: "connect-tasks" });
+      taskBox.checked = tasksOn;
+      taskBox.addEventListener("change", () => { tasksOn = taskBox.checked; });
+      const taskRow = el("div", "", { class: "setting" });
+      taskRow.replaceChildren(taskBox, el("label", "Also sync this account's Google Tasks both ways (a delete always asks)", { for: "connect-tasks" }));
+      body.push(taskRow);
       if (calendarNote) body.push(el("p", calendarNote, { class: "facts", role: "status" }));
       const row = el("div", "", { class: "setting" });
       const kids = [
@@ -746,6 +853,49 @@
       return [...connections(), ...notifications(), ...scheduleSection(), el("h2", "Muted reminders"), ...(muted.length ? [list] : [el("p", "Nothing is muted", { class: "empty" })])];
     }
 
+    // Editing a to-do's words or day (#177). The time of day stays as it was; a day alone is 09:00.
+    const pad = (n) => String(n).padStart(2, "0");
+    const dayText = (t) => { const d = new Date(t * 1000); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+
+    async function saveEdit(r) {
+      const f = editing.get(r.id);
+      if (!f || busy.has(`edit:${r.id}`)) return;
+      const title = f.title.trim();
+      if (!title) { f.problem = "A to-do needs a title."; draw(); return; }
+      let dueAt = null;
+      if (f.date && f.date !== (r.due_at === null ? "" : dayText(r.due_at))) {
+        const [y, m, d] = f.date.split("-").map(Number);
+        const keep = r.due_at === null ? null : new Date(r.due_at * 1000);
+        dueAt = Math.floor(new Date(y, m - 1, d, keep ? keep.getHours() : 9, keep ? keep.getMinutes() : 0).getTime() / 1000);
+      }
+      busy.add(`edit:${r.id}`);
+      try {
+        await api.edit(r.id, title === r.title ? null : title, dueAt);
+        editing.delete(r.id);
+        problem = "";
+        await refresh();
+      } catch (e) {
+        f.problem = "Could not save that. The list shows where things stand.";
+        draw();
+      } finally {
+        busy.delete(`edit:${r.id}`);
+      }
+    }
+
+    function editForm(r) {
+      const f = editing.get(r.id);
+      const title = el("input", "", { type: "text", "aria-label": `Title: ${r.title}`, maxlength: "500" });
+      title.value = f.title;
+      title.addEventListener("input", () => { f.title = title.value; });
+      const date = el("input", "", { type: "date", "aria-label": `Day: ${r.title}` });
+      date.value = f.date;
+      date.addEventListener("input", () => { f.date = date.value; });
+      title.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { f.title = title.value; saveEdit(r); } });
+      const form = el("div", "", { class: "setting edit" });
+      form.replaceChildren(title, date, button("Save", () => saveEdit(r), { "aria-label": `Save: ${r.title}` }), button("Cancel", () => { editing.delete(r.id); draw(); }, { "aria-label": `Cancel: edit ${r.title}` }), ...(f.problem ? [el("p", f.problem, { class: "problem", role: "alert" })] : []));
+      return form;
+    }
+
     function item(r) {
       const just = acted.get(r.id);
       const state = just ? just.state : r.state;
@@ -779,6 +929,9 @@
       words.replaceChildren(el("p", r.title, { class: "title" }), el("p", facts.join(" · "), { class: "facts" }), ...(drafts.has(r.id) ? [el("p", drafts.get(r.id), { class: "draft" })] : []));
       // Only a to-do of yours can start repeating; a repeating item is already a series.
       if (!just && r.kind === "todo" && r.owner === "me" && (state === "open" || state === "snoozed")) steps.push(repeatControl(r));
+      // Only a to-do of yours can be edited, and only while it is open.
+      const canEdit = !just && r.kind === "todo" && r.owner === "me" && (state === "open" || state === "snoozed");
+      if (canEdit && !editing.has(r.id)) steps.push(button("Edit", () => { editing.set(r.id, { title: r.title, date: r.due_at === null ? "" : dayText(r.due_at) }); draw(); }, { "aria-label": `Edit: ${r.title}` }));
       const controls = el("div", "", { class: "steps" });
       controls.replaceChildren(...steps);
       const li = el("li", "", { "data-state": state });
@@ -790,7 +943,7 @@
         else if (r.due_at < end) li.setAttribute("data-due", "today");
       }
       if (r.id === focus) li.setAttribute("data-focus", "true");
-      li.replaceChildren(words, controls);
+      li.replaceChildren(words, controls, ...(canEdit && editing.has(r.id) ? [editForm(r)] : []));
       return li;
     }
 

@@ -474,6 +474,134 @@ async fn item_act(id: i64, action: String, until: Option<i64>) -> Result<serde_j
     .map_err(|e| e.to_string())?
 }
 
+/// The officer changes a to-do's words or time (#177). A linked one reaches Google at the next sync (a date, a
+/// title); nothing is sent from here.
+#[tauri::command]
+async fn item_edit(id: i64, title: Option<String>, due_at: Option<i64>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let done = today::edit_todo(&mut open_store()?, id, title.as_deref(), due_at, now_secs());
+        rules::run_now();
+        done
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Runs a Google Tasks command with the relay, the clock and the local zone. Not compiled into a `no-keychain`
+/// build, which has no Google sign-in.
+#[cfg(all(feature = "prototype", not(feature = "no-keychain")))]
+fn tasks_run<T: Send + 'static>(
+    f: impl FnOnce(&dyn Fn() -> Result<store::Store, connectors::tasks::TasksError>, &dyn connectors::tasks::TasksHost) -> Result<T, connectors::tasks::TasksError> + Send + 'static,
+) -> Result<T, serde_json::Value> {
+    use connectors::tasks::{self, TasksError as E};
+    let fail = |e: E| {
+        let message = match e {
+            E::Off => "Google Tasks is off for this account.",
+            E::NoTasksAccess => "This account was connected without Google Tasks. Disconnect it and connect it again with tasks turned on.",
+            E::NotLinked => "Choose a list first.",
+            E::Busy => "Tasks are already being checked.",
+            E::NoSuchList => "That list is not one of this account's lists.",
+            E::Unavailable => "Google Tasks could not be reached right now.",
+            E::Store => "Google Tasks could not be saved.",
+        };
+        serde_json::json!({ "kind": e.kind(), "message": message })
+    };
+    let relay = google_relay().ok_or_else(|| fail(E::Unavailable))?;
+    let open = || open_store().map_err(|_| E::Store);
+    let zone = rules::LocalZone;
+    let host = tasks::Host { relay, now: &now_secs, zone: &zone };
+    f(&open, &host).map_err(fail)
+}
+
+#[cfg(all(feature = "prototype", feature = "no-keychain"))]
+fn tasks_not_built() -> serde_json::Value {
+    serde_json::json!({ "kind": "not_built", "message": "This build has no Google sign-in." })
+}
+
+/// The account's own lists, for the user to pick one: `[{id, title}]`.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn tasks_lists(id: String) -> Result<serde_json::Value, serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(feature = "no-keychain")]
+        {
+            let _ = id;
+            Err(tasks_not_built())
+        }
+        #[cfg(not(feature = "no-keychain"))]
+        tasks_run(move |open, host| {
+            let all = connectors::tasks::lists(open, host, &id)?;
+            Ok(serde_json::Value::Array(all.into_iter().map(|(i, t)| serde_json::json!({ "id": i, "title": t })).collect()))
+        })
+    })
+    .await
+    .map_err(|_| serde_json::json!({ "kind": "unavailable", "message": "Google Tasks could not be reached right now." }))?
+}
+
+/// Links the account to the list the user picked.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn tasks_link(id: String, list: String) -> Result<serde_json::Value, serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(feature = "no-keychain")]
+        {
+            let _ = (id, list);
+            Err(tasks_not_built())
+        }
+        #[cfg(not(feature = "no-keychain"))]
+        tasks_run(move |open, host| connectors::tasks::link(open, host, &id, &list).map(|_| serde_json::json!({ "linked": true })))
+    })
+    .await
+        .map_err(|_| serde_json::json!({ "kind": "unavailable", "message": "Google Tasks could not be reached right now." }))?
+}
+
+/// Stops syncing the account's list. What came from Google is removed here; nothing changes in Google.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn tasks_unlink(id: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let removed = open_store()?.unlink_tasks_list(&id, now_secs()).map_err(|e| e.to_string())?;
+        #[cfg(not(feature = "no-keychain"))]
+        if let Some(r) = google_relay() {
+            r.unlink_list(&id);
+        }
+        rules::run_now();
+        Ok(serde_json::json!({ "removed": removed }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The user moves "new to-dos go here" to this account.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn tasks_sender(id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || open_store()?.set_tasks_sender(&id).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Syncs the account's linked list now. A manual refresh always runs and reads the whole list.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn tasks_refresh(id: String, manual: Option<bool>) -> Result<serde_json::Value, serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(feature = "no-keychain")]
+        {
+            let _ = (id, manual);
+            Err(tasks_not_built())
+        }
+        #[cfg(not(feature = "no-keychain"))]
+        {
+            let done = tasks_run(move |open, host| connectors::tasks::sync(open, host, &id, manual != Some(false)).map(|o| o.to_json()));
+            rules::run_now();
+            done
+        }
+    })
+    .await
+    .map_err(|_| serde_json::json!({ "kind": "unavailable", "message": "Google Tasks could not be reached right now." }))?
+}
+
 /// Gives the assistant a task (#171). It waits: nothing runs until Start. No model and no network.
 #[tauri::command]
 async fn assistant_task_add(title: String, classification: String) -> Result<serde_json::Value, String> {
@@ -754,12 +882,12 @@ fn connect_error(e: connectors::ConnectError) -> serde_json::Value {
 /// browser. A work account is stored off. Blocks until the sign-in ends, up to five minutes.
 #[cfg(feature = "prototype")]
 #[tauri::command]
-async fn connection_add(label: String, mail: Option<bool>, calendar: Option<bool>) -> Result<serde_json::Value, serde_json::Value> {
+async fn connection_add(label: String, mail: Option<bool>, calendar: Option<bool>, tasks: Option<bool>) -> Result<serde_json::Value, serde_json::Value> {
     let label = store::Label::parse(&label).ok_or_else(|| serde_json::json!({ "kind": "bad_label", "message": "Choose personal or work." }))?;
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(feature = "no-keychain")]
         {
-            let _ = (label, mail, calendar);
+            let _ = (label, mail, calendar, tasks);
             Err(serde_json::json!({ "kind": "not_built", "message": "This build has no Google sign-in." }))
         }
         #[cfg(not(feature = "no-keychain"))]
@@ -768,7 +896,7 @@ async fn connection_add(label: String, mail: Option<bool>, calendar: Option<bool
             let mut store = open_store().map_err(|_| connect_error(connectors::ConnectError::Store))?;
             // Mail and the calendar are asked for only when the user turned them on for this account (decision
             // 0017 section 4). The page sends two booleans; the scope strings are fixed in `connectors`.
-            let scopes = connectors::sign_in_scopes(mail == Some(true), calendar == Some(true));
+            let scopes = connectors::sign_in_scopes(mail == Some(true), calendar == Some(true), tasks == Some(true));
             let got = connectors::sign_in_with(
                 &mut store,
                 &connectors::vault::KeychainVault::google(),
@@ -1971,6 +2099,7 @@ pub fn run() {
             items_list,
             todo_add,
             item_act,
+            item_edit,
             assistant_task_add,
             assistant_task_start,
             assistant_task_output,
@@ -2041,6 +2170,16 @@ pub fn run() {
             calendar_refresh,
             #[cfg(feature = "prototype")]
             calendar_meetings,
+            #[cfg(feature = "prototype")]
+            tasks_lists,
+            #[cfg(feature = "prototype")]
+            tasks_link,
+            #[cfg(feature = "prototype")]
+            tasks_unlink,
+            #[cfg(feature = "prototype")]
+            tasks_sender,
+            #[cfg(feature = "prototype")]
+            tasks_refresh,
             #[cfg(feature = "prototype")]
             notes_connect,
             #[cfg(feature = "prototype")]

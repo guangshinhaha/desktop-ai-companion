@@ -32,9 +32,9 @@ class Node {
 const all = (n) => [n, ...n.children.flatMap(all)];
 const tick = () => new Promise((r) => setImmediate(r));
 
-async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify, status, notifySet, main, view: connView, connect, pause, disconnect, taskStart, taskOutput, taskAdd, level, mail, calendar, notes, sched } = {}) {
+async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify, status, notifySet, main, view: connView, connect, pause, disconnect, taskStart, taskOutput, taskAdd, level, mail, calendar, notes, sched, tasks, edit } = {}) {
   const box = new Node("section");
-  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], ideaRepeat: [], unmute: [], notifySet: [], scrolled: [], connections: 0, connect: [], pause: [], disconnect: [], start: [], output: [], add: [], mail: [], cal: [], notes: [], sched: [] };
+  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], ideaRepeat: [], unmute: [], notifySet: [], scrolled: [], connections: 0, connect: [], pause: [], disconnect: [], start: [], output: [], add: [], mail: [], cal: [], notes: [], sched: [], tasks: [], edit: [] };
   let schedState = sched || [];
   let connState = connView || { paused: false, connections: [] };
   const settings = notify || { hide_names: false, quiet_from: 1320, quiet_to: 480 };
@@ -56,7 +56,7 @@ async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify
       calendarRefresh: async (id, manual) => { calls.cal.push([id, manual]); return calendar.refresh ? calendar.refresh(id, manual) : { status: "done", kept: 1, dropped_address: 0, left_out: 0, cut_off: false }; },
       calendarMeetings: async () => calendar.meetings(),
     } : {}),
-    connect: async (label, mailOn, calOn) => { calls.connect.push(label); calls.mailOn = mailOn; calls.calOn = calOn; if (connect) return connect(label); return { enabled: label === "personal" }; },
+    connect: async (label, mailOn, calOn, tasksOn) => { calls.connect.push(label); calls.mailOn = mailOn; calls.calOn = calOn; calls.tasksOn = tasksOn; if (connect) return connect(label); return { enabled: label === "personal" }; },
     mailRefresh: async (id) => { calls.mail.push(["refresh", id]); return mail.refresh(id); },
     mailConfirm: async (id) => { calls.mail.push(["confirm", id]); return mail.confirm(id); },
     mailCancel: async (id) => { calls.mail.push(["cancel", id]); },
@@ -64,6 +64,12 @@ async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify
     notesRefresh: async (id) => { calls.notes.push(["refresh", id]); return notes.refresh(id); },
     notesConfirm: async (id) => { calls.notes.push(["confirm", id]); return notes.confirm(id); },
     notesCancel: async (id) => { calls.notes.push(["cancel", id]); },
+    tasksLists: async (id) => { calls.tasks.push(["lists", id]); return tasks.lists(id); },
+    tasksLink: async (id, list) => { calls.tasks.push(["link", id, list]); return tasks.link(id, list); },
+    tasksUnlink: async (id) => { calls.tasks.push(["unlink", id]); return tasks.unlink ? tasks.unlink(id) : { removed: 0 }; },
+    tasksSender: async (id) => { calls.tasks.push(["sender", id]); },
+    tasksRefresh: async (id, manual) => { calls.tasks.push(["refresh", id, manual]); return tasks.refresh(id); },
+    edit: async (id, title, dueAt) => { calls.edit.push([id, title, dueAt]); if (edit) return edit(id, title, dueAt); return { edited: id }; },
     pause: async (paused) => { calls.pause.push(paused); if (pause) return pause(paused); connState = { ...connState, paused }; return connState; },
     disconnect: async (id) => { calls.disconnect.push(id); if (disconnect) return disconnect(id); connState = { ...connState, connections: connState.connections.filter((c) => c.id !== id) }; return { deleted: 1, revoked: true }; },
     schedules: async () => schedState.map((x) => ({ ...x })),
@@ -147,7 +153,7 @@ test("the task list separates yours, the assistant's and closed, and a closed it
   assert.ok(t.item("assistant item").textContent.includes("Waiting for your approval"));
   assert.deepEqual(t.buttons("finished"), ["Undo"]);
   assert.deepEqual(t.buttons("timed out"), [], "the store cannot undo an expiry");
-  assert.deepEqual(t.buttons("sleeping"), ["Done", "Dismiss", "Undo snooze"]);
+  assert.deepEqual(t.buttons("sleeping"), ["Done", "Dismiss", "Undo snooze", "Edit"]);
 });
 
 test("the assistant's section is there even when empty", async () => {
@@ -162,7 +168,7 @@ for (const [label, action, until, said] of [
   test(`${label} is one step, and the row stays with an Undo`, async () => {
     const rows = [row("overdue claim", { due_at: at(2026, 11, 1, 9, 0) })];
     const t = await setup(rows);
-    assert.deepEqual(t.buttons("overdue claim"), ["Done", "Snooze", "Dismiss"]);
+    assert.deepEqual(t.buttons("overdue claim"), ["Done", "Snooze", "Dismiss", "Edit"]);
     await t.press("overdue claim", label);
     assert.deepEqual(t.calls.act, [[rows[0].id, action, until]]);
     assert.ok(t.item("overdue claim").textContent.includes(said), t.item("overdue claim").textContent);
@@ -170,7 +176,7 @@ for (const [label, action, until, said] of [
     await t.press("overdue claim", "Undo");
     assert.deepEqual(t.calls.act[1], [rows[0].id, "undo", null]);
     assert.equal(t.calls.list, 2, "the list is read again after an undo");
-    assert.deepEqual(t.buttons("overdue claim"), ["Done", "Snooze", "Dismiss"]);
+    assert.deepEqual(t.buttons("overdue claim"), ["Done", "Snooze", "Dismiss", "Edit"]);
   });
 }
 
@@ -659,7 +665,7 @@ test("the calls use the command names and argument names Rust takes", async () =
   const seen = [];
   const api = T.todayApi(async (...a) => { seen.push(a); });
   await api.connections();
-  await api.connect("work", false, true);
+  await api.connect("work", false, true, false);
   await api.pause(true);
   await api.disconnect("c1");
   await api.mailRefresh("c1");
@@ -667,10 +673,10 @@ test("the calls use the command names and argument names Rust takes", async () =
   await api.mailCancel("c1");
   await api.calendarRefresh("c1", true);
   await api.calendarMeetings();
-  assert.deepEqual(seen, [["connections_view"], ["connection_add", { label: "work", mail: false, calendar: true }], ["connections_pause", { paused: true }], ["connection_remove", { id: "c1" }], ["gmail_refresh", { id: "c1" }], ["gmail_confirm", { id: "c1" }], ["gmail_cancel", { id: "c1" }], ["calendar_refresh", { id: "c1", manual: true }], ["calendar_meetings"]]);
+  assert.deepEqual(seen, [["connections_view"], ["connection_add", { label: "work", mail: false, calendar: true, tasks: false }], ["connections_pause", { paused: true }], ["connection_remove", { id: "c1" }], ["gmail_refresh", { id: "c1" }], ["gmail_confirm", { id: "c1" }], ["gmail_cancel", { id: "c1" }], ["calendar_refresh", { id: "c1", manual: true }], ["calendar_meetings"]]);
   const rust = fs.readFileSync(path.join(__dirname, "..", "..", "src-tauri", "src", "lib.rs"), "utf8");
   for (const name of ["connections_view", "connection_add", "connections_pause", "connection_remove", "gmail_refresh", "gmail_confirm", "gmail_cancel", "calendar_refresh", "calendar_meetings"]) assert.ok(rust.includes(`async fn ${name}(`), name);
-  assert.ok(rust.includes("async fn connection_add(label: String, mail: Option<bool>, calendar: Option<bool>)") && rust.includes("async fn calendar_refresh(id: String, manual: Option<bool>)") && rust.includes("async fn connections_pause(paused: bool)") && rust.includes("async fn connection_remove(id: String)"));
+  assert.ok(rust.includes("async fn connection_add(label: String, mail: Option<bool>, calendar: Option<bool>, tasks: Option<bool>)") && rust.includes("async fn calendar_refresh(id: String, manual: Option<bool>)") && rust.includes("async fn connections_pause(paused: bool)") && rust.includes("async fn connection_remove(id: String)"));
 });
 
 test("connect asks for a label, shows what it needs, and reads the accounts again", async () => {
@@ -1427,4 +1433,120 @@ test("the notes calls use the command names and argument names Rust takes", asyn
   const rust = fs.readFileSync(path.join(__dirname, "..", "..", "src-tauri", "src", "lib.rs"), "utf8");
   for (const name of ["notes_connect", "notes_refresh", "notes_confirm", "notes_cancel"]) assert.ok(rust.includes(`async fn ${name}(`), name);
   assert.ok(rust.includes("async fn notes_connect(address: String, label: String)") && rust.includes("async fn notes_refresh(id: String)"));
+});
+
+// MARK: Google Tasks (#177)
+
+const TASKS_ACCOUNT = (more = {}) => ACCOUNT({ tasks: true, tasks_link: null, ...more });
+const btn = (t, label) => all(t.box).find((n) => n.tag === "button" && n.textContent === label);
+
+test("tasks: a connected account offers a list to pick, and linking calls the shell with the list the page was shown", async () => {
+  let linked = false;
+  const t = await setup([], {
+    main: true, view: { paused: false, connections: [TASKS_ACCOUNT()] },
+    tasks: { lists: async () => [{ id: "L1", title: "Made-up list" }, { id: "L2", title: "Other made-up list" }], link: async () => { linked = true; } },
+  });
+  await t.view("Settings");
+  assert.ok(t.item("ana@example.com").textContent.includes("No Tasks list linked"));
+  btn(t, "Choose a Tasks list").click(); await tick(); await tick();
+  const select = all(t.box).find((n) => n.tag === "select" && n.attrs["aria-label"].startsWith("Google Tasks list"));
+  assert.deepEqual(select.children.map((o) => o.textContent), ["Pick a list…", "Made-up list", "Other made-up list"]);
+  // Nothing is linked until a list is chosen.
+  btn(t, "Link this list").click(); await tick();
+  assert.deepEqual(t.calls.tasks, [["lists", "c" + "0".repeat(31) + "1"]]);
+  select.value = "L2"; btn(t, "Link this list").click(); await tick(); await tick();
+  assert.deepEqual(t.calls.tasks[1], ["link", "c" + "0".repeat(31) + "1", "L2"]);
+  assert.ok(linked);
+});
+
+test("tasks: a linked account shows the list's name, can check now and unlink, and says what changed in plain words", async () => {
+  const t = await setup([], {
+    main: true, view: { paused: false, connections: [TASKS_ACCOUNT({ tasks_link: { list: "Made-up list", sends_new: true, last_run: null, waiting: 0 } })] },
+    tasks: { refresh: async () => ({ status: "done", pulled_new: 2, pulled_changed: 0, pushed_new: 1, pushed_changed: 0, conflicts: 1, gone: 0, ambiguous: 0, failed: 0, cut_off: false }) },
+  });
+  await t.view("Settings");
+  const row = t.item("ana@example.com").textContent;
+  assert.ok(row.includes("Google Tasks list: Made-up list (new to-dos go here)"), row);
+  assert.equal(btn(t, "Send new to-dos here"), undefined, "this one already takes them");
+  btn(t, "Check tasks now").click(); await tick(); await tick();
+  assert.deepEqual(t.calls.tasks[0], ["refresh", "c" + "0".repeat(31) + "1", true]);
+  const text = t.box.textContent;
+  assert.ok(text.includes("2 new from Google") && text.includes("1 sent to Google") && text.includes("1 changed in both places, left as they are"), text);
+  btn(t, "Unlink the list").click(); await tick(); await tick();
+  assert.ok(t.calls.tasks.some((c) => c[0] === "unlink"));
+});
+
+test("tasks: a failure shows the app's words and not the provider's", async () => {
+  const t = await setup([], {
+    main: true, view: { paused: false, connections: [TASKS_ACCOUNT()] },
+    tasks: { lists: async () => { throw { kind: "unavailable", message: "Google Tasks could not be reached right now." }; } },
+  });
+  await t.view("Settings");
+  btn(t, "Choose a Tasks list").click(); await tick(); await tick();
+  assert.ok(t.box.textContent.includes("Google Tasks could not be reached right now."));
+  const odd = await setup([], { main: true, view: { paused: false, connections: [TASKS_ACCOUNT()] }, tasks: { lists: async () => { throw "raw provider text"; } } });
+  await odd.view("Settings");
+  btn(odd, "Choose a Tasks list").click(); await tick(); await tick();
+  assert.ok(odd.box.textContent.includes("Could not read your lists.") && !odd.box.textContent.includes("raw provider text"));
+});
+
+test("tasks: a second linked account can take the new to-dos, and one that is paused or off shows no Tasks controls", async () => {
+  const link = { list: "Other list", sends_new: false, last_run: null, waiting: 0 };
+  const t = await setup([], { main: true, view: { paused: false, connections: [TASKS_ACCOUNT({ tasks_link: link })] }, tasks: {} });
+  await t.view("Settings");
+  btn(t, "Send new to-dos here").click(); await tick();
+  assert.deepEqual(t.calls.tasks[0], ["sender", "c" + "0".repeat(31) + "1"]);
+  const paused = await setup([], { main: true, view: { paused: true, connections: [TASKS_ACCOUNT({ tasks_link: link })] }, tasks: {} });
+  await paused.view("Settings");
+  assert.equal(btn(paused, "Check tasks now"), undefined);
+  const waiting = await setup([], { main: true, view: { paused: false, connections: [TASKS_ACCOUNT({ tasks_link: { ...link, waiting: 1 } })] }, tasks: {} });
+  await waiting.view("Settings");
+  assert.ok(waiting.box.textContent.includes("1 to-do could not be matched in Google and is waiting for you"));
+});
+
+test("tasks: the connect box passes tasks and the calls use the names Rust takes", async () => {
+  const seen = [];
+  const api = T.todayApi(async (...a) => { seen.push(a); });
+  await api.tasksLists("c1"); await api.tasksLink("c1", "L1"); await api.tasksUnlink("c1"); await api.tasksSender("c1"); await api.tasksRefresh("c1", true); await api.edit(5, "x", 9);
+  assert.deepEqual(seen, [["tasks_lists", { id: "c1" }], ["tasks_link", { id: "c1", list: "L1" }], ["tasks_unlink", { id: "c1" }], ["tasks_sender", { id: "c1" }], ["tasks_refresh", { id: "c1", manual: true }], ["item_edit", { id: 5, title: "x", dueAt: 9 }]]);
+  const rust = fs.readFileSync(path.join(__dirname, "..", "..", "src-tauri", "src", "lib.rs"), "utf8");
+  for (const name of ["tasks_lists", "tasks_link", "tasks_unlink", "tasks_sender", "tasks_refresh", "item_edit"]) assert.ok(rust.includes(`async fn ${name}(`), name);
+  assert.ok(rust.includes("async fn item_edit(id: i64, title: Option<String>, due_at: Option<i64>)"));
+  const t = await setup([], { main: true, tasks: {} });
+  await t.view("Settings");
+  const box = all(t.box).find((n) => n.attrs.id === "connect-tasks");
+  box.checked = true; box.on.change();
+  btn(t, "Connect a personal account").click(); await tick(); await tick();
+  assert.equal(t.calls.tasksOn, true);
+});
+
+test("edit: a to-do of yours opens a form, a changed title and a day save with the time of day kept", async () => {
+  const r = row("Call the plumber", { id: 7, kind: "todo", owner: "me", due_at: at(2026, 11, 4, 15, 30) });
+  const t = await setup([r]);
+  await t.view("Tasks");
+  assert.ok(t.buttons("Call the plumber").includes("Edit"));
+  await t.press("Call the plumber", "Edit");
+  const inputs = all(t.item("Call the plumber")).filter((n) => n.tag === "input");
+  const [title, date] = inputs.slice(-2);
+  assert.equal(date.value, "2026-12-04");
+  title.value = "Call the electrician"; title.on.input();
+  date.value = "2026-12-09"; date.on.input();
+  await t.press("Call the plumber", "Save");
+  assert.deepEqual(t.calls.edit, [[7, "Call the electrician", at(2026, 11, 9, 15, 30)]]);
+});
+
+test("edit: an empty title is refused on the page, an untouched form sends nothing changed, and only open to-dos of yours get Edit", async () => {
+  const r = row("Mine", { id: 8, kind: "todo", owner: "me" });
+  const t = await setup([r, row("The assistant's", { id: 9, kind: "todo", owner: "assistant", work: "not_started" }), row("A follow-up", { id: 10, kind: "follow_up", owner: "me" }), row("Closed", { id: 11, kind: "todo", owner: "me", state: "done" })]);
+  await t.view("Tasks");
+  for (const other of ["The assistant's", "A follow-up", "Closed"]) assert.ok(!t.buttons(other).includes("Edit"), other);
+  await t.press("Mine", "Edit");
+  const title = all(t.item("Mine")).filter((n) => n.tag === "input")[0];
+  title.value = "   "; title.on.input();
+  await t.press("Mine", "Save");
+  assert.deepEqual(t.calls.edit, []);
+  assert.ok(t.item("Mine").textContent.includes("A to-do needs a title."));
+  title.value = "Mine"; title.on.input();
+  await t.press("Mine", "Save");
+  assert.deepEqual(t.calls.edit, [[8, null, null]]);
 });

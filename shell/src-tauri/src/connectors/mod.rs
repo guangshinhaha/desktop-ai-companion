@@ -11,6 +11,8 @@ pub mod meeting_notes;
 #[cfg(not(feature = "no-keychain"))]
 pub mod calendar;
 #[cfg(not(feature = "no-keychain"))]
+pub mod tasks;
+#[cfg(not(feature = "no-keychain"))]
 pub mod relay;
 pub mod vault;
 
@@ -79,13 +81,24 @@ pub const CALENDAR_SIGN_IN_SCOPES: &str = "openid email https://www.googleapis.c
 pub const MAIL_CALENDAR_SIGN_IN_SCOPES: &str =
     "openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.events.readonly";
 
-/// The scope set for what the user turned on. Only these four strings exist, so the page cannot name a scope.
-pub fn sign_in_scopes(mail: bool, calendar: bool) -> &'static str {
-    match (mail, calendar) {
-        (false, false) => SIGN_IN_SCOPES,
-        (true, false) => MAIL_SIGN_IN_SCOPES,
-        (false, true) => CALENDAR_SIGN_IN_SCOPES,
-        (true, true) => MAIL_CALENDAR_SIGN_IN_SCOPES,
+/// Read and change tasks, for the two-way sync (#177). Google offers no narrower scope that can edit: this one can
+/// also delete, so the shell's relay refuses a delete that carries no approval (decision 0017 section 5.3).
+/// Asked for only when the user turns Google Tasks on.
+pub const TASKS_SCOPE: &str = "https://www.googleapis.com/auth/tasks";
+
+/// The scope set for what the user turned on. Only these eight strings exist, so the page cannot name a scope.
+pub fn sign_in_scopes(mail: bool, calendar: bool, tasks: bool) -> &'static str {
+    match (mail, calendar, tasks) {
+        (false, false, false) => SIGN_IN_SCOPES,
+        (true, false, false) => MAIL_SIGN_IN_SCOPES,
+        (false, true, false) => CALENDAR_SIGN_IN_SCOPES,
+        (true, true, false) => MAIL_CALENDAR_SIGN_IN_SCOPES,
+        (false, false, true) => "openid email https://www.googleapis.com/auth/tasks",
+        (true, false, true) => "openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/tasks",
+        (false, true, true) => "openid email https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/tasks",
+        (true, true, true) => {
+            "openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/tasks"
+        }
     }
 }
 

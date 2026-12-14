@@ -685,6 +685,41 @@ impl Store {
         Ok(id)
     }
 
+    /// The officer changes the words or the time of a to-do they own (#177). A title and a due time, both optional;
+    /// a to-do that is open, snoozed or proposed and is the officer's (`owner me`, kind `todo`). Recorded as an
+    /// `edited` event with the officer's `via`, so the history shows who changed it. Nothing else may use this: a
+    /// rule, the assistant and a sync change items through their own paths.
+    pub fn edit_todo(&mut self, id: i64, title: Option<&str>, due_at: Option<i64>, via: Via, now: i64) -> Result<()> {
+        if !matches!(via, Via::Shell | Via::Channel) {
+            return Err(refused("only the officer edits a to-do"));
+        }
+        let title = title.map(str::trim);
+        if title.is_some_and(str::is_empty) {
+            return Err(refused("a to-do needs a title"));
+        }
+        if title.is_none() && due_at.is_none() {
+            return Err(refused("nothing to change"));
+        }
+        let tx = self.write_tx()?;
+        let (kind, owner, state): (String, String, String) = tx
+            .query_row("SELECT kind, owner, state FROM items WHERE id = ?1 AND purged_at IS NULL", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?
+            .ok_or_else(|| refused("no such item"))?;
+        if kind != Kind::Todo.as_str() || owner != Owner::Me.as_str() || !matches!(State::parse(&state)?, State::Proposed | State::Open | State::Snoozed) {
+            return Err(refused("only an open to-do of the officer's can be edited"));
+        }
+        tx.execute(
+            "UPDATE items SET title = COALESCE(?2, title), due_at = COALESCE(?3, due_at), updated_at = ?4 WHERE id = ?1",
+            params![id, title, due_at, now],
+        )?;
+        tx.execute(
+            "INSERT INTO item_events (item, at, event, via, from_state, to_state) VALUES (?1, ?2, 'edited', ?3, ?4, ?4)",
+            params![id, now, via.as_str(), state],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Moves an item and records the move; returns the new state. A move the TD 2A table does not
     /// allow changes nothing. Only the officer, in the app or on the phone channel, can accept a
     /// proposal. A rule or the assistant must say why it closes an item, and cannot undo. Undo takes a done or dismissed item back to the state it was closed from.
@@ -864,6 +899,9 @@ impl Store {
             tx.execute("DELETE FROM item_events WHERE item = ?1", [id])?;
             tx.execute("DELETE FROM notifications WHERE item = ?1", [id])?;
             tx.execute("DELETE FROM assistant_output WHERE item = ?1", [id])?;
+            // A purged item is unlinked, never deleted in Google (decision 0017 section 6.7).
+            #[cfg(feature = "prototype")]
+            Store::forget_task_link_in(&tx, *id)?;
         }
         #[cfg(feature = "prototype")]
         super::feed::drop_purged_texts(&tx)?;
