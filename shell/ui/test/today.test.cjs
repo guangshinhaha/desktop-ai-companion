@@ -1200,6 +1200,7 @@ test("the officer popup draws no schedules and never reads them", async () => {
   const t = await setup([], { sched: [SCHED()] });
   await t.view("Settings");
   assert.ok(!t.headings().includes("Scheduled runs"));
+});
 
 // ---- calendar (#176): meetings for the next two days with the open item beside each, no model
 
