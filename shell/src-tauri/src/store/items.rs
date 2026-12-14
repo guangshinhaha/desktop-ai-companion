@@ -712,6 +712,9 @@ impl Store {
             "UPDATE items SET title = COALESCE(?2, title), due_at = COALESCE(?3, due_at), updated_at = ?4 WHERE id = ?1",
             params![id, title, due_at, now],
         )?;
+        // What the officer set themselves, so a Google Tasks sync can tell their edit from a rule's or the assistant's (#178).
+        #[cfg(feature = "prototype")]
+        Store::note_user_edit_in(&tx, id, title, due_at)?;
         tx.execute(
             "INSERT INTO item_events (item, at, event, via, from_state, to_state) VALUES (?1, ?2, 'edited', ?3, ?4, ?4)",
             params![id, now, via.as_str(), state],

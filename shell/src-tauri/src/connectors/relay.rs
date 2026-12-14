@@ -632,7 +632,16 @@ impl Relay {
                 return Err(Failure::NoApproval);
             }
         }
-        let token = self.tokens.access_token(&checked.connection).map_err(Failure::Token)?;
+        let token = match self.tokens.access_token(&checked.connection) {
+            Ok(t) => t,
+            Err(e) => {
+                // A delete whose token could not be fetched spends its approval: a failed attempt leaves none open.
+                if let Some((list, task)) = &checked.delete {
+                    self.take_approval(&checked.connection, list, task);
+                }
+                return Err(Failure::Token(e));
+            }
+        };
         if let Some((list, task)) = &checked.delete {
             // Used up before the request leaves, so a second delete of the same task is refused.
             if !self.take_approval(&checked.connection, list, task) {

@@ -37,6 +37,9 @@ pub fn list(store: &Store, now: i64) -> Result<Vec<Value>, String> {
     // A later reply in a mail thread adds a note and closes nothing (#174). Only the prototype has them.
     #[cfg(feature = "prototype")]
     let notes = store.latest_notes().map_err(|e| e.to_string())?;
+    // The to-dos that have a Google task, so the page offers "delete in Google too" on those and no others (#178).
+    #[cfg(feature = "prototype")]
+    let google = store.tasks_linked_items().map_err(|e| e.to_string())?;
     Ok(items
         .iter()
         .map(|i| {
@@ -44,13 +47,17 @@ pub fn list(store: &Store, now: i64) -> Result<Vec<Value>, String> {
             let note = notes.get(&i.id).cloned();
             #[cfg(not(feature = "prototype"))]
             let note: Option<String> = None;
+            #[cfg(feature = "prototype")]
+            let linked = google.contains(&i.id);
+            #[cfg(not(feature = "prototype"))]
+            let linked = false;
             let woken = woke(i, now);
             let state = if woken { State::Open } else { i.state };
             json!({
                 "id": i.id, "kind": i.kind.as_str(), "title": i.title, "why": i.why,
                 "owner": i.owner.as_str(), "work": i.work.map(|w| w.as_str()), "state": state.as_str(),
                 "due_at": i.due_at, "snooze_until": i.snooze_until, "close_reason": i.close_reason,
-                "closed_why": closed_why(i), "woke": woken, "work_note": work_note(store, i), "note": note,
+                "closed_why": closed_why(i), "woke": woken, "work_note": work_note(store, i), "note": note, "google": linked,
                 // The article address of an update (#181), shown as text and opened by id, never by this string.
                 "link": match &i.action { Action::OpenLink(l) => Some(l.as_str()), _ => None },
                 // What an idea offers: a word from the closed set and the to-do it acts on.

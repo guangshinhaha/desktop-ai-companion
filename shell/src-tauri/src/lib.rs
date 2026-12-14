@@ -505,6 +505,8 @@ fn tasks_run<T: Send + 'static>(
             E::NotLinked => "Choose a list first.",
             E::Busy => "Tasks are already being checked.",
             E::NoSuchList => "That list is not one of this account's lists.",
+            E::NoSuchChange => "That change is no longer waiting.",
+            E::Changed => "Google changed that task since you were asked. Nothing was sent. Check Google Tasks again.",
             E::Unavailable => "Google Tasks could not be reached right now.",
             E::Store => "Google Tasks could not be saved.",
         };
@@ -598,6 +600,106 @@ async fn tasks_refresh(id: String, manual: Option<bool>) -> Result<serde_json::V
         #[cfg(not(feature = "no-keychain"))]
         {
             let done = tasks_run(move |open, host| connectors::tasks::sync(open, host, &id, manual != Some(false)).map(|o| o.to_json()));
+            rules::run_now();
+            done
+        }
+    })
+    .await
+    .map_err(|_| serde_json::json!({ "kind": "unavailable", "message": "Google Tasks could not be reached right now." }))?
+}
+
+/// What waits for the officer before it reaches Google, or before a clash is settled (#178): the shape the page
+/// draws, with the item's own title and no Google id.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn tasks_changes() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let all = open_store()?.task_changes_view().map_err(|e| e.to_string())?;
+        Ok(serde_json::Value::Array(
+            all.into_iter()
+                .map(|(c, title)| {
+                    serde_json::json!({
+                        "id": c.id, "item": c.item, "kind": c.kind.as_str(), "field": c.field, "origin": c.origin,
+                        "title": title, "detail": c.detail,
+                    })
+                })
+                .collect(),
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The officer's yes or no to a waiting update, new to-do or delete. A yes sends exactly what the card showed.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn tasks_decide(id: i64, approve: bool) -> Result<serde_json::Value, serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(feature = "no-keychain")]
+        {
+            let _ = (id, approve);
+            Err(tasks_not_built())
+        }
+        #[cfg(not(feature = "no-keychain"))]
+        {
+            let done = if approve {
+                tasks_run(move |open, host| connectors::tasks::approve(open, host, id).map(|_| serde_json::json!({ "approved": true })))
+            } else {
+                tasks_run(move |open, host| connectors::tasks::reject(open, id, host.now()).map(|_| serde_json::json!({ "rejected": true })))
+            };
+            rules::run_now();
+            done
+        }
+    })
+    .await
+    .map_err(|_| serde_json::json!({ "kind": "unavailable", "message": "Google Tasks could not be reached right now." }))?
+}
+
+/// The officer's pick on a clash: their own value (sent to Google) or Google's (taken here, nothing sent).
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn tasks_resolve(id: i64, mine: bool) -> Result<serde_json::Value, serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(feature = "no-keychain")]
+        {
+            let _ = (id, mine);
+            Err(tasks_not_built())
+        }
+        #[cfg(not(feature = "no-keychain"))]
+        {
+            let done = tasks_run(move |open, host| connectors::tasks::resolve(open, host, id, mine).map(|_| serde_json::json!({ "resolved": true })));
+            rules::run_now();
+            done
+        }
+    })
+    .await
+    .map_err(|_| serde_json::json!({ "kind": "unavailable", "message": "Google Tasks could not be reached right now." }))?
+}
+
+/// Deletes a linked to-do. `both` also deletes its Google task, which is the officer's own press on the three-way
+/// ask (decision 0017 section 6.5); without it the to-do is dismissed here and unlinked, and Google keeps its task.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn task_delete(item: i64, both: bool) -> Result<serde_json::Value, serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !both {
+            let done = open_store().and_then(|mut s| {
+                // Only a to-do that is a Google task: any other is dismissed with the ordinary Dismiss.
+                s.task_link_of(item).map_err(|e| e.to_string())?.ok_or("not a Google task")?;
+                s.task_dismiss_unlinked(item, store::Via::Shell, "Deleted here, kept in Google Tasks", true, now_secs()).map_err(|e| e.to_string())
+            });
+            return done.map(|_| serde_json::json!({ "deleted": "here" })).map_err(|_| serde_json::json!({ "kind": "store", "message": "Could not delete that to-do." }));
+        }
+        #[cfg(feature = "no-keychain")]
+        {
+            Err(tasks_not_built())
+        }
+        #[cfg(not(feature = "no-keychain"))]
+        {
+            let done = tasks_run(move |open, host| {
+                let id = connectors::tasks::request_delete(open, item, connectors::tasks::Asker::Officer, host.now())?;
+                connectors::tasks::approve(open, host, id).map(|_| serde_json::json!({ "deleted": "both" }))
+            });
             rules::run_now();
             done
         }
@@ -2264,6 +2366,14 @@ pub fn run() {
             tasks_sender,
             #[cfg(feature = "prototype")]
             tasks_refresh,
+            #[cfg(feature = "prototype")]
+            tasks_changes,
+            #[cfg(feature = "prototype")]
+            tasks_decide,
+            #[cfg(feature = "prototype")]
+            tasks_resolve,
+            #[cfg(feature = "prototype")]
+            task_delete,
             #[cfg(feature = "prototype")]
             notes_connect,
             #[cfg(feature = "prototype")]

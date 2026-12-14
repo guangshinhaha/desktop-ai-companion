@@ -32,9 +32,9 @@ class Node {
 const all = (n) => [n, ...n.children.flatMap(all)];
 const tick = () => new Promise((r) => setImmediate(r));
 
-async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify, status, notifySet, main, view: connView, connect, pause, disconnect, taskStart, taskOutput, taskAdd, level, mail, calendar, notes, sched, tasks, edit } = {}) {
+async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify, status, notifySet, main, view: connView, connect, pause, disconnect, taskStart, taskOutput, taskAdd, level, mail, calendar, notes, sched, tasks, edit, changes } = {}) {
   const box = new Node("section");
-  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], ideaRepeat: [], unmute: [], notifySet: [], scrolled: [], connections: 0, connect: [], pause: [], disconnect: [], start: [], output: [], add: [], mail: [], cal: [], notes: [], sched: [], tasks: [], edit: [] };
+  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], ideaRepeat: [], unmute: [], notifySet: [], scrolled: [], connections: 0, connect: [], pause: [], disconnect: [], start: [], output: [], add: [], mail: [], cal: [], notes: [], sched: [], tasks: [], edit: [], gtasks: [] };
   let schedState = sched || [];
   let connState = connView || { paused: false, connections: [] };
   const settings = notify || { hide_names: false, quiet_from: 1320, quiet_to: 480 };
@@ -69,6 +69,12 @@ async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify
     tasksUnlink: async (id) => { calls.tasks.push(["unlink", id]); return tasks.unlink ? tasks.unlink(id) : { removed: 0 }; },
     tasksSender: async (id) => { calls.tasks.push(["sender", id]); },
     tasksRefresh: async (id, manual) => { calls.tasks.push(["refresh", id, manual]); return tasks.refresh(id); },
+    ...(changes ? {
+      tasksChanges: async () => { calls.gtasks.push(["changes"]); return changes.list(); },
+      tasksDecide: async (id, approve) => { calls.gtasks.push(["decide", id, approve]); if (changes.fail) throw changes.fail; return changes.after ? changes.after(id, approve) : {}; },
+      tasksResolve: async (id, mine) => { calls.gtasks.push(["resolve", id, mine]); if (changes.fail) throw changes.fail; return changes.after ? changes.after(id, mine) : {}; },
+      taskDelete: async (item, both) => { calls.gtasks.push(["delete", item, both]); if (changes.fail) throw changes.fail; return changes.after ? changes.after(item, both) : {}; },
+    } : {}),
     edit: async (id, title, dueAt) => { calls.edit.push([id, title, dueAt]); if (edit) return edit(id, title, dueAt); return { edited: id }; },
     pause: async (paused) => { calls.pause.push(paused); if (pause) return pause(paused); connState = { ...connState, paused }; return connState; },
     disconnect: async (id) => { calls.disconnect.push(id); if (disconnect) return disconnect(id); connState = { ...connState, connections: connState.connections.filter((c) => c.id !== id) }; return { deleted: 1, revoked: true }; },
@@ -1549,6 +1555,111 @@ test("edit: an empty title is refused on the page, an untouched form sends nothi
   title.value = "Mine"; title.on.input();
   await t.press("Mine", "Save");
   assert.deepEqual(t.calls.edit, [[8, null, null]]);
+});
+
+// ---------------------------------------------------------------- #178: Google Tasks approval, delete and conflict
+
+const WAITING = () => [
+  { id: 11, item: 1, kind: "update", field: "", origin: "automatic", title: "Water the plants", detail: { title: "Water all the plants", done: true } },
+  { id: 12, item: 2, kind: "create", field: "", origin: "automatic", title: "Renew the licence", detail: { title: "Renew the licence", due: "2027-01-20" } },
+  { id: 13, item: 3, kind: "delete", field: "", origin: "assistant", title: "Old chore", detail: {} },
+  { id: 14, item: 4, kind: "conflict", field: "title", origin: "automatic", title: "Plan the trip to Penang", detail: { mine: "Plan the trip to Penang", theirs: "Plan the trip to Ipoh" } },
+];
+const gbtn = (t, label) => all(t.box).find((n) => n.tag === "button" && n.attrs["aria-label"] === label);
+
+test("gtasks: what waits is drawn in plain words with a yes and a no, and nothing is sent by drawing it", async () => {
+  const t = await setup([row("Water the plants")], { main: true, changes: { list: async () => WAITING() } });
+  const text = t.box.textContent;
+  assert.ok(text.includes("Waiting for your answer") && text.includes("Nothing here has reached Google Tasks yet."), text);
+  assert.ok(text.includes("A rule or the assistant wants to change title to “Water all the plants” and completion to done in Google Tasks."), text);
+  assert.ok(text.includes("Add this to Google Tasks, due 2027-01-20."), text);
+  assert.ok(text.includes("Delete this in Google Tasks. It cannot be brought back from here."), text);
+  assert.deepEqual(t.calls.gtasks.map((c) => c[0]), ["changes"], "no decision was made by showing the cards");
+});
+
+test("gtasks: a yes and a no each call the shell with the row and the answer, then the cards are read again", async () => {
+  let left = WAITING();
+  const t = await setup([row("Water the plants")], { main: true, changes: { list: async () => left, after: (id) => { left = left.filter((c) => c.id !== id); return {}; } } });
+  gbtn(t, "Send to Google: Water the plants").click(); await tick(); await tick();
+  gbtn(t, "Don't send: Renew the licence").click(); await tick(); await tick();
+  gbtn(t, "Delete in Google: Old chore").click(); await tick(); await tick();
+  assert.deepEqual(t.calls.gtasks.filter((c) => c[0] === "decide"), [["decide", 11, true], ["decide", 12, false], ["decide", 13, true]]);
+  assert.ok(!t.box.textContent.includes("Old chore"));
+  assert.ok(t.box.textContent.includes("Plan the trip to Penang"), "the clash is still waiting");
+});
+
+test("gtasks: the conflict picker shows both values and sends the pick", async () => {
+  let left = WAITING();
+  const t = await setup([], { main: true, changes: { list: async () => left, after: (id) => { left = left.filter((c) => c.id !== id); return {}; } } });
+  const text = t.box.textContent;
+  assert.ok(text.includes("The title changed here and in Google Tasks.") && text.includes("Here: Plan the trip to Penang") && text.includes("Google's: Plan the trip to Ipoh"), text);
+  gbtn(t, "Keep Google's: Plan the trip to Penang").click(); await tick(); await tick();
+  assert.deepEqual(t.calls.gtasks.filter((c) => c[0] === "resolve"), [["resolve", 14, false]]);
+  assert.ok(!t.box.textContent.includes("The title changed here"));
+  // A clash on a day and a completion read in words too.
+  const u = await setup([], { main: true, changes: { list: async () => [
+    { id: 1, item: 1, kind: "conflict", field: "due", origin: "automatic", title: "A", detail: { mine: "2027-01-22", theirs: null } },
+    { id: 2, item: 2, kind: "conflict", field: "done", origin: "automatic", title: "B", detail: { mine: true, theirs: false } },
+  ] } });
+  assert.ok(u.box.textContent.includes("Here: 2027-01-22") && u.box.textContent.includes("Google's: no day"));
+  assert.ok(u.box.textContent.includes("Here: done") && u.box.textContent.includes("Google's: not done"));
+  gbtn(u, "Keep here: B").click(); await tick(); await tick();
+  assert.deepEqual(u.calls.gtasks.filter((c) => c[0] === "resolve"), [["resolve", 2, true]]);
+});
+
+test("gtasks: a failed answer says so in the app's words and the card stays", async () => {
+  const t = await setup([], { main: true, changes: { list: async () => WAITING(), fail: { kind: "unavailable", message: "Google Tasks could not be reached right now." } } });
+  gbtn(t, "Delete in Google: Old chore").click(); await tick(); await tick();
+  assert.ok(t.box.textContent.includes("Google Tasks could not be reached right now."));
+  assert.ok(t.box.textContent.includes("Old chore"));
+  const odd = await setup([], { main: true, changes: { list: async () => WAITING(), fail: "raw provider text" } });
+  gbtn(odd, "Delete in Google: Old chore").click(); await tick(); await tick();
+  assert.ok(odd.box.textContent.includes("Could not send that to Google Tasks. It is still waiting.") && !odd.box.textContent.includes("raw provider text"));
+});
+
+test("gtasks: the officer build and the quick panel draw no cards, and an unreadable list keeps what was shown", async () => {
+  const off = await setup([row("Water the plants")], { changes: { list: async () => WAITING() } });
+  assert.ok(!off.box.textContent.includes("Waiting for your answer"));
+  let n = 0;
+  const t = await setup([row("Water the plants")], { main: true, changes: { list: async () => { n += 1; if (n > 1) throw new Error("x"); return WAITING(); } } });
+  await t.today.refresh(); await tick();
+  assert.ok(t.box.textContent.includes("Waiting for your answer"));
+});
+
+test("gtasks: a to-do that is also a Google task asks three ways before it deletes, and a plain one has no such button", async () => {
+  const linked = row("Linked chore", { google: true });
+  const t = await setup([linked, row("Local chore", { google: false })], { main: true, changes: { list: async () => [] } });
+  t.today.show("tasks"); await tick(); await tick();
+  assert.equal(t.buttons("Local chore").includes("Delete…"), false);
+  await t.press("Linked chore", "Delete…");
+  assert.deepEqual(t.calls.gtasks.filter((c) => c[0] === "delete"), [], "asking deletes nothing");
+  const text = t.item("Linked chore").textContent;
+  assert.ok(text.includes("This to-do is also in Google Tasks. Delete it in both places, or only here?"), text);
+  await t.press("Linked chore", "Cancel");
+  assert.equal(t.item("Linked chore").textContent.includes("also in Google Tasks"), false);
+  await t.press("Linked chore", "Delete…");
+  await t.press("Linked chore", "Delete here only");
+  await t.press("Linked chore", "Delete…");
+  await t.press("Linked chore", "Delete in both places");
+  assert.deepEqual(t.calls.gtasks.filter((c) => c[0] === "delete").map((c) => c.slice(1)), [[linked.id, false], [linked.id, true]]);
+});
+
+test("gtasks: a task deleted in Google shows its reason and an Undo, and Undo calls the same act as the others", async () => {
+  const r = row("Was in Google", { state: "dismissed", close_reason: "Deleted in Google Tasks", closed_why: "Deleted in Google Tasks" });
+  const t = await setup([r], { main: true, changes: { list: async () => [] } });
+  t.today.show("tasks"); await tick(); await tick();
+  assert.ok(t.item("Was in Google").textContent.includes("Deleted in Google Tasks"));
+  await t.press("Was in Google", "Undo");
+  assert.deepEqual(t.calls.act, [[r.id, "undo", null]]);
+});
+
+test("gtasks: the calls use the names Rust takes", async () => {
+  const seen = [];
+  const api = T.todayApi(async (...a) => { seen.push(a); });
+  await api.tasksChanges(); await api.tasksDecide(5, true); await api.tasksResolve(6, false); await api.taskDelete(7, true);
+  assert.deepEqual(seen, [["tasks_changes"], ["tasks_decide", { id: 5, approve: true }], ["tasks_resolve", { id: 6, mine: false }], ["task_delete", { item: 7, both: true }]]);
+  const rust = fs.readFileSync(path.join(__dirname, "..", "..", "src-tauri", "src", "lib.rs"), "utf8");
+  for (const sig of ["async fn tasks_changes()", "async fn tasks_decide(id: i64, approve: bool)", "async fn tasks_resolve(id: i64, mine: bool)", "async fn task_delete(item: i64, both: bool)"]) assert.ok(rust.includes(sig), sig);
 });
 
 // ---- dashboards (#184): one model call per press with the officer's words; saved views draw with no model
