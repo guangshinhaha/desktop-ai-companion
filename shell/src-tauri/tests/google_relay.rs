@@ -897,3 +897,16 @@ fn hash_key_keychain_is_made_once_and_stays_the_same() {
     assert_eq!(a.hash("ana@example.com").unwrap(), b.hash("ana@example.com").unwrap());
     let _ = security_framework::passwords::delete_generic_password(&service, "key");
 }
+
+#[test]
+fn a_delete_whose_token_cannot_be_fetched_leaves_no_approval_open() {
+    let rec = Recorder::default();
+    let token = FixedToken::new();
+    *token.0.lock().unwrap() = Err(TokenError::Unavailable);
+    let r = Relay::new(Box::new(rec.clone()), Box::new(token), Box::new(|_| true));
+    assert!(r.link_list(CONN, LIST));
+    r.approve_delete(CONN, LIST, TASK);
+    assert_eq!(r.send(&tasks("DELETE", &one())), Err(Failure::Token(TokenError::Unavailable)));
+    assert_eq!(r.send(&tasks("DELETE", &one())), Err(Failure::NoApproval), "the failed attempt spent it");
+    assert_eq!(rec.count(), 0);
+}

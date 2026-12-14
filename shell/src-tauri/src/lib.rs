@@ -679,8 +679,11 @@ async fn tasks_resolve(id: i64, mine: bool) -> Result<serde_json::Value, serde_j
 async fn task_delete(item: i64, both: bool) -> Result<serde_json::Value, serde_json::Value> {
     tauri::async_runtime::spawn_blocking(move || {
         if !both {
-            let done = open_store()
-                .and_then(|mut s| s.task_dismiss_unlinked(item, store::Via::Shell, "Deleted here, kept in Google Tasks", now_secs()).map_err(|e| e.to_string()));
+            let done = open_store().and_then(|mut s| {
+                // Only a to-do that is a Google task: any other is dismissed with the ordinary Dismiss.
+                s.task_link_of(item).map_err(|e| e.to_string())?.ok_or("not a Google task")?;
+                s.task_dismiss_unlinked(item, store::Via::Shell, "Deleted here, kept in Google Tasks", true, now_secs()).map_err(|e| e.to_string())
+            });
             return done.map(|_| serde_json::json!({ "deleted": "here" })).map_err(|_| serde_json::json!({ "kind": "store", "message": "Could not delete that to-do." }));
         }
         #[cfg(feature = "no-keychain")]

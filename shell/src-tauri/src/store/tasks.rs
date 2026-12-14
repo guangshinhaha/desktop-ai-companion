@@ -144,6 +144,11 @@ impl Store {
              CREATE TABLE IF NOT EXISTS task_user_edits (item INTEGER PRIMARY KEY, title TEXT, due_at INTEGER);
              -- What waits for the officer before it reaches Google, or before a clash is settled (#178). A row is
              -- deleted when it is settled; a rejected update or create stays so the same proposal is not asked twice.
+             -- An item that has ever had a Google task. Undo can bring one back here with no link, and it must not be
+             -- sent again as if it were new (decision 0017 section 6.6).
+             CREATE TABLE IF NOT EXISTS task_once_linked (item INTEGER PRIMARY KEY);
+             -- A Google task the officer deleted here only: it stays in Google and the pull does not bring it back.
+             CREATE TABLE IF NOT EXISTS task_ignored (connection TEXT NOT NULL, task_id TEXT NOT NULL, PRIMARY KEY (connection, task_id));
              CREATE TABLE IF NOT EXISTS task_changes (
                id INTEGER PRIMARY KEY AUTOINCREMENT, item INTEGER NOT NULL, connection TEXT NOT NULL, list_id TEXT NOT NULL,
                kind TEXT NOT NULL CHECK (kind IN ('delete', 'update', 'create', 'conflict')),
@@ -252,6 +257,7 @@ impl Store {
         tx.execute("DELETE FROM task_links WHERE connection = ?1", [connection])?;
         tx.execute("DELETE FROM pending_changes WHERE connection = ?1", [connection])?;
         tx.execute("DELETE FROM task_changes WHERE connection = ?1", [connection])?;
+        tx.execute("DELETE FROM task_ignored WHERE connection = ?1", [connection])?;
         tx.execute("DELETE FROM tasks_state WHERE connection = ?1", [connection])?;
         Ok(())
     }
@@ -262,6 +268,7 @@ impl Store {
         tx.execute("DELETE FROM pending_changes WHERE item = ?1", [item])?;
         tx.execute("DELETE FROM task_changes WHERE item = ?1", [item])?;
         tx.execute("DELETE FROM task_user_edits WHERE item = ?1", [item])?;
+        tx.execute("DELETE FROM task_once_linked WHERE item = ?1", [item])?;
         Ok(())
     }
 
@@ -309,12 +316,20 @@ impl Store {
                AND i.state IN ('open', 'snoozed') AND i.created_at >= ?1
                AND (SELECT via FROM item_events e WHERE e.item = i.id AND e.event = 'created') IN ('shell', 'channel')
                AND NOT EXISTS (SELECT 1 FROM task_links l WHERE l.item = i.id)
+               AND NOT EXISTS (SELECT 1 FROM task_once_linked o WHERE o.item = i.id)
                AND NOT EXISTS (SELECT 1 FROM pending_changes p WHERE p.item = i.id)
              ORDER BY i.id",
         )?;
         let rows = st
             .query_map([link.linked_at], |r| Ok(NewTodo { item: r.get(0)?, title: r.get(1)?, due_at: r.get(2)? }))?
             .collect::<std::result::Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// The Google tasks the officer deleted here only, which the pull leaves alone.
+    pub fn tasks_ignored(&self, connection: &str) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare("SELECT task_id FROM task_ignored WHERE connection = ?1")?;
+        let rows = st.query_map([connection], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
         Ok(rows)
     }
 
@@ -359,6 +374,7 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![id, connection, list_id, task, agreed.title, agreed.due, i64::from(agreed.completed), agreed.updated],
         )?;
+        tx.execute("INSERT OR IGNORE INTO task_once_linked (item) VALUES (?1)", [id])?;
         tx.commit()?;
         Ok(id)
     }
@@ -378,11 +394,14 @@ impl Store {
         if let Some(t) = &change.local_title {
             if open {
                 tx.execute("UPDATE items SET title = ?2, updated_at = ?3 WHERE id = ?1", params![item, t, now])?;
+                // Google's value replaced the officer's, so their old one is no longer theirs to send.
+                tx.execute("UPDATE task_user_edits SET title = NULL WHERE item = ?1", [item])?;
             }
         }
         if let Some(d) = &change.local_due_at {
             if open {
                 tx.execute("UPDATE items SET due_at = ?2, updated_at = ?3 WHERE id = ?1", params![item, d, now])?;
+                tx.execute("UPDATE task_user_edits SET due_at = NULL WHERE item = ?1", [item])?;
             }
         }
         if let Some(c) = change.classification {
@@ -416,13 +435,13 @@ impl Store {
     /// Google no longer has this task. The item is dismissed here (with undo, which is #178's to offer) and the
     /// link is dropped; an item already closed stays as it is. Nothing is sent to Google.
     pub fn task_gone_in_google(&mut self, item: i64, now: i64) -> Result<()> {
-        self.task_dismiss_unlinked(item, Via::Sync, "Deleted in Google Tasks", now)
+        self.task_dismiss_unlinked(item, Via::Sync, "Deleted in Google Tasks", false, now)
     }
 
     /// Dismisses an item that is still open and drops its link and what waited on it, in one transaction, and
     /// sends nothing to Google. Undo then restores it here, unlinked. Used when Google's task is gone, when the
     /// officer deleted it in both places, and when they delete it here only.
-    pub fn task_dismiss_unlinked(&mut self, item: i64, via: Via, why: &str, now: i64) -> Result<()> {
+    pub fn task_dismiss_unlinked(&mut self, item: i64, via: Via, why: &str, keep_in_google: bool, now: i64) -> Result<()> {
         let tx = self.write_tx()?;
         let state: Option<String> = tx.query_row("SELECT state FROM items WHERE id = ?1 AND purged_at IS NULL", [item], |r| r.get(0)).optional()?;
         if let Some(state) = state {
@@ -430,6 +449,11 @@ impl Store {
                 apply_in(&tx, item, ItemEvent::Dismiss, via, Some(why), now)?;
             }
         }
+        // A task that is still in Google (the officer deleted it here only) is not pulled in again.
+        tx.execute(
+            "INSERT OR IGNORE INTO task_ignored (connection, task_id) SELECT connection, task_id FROM task_links WHERE item = ?1 AND ?2 = 1",
+            params![item, i64::from(keep_in_google)],
+        )?;
         tx.execute("DELETE FROM task_links WHERE item = ?1", [item])?;
         tx.execute("DELETE FROM task_changes WHERE item = ?1", [item])?;
         tx.commit()?;
@@ -487,6 +511,7 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![item, connection, list_id, task, agreed.title, agreed.due, i64::from(agreed.completed), agreed.updated],
         )?;
+        tx.execute("INSERT OR IGNORE INTO task_once_linked (item) VALUES (?1)", [item])?;
         tx.execute("DELETE FROM pending_changes WHERE item = ?1", [item])?;
         tx.commit()?;
         Ok(())
@@ -783,6 +808,7 @@ impl Store {
                AND i.state IN ('open', 'snoozed') AND i.created_at >= ?1
                AND NOT (i.rule = 'typed' AND (SELECT via FROM item_events e WHERE e.item = i.id AND e.event = 'created') IN ('shell', 'channel'))
                AND NOT EXISTS (SELECT 1 FROM task_links l WHERE l.item = i.id)
+               AND NOT EXISTS (SELECT 1 FROM task_once_linked o WHERE o.item = i.id)
                AND NOT EXISTS (SELECT 1 FROM pending_changes p WHERE p.item = i.id)
              ORDER BY i.id",
         )?;

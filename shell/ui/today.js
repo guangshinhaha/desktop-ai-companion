@@ -909,10 +909,10 @@
         words.replaceChildren(
           el("p", c.title, { class: "title" }),
           el("p", `The ${name} changed here and in Google Tasks.`, { class: "facts" }),
-          el("p", `Yours: ${fieldWord(c.field, d.mine)}`, { class: "facts", "data-role": "mine" }),
+          el("p", `Here: ${fieldWord(c.field, d.mine)}`, { class: "facts", "data-role": "mine" }),
           el("p", `Google's: ${fieldWord(c.field, d.theirs)}`, { class: "facts", "data-role": "theirs" }),
         );
-        steps.replaceChildren(step("Keep mine", () => answer(c, () => api.tasksResolve(c.id, true))), step("Keep Google's", () => answer(c, () => api.tasksResolve(c.id, false))));
+        steps.replaceChildren(step("Keep here", () => answer(c, () => api.tasksResolve(c.id, true))), step("Keep Google's", () => answer(c, () => api.tasksResolve(c.id, false))));
       } else {
         words.replaceChildren(el("p", c.kind === "create" ? (c.detail && c.detail.title) || c.title : c.title, { class: "title" }), el("p", changeText(c), { class: "facts" }));
         const yes = c.kind === "delete" ? "Delete in Google" : c.kind === "create" ? "Add to Google" : "Send to Google";

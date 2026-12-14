@@ -1592,7 +1592,7 @@ test("gtasks: the conflict picker shows both values and sends the pick", async (
   let left = WAITING();
   const t = await setup([], { main: true, changes: { list: async () => left, after: (id) => { left = left.filter((c) => c.id !== id); return {}; } } });
   const text = t.box.textContent;
-  assert.ok(text.includes("The title changed here and in Google Tasks.") && text.includes("Yours: Plan the trip to Penang") && text.includes("Google's: Plan the trip to Ipoh"), text);
+  assert.ok(text.includes("The title changed here and in Google Tasks.") && text.includes("Here: Plan the trip to Penang") && text.includes("Google's: Plan the trip to Ipoh"), text);
   gbtn(t, "Keep Google's: Plan the trip to Penang").click(); await tick(); await tick();
   assert.deepEqual(t.calls.gtasks.filter((c) => c[0] === "resolve"), [["resolve", 14, false]]);
   assert.ok(!t.box.textContent.includes("The title changed here"));
@@ -1601,9 +1601,9 @@ test("gtasks: the conflict picker shows both values and sends the pick", async (
     { id: 1, item: 1, kind: "conflict", field: "due", origin: "automatic", title: "A", detail: { mine: "2027-01-22", theirs: null } },
     { id: 2, item: 2, kind: "conflict", field: "done", origin: "automatic", title: "B", detail: { mine: true, theirs: false } },
   ] } });
-  assert.ok(u.box.textContent.includes("Yours: 2027-01-22") && u.box.textContent.includes("Google's: no day"));
-  assert.ok(u.box.textContent.includes("Yours: done") && u.box.textContent.includes("Google's: not done"));
-  gbtn(u, "Keep mine: B").click(); await tick(); await tick();
+  assert.ok(u.box.textContent.includes("Here: 2027-01-22") && u.box.textContent.includes("Google's: no day"));
+  assert.ok(u.box.textContent.includes("Here: done") && u.box.textContent.includes("Google's: not done"));
+  gbtn(u, "Keep here: B").click(); await tick(); await tick();
   assert.deepEqual(u.calls.gtasks.filter((c) => c[0] === "resolve"), [["resolve", 2, true]]);
 });
 

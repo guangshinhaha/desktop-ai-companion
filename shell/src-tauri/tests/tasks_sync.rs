@@ -1055,3 +1055,86 @@ fn waiting_changes_go_with_the_link_the_item_and_the_connection() {
     open_at(&w.dir).unlink_tasks_list(&w.conn, NOW + 30).unwrap();
     assert!(open_at(&w.dir).task_changes(&w.conn, true).unwrap().is_empty());
 }
+
+// ---------------------------------------------------------------- verifier findings on #326
+
+/// A to-do the officer typed, pushed to Google, then closed here some way, then Undone: it comes back here,
+/// unlinked, and no sync sends it to Google again (decision 0017 section 6.6).
+fn undone_stays_here(name: &str, live_in_google: usize, close: impl FnOnce(&World, i64, &str)) {
+    let w = linked(name);
+    let id = w.type_todo("Typed and pushed", None);
+    w.sync();
+    let tid = w.fake.live()[0]["id"].as_str().unwrap().to_string();
+    close(&w, id, &tid);
+    open_at(&w.dir).apply(id, ItemEvent::Undo, Via::Shell, None, NOW + 60).unwrap();
+    assert_eq!(w.item("Typed and pushed").state, State::Open, "{name}");
+    w.fake.clear_seen();
+    for _ in 0..2 {
+        let c = w.sync();
+        assert_eq!((c.pushed_new, c.queued, c.pulled_new), (0, 0, 0), "{name}");
+    }
+    assert_eq!(w.writes(), Vec::<String>::new(), "{name}: {:?}", w.fake.methods());
+    assert_eq!(w.fake.live().len(), live_in_google, "{name}: Google holds what it held");
+    assert_eq!(w.items().len(), 1, "{name}");
+}
+
+#[test]
+fn undo_after_a_delete_in_google_does_not_send_the_to_do_again() {
+    undone_stays_here("undo-google", 0, |w, _, tid| {
+        w.fake.delete(tid);
+        w.sync();
+    });
+}
+
+#[test]
+fn undo_after_delete_here_only_does_not_make_a_second_copy() {
+    undone_stays_here("undo-here", 1, |w, id, _| {
+        open_at(&w.dir).task_dismiss_unlinked(id, Via::Shell, "Deleted here, kept in Google Tasks", true, NOW + 50).unwrap();
+    });
+}
+
+#[test]
+fn undo_after_delete_in_both_places_does_not_recreate_the_task() {
+    undone_stays_here("undo-both", 0, |w, id, _| {
+        let row = tasks::request_delete(&|| w.open(), id, Asker::Officer, NOW + 50).unwrap();
+        w.approve(row, NOW + 51).unwrap();
+    });
+}
+
+#[test]
+fn an_old_value_of_the_officers_is_not_theirs_once_google_has_replaced_it() {
+    let w = linked("stale-edit");
+    let t = w.fake.add("Plan the trip", None, false);
+    w.sync();
+    let id = w.item("Plan the trip").id;
+    open_at(&w.dir).edit_todo(id, Some("Plan the trip to Penang"), None, Via::Shell, NOW + 20).unwrap();
+    w.sync();
+    w.fake.edit(&t, "title", json!("Plan the trip to Ipoh"));
+    w.sync();
+    assert_eq!(w.items()[0].title, "Plan the trip to Ipoh");
+    // A rule sets the officer's old value again: it waits, it is not sent.
+    w.rule_retitle(&t, "Plan the trip to Penang", NOW + 40);
+    w.fake.clear_seen();
+    let c = w.sync();
+    assert_eq!(c.queued, 1);
+    assert_eq!(w.writes(), Vec::<String>::new());
+    assert_eq!(w.fake.get(&t)["title"], "Plan the trip to Ipoh");
+}
+
+#[test]
+fn delete_here_only_keeps_the_task_in_google_and_the_pull_does_not_bring_it_back() {
+    let w = linked("here-only");
+    let t = w.fake.add("Keep in Google", None, false);
+    w.sync();
+    let id = w.item("Keep in Google").id;
+    open_at(&w.dir).task_dismiss_unlinked(id, Via::Shell, "Deleted here, kept in Google Tasks", true, NOW + 20).unwrap();
+    w.fake.clear_seen();
+    for _ in 0..2 {
+        let c = w.sync();
+        assert_eq!((c.pulled_new, c.queued), (0, 0));
+    }
+    assert_eq!(w.writes(), Vec::<String>::new());
+    assert_eq!(w.fake.get(&t)["deleted"], Value::Null, "Google still has it");
+    assert_eq!(w.items().len(), 1);
+    assert_eq!(w.item("Keep in Google").state, State::Dismissed);
+}

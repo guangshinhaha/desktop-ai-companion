@@ -486,6 +486,7 @@ pub fn sync(open: &dyn Fn() -> Result<Store, TasksError>, host: &dyn TasksHost, 
         return Err(TasksError::Off);
     }
     let linked: HashMap<String, LinkedItem> = store.tasks_linked(connection).map_err(|_| TasksError::Store)?.into_iter().map(|l| (l.task.clone(), l)).collect();
+    let ignored: HashSet<String> = store.tasks_ignored(connection).map_err(|_| TasksError::Store)?.into_iter().collect();
     let pending: HashSet<String> = store.tasks_pending(connection).map_err(|_| TasksError::Store)?.into_iter().map(|p| p.fingerprint).collect();
     let mut newest: Option<String> = None;
     let mut seen: HashSet<String> = HashSet::new();
@@ -496,7 +497,7 @@ pub fn sync(open: &dyn Fn() -> Result<Store, TasksError>, host: &dyn TasksHost, 
         }
         match linked.get(&r.id) {
             None => {
-                if r.deleted || pending.contains(&fingerprint(&r.title, r.due.as_deref())) {
+                if r.deleted || ignored.contains(&r.id) || pending.contains(&fingerprint(&r.title, r.due.as_deref())) {
                     continue;
                 }
                 let due_at = r.due.as_deref().and_then(|d| due_at_for(zone, d, None));
@@ -954,7 +955,7 @@ pub fn approve(open: &dyn Fn() -> Result<Store, TasksError>, host: &dyn TasksHos
                 Ok((200 | 204 | 404 | 410, _)) => {}
                 _ => return Err(TasksError::Unavailable),
             }
-            store.task_dismiss_unlinked(ch.item, Via::Shell, "Deleted here and in Google Tasks", now).map_err(|_| TasksError::Store)?;
+            store.task_dismiss_unlinked(ch.item, Via::Shell, "Deleted here and in Google Tasks", false, now).map_err(|_| TasksError::Store)?;
         }
         ChangeKind::Update => {
             let l = linked_item(&store, &ch.connection, ch.item)?;

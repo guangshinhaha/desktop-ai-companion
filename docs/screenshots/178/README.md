@@ -6,7 +6,7 @@ bundle (no native helper was run, so no Dock icon was involved). A shot from the
 check.
 
 - `waiting-dark.png`: "Waiting for your answer" with one card of each kind: a change a rule or the assistant made, a
-  new to-do a rule made, a delete, and a same-field conflict with "Keep mine" and "Keep Google's".
+  new to-do a rule made, a delete, and a same-field conflict with "Keep here" and "Keep Google's".
 - `delete-ask-dark.png`: "Delete..." on a to-do that is also a Google task opens the ask: delete in both places, delete
   here only, or cancel.
 - `tasks-full-dark.png`: the whole view, with a to-do deleted in Google under Closed with its reason and Undo.
