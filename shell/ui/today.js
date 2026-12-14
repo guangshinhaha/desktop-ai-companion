@@ -753,7 +753,7 @@
       taskBox.checked = tasksOn;
       taskBox.addEventListener("change", () => { tasksOn = taskBox.checked; });
       const taskRow = el("div", "", { class: "setting" });
-      taskRow.replaceChildren(taskBox, el("label", "Also sync this account's Google Tasks both ways (your own edits here reach the list you pick; a delete always asks)", { for: "connect-tasks" }));
+      taskRow.replaceChildren(taskBox, el("label", "Also sync this account's Google Tasks both ways (a delete always asks)", { for: "connect-tasks" }));
       body.push(taskRow);
       if (calendarNote) body.push(el("p", calendarNote, { class: "facts", role: "status" }));
       const row = el("div", "", { class: "setting" });

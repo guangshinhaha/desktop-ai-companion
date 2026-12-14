@@ -264,12 +264,12 @@ fn store_the_view_has_the_address_label_access_and_last_sync_and_nothing_else() 
     assert_eq!(v["paused"], false);
     assert_eq!(
         v["connections"][0],
-        json!({ "id": "c00000000000000000000000000000001", "provider": "google", "address": "ana@example.com", "label": "personal", "enabled": true, "access": "Sign-in and email address", "last_sync": null, "mail": false, "calendar": false, "notes": false })
+        json!({ "id": "c00000000000000000000000000000001", "provider": "google", "address": "ana@example.com", "label": "personal", "enabled": true, "access": "Sign-in and email address", "last_sync": null, "mail": false, "calendar": false, "notes": false, "tasks": false, "tasks_link": null })
     );
     assert_eq!(v["connections"][1]["enabled"], false);
     assert_eq!(v["connections"][1]["access"], "Sign-in");
     let keys: Vec<&String> = v["connections"][0].as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 10);
+    assert_eq!(keys.len(), 12);
 }
 
 #[test]
