@@ -1,0 +1,1159 @@
+{
+ "valid": [
+  {
+   "title": "count over items",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items"
+    }
+   ]
+  },
+  {
+   "title": "count over runs",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "runs"
+    }
+   ]
+  },
+  {
+   "title": "list over items",
+   "widgets": [
+    {
+     "kind": "list",
+     "from": "items"
+    }
+   ]
+  },
+  {
+   "title": "list over runs",
+   "widgets": [
+    {
+     "kind": "list",
+     "from": "runs"
+    }
+   ]
+  },
+  {
+   "title": "table items by state",
+   "widgets": [
+    {
+     "kind": "table",
+     "from": "items",
+     "group_by": "state"
+    }
+   ]
+  },
+  {
+   "title": "table items by kind",
+   "widgets": [
+    {
+     "kind": "table",
+     "from": "items",
+     "group_by": "kind"
+    }
+   ]
+  },
+  {
+   "title": "table items by owner",
+   "widgets": [
+    {
+     "kind": "table",
+     "from": "items",
+     "group_by": "owner"
+    }
+   ]
+  },
+  {
+   "title": "table items by work",
+   "widgets": [
+    {
+     "kind": "table",
+     "from": "items",
+     "group_by": "work"
+    }
+   ]
+  },
+  {
+   "title": "table items by rule",
+   "widgets": [
+    {
+     "kind": "table",
+     "from": "items",
+     "group_by": "rule"
+    }
+   ]
+  },
+  {
+   "title": "table runs by status",
+   "widgets": [
+    {
+     "kind": "table",
+     "from": "runs",
+     "group_by": "status"
+    }
+   ]
+  },
+  {
+   "title": "timeline over items",
+   "widgets": [
+    {
+     "kind": "timeline",
+     "from": "items"
+    }
+   ]
+  },
+  {
+   "title": "timeline over runs",
+   "widgets": [
+    {
+     "kind": "timeline",
+     "from": "runs"
+    }
+   ]
+  },
+  {
+   "title": "count items state proposed",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "state": "proposed"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count items state open",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "state": "open"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count items state snoozed",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "state": "snoozed"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count items state done",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "state": "done"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count items state dismissed",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "state": "dismissed"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count items state expired",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "state": "expired"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count items kind todo",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "kind": "todo"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count items kind task_due",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "kind": "task_due"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count items kind unfinished",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "kind": "unfinished"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count items kind needs_check",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "kind": "needs_check"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count items kind follow_up",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "kind": "follow_up"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count items kind idea",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "kind": "idea"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count items kind update",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "kind": "update"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count items owner me",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "owner": "me"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count items owner assistant",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "owner": "assistant"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count items work not_started",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "work": "not_started"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count items work working",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "work": "working"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count items work waiting_approval",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "work": "waiting_approval"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count items work ready",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "work": "ready"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count items work failed",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "work": "failed"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count items overdue true",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "overdue": true
+     }
+    }
+   ]
+  },
+  {
+   "title": "count runs status running",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "runs",
+     "where": {
+      "status": "running"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count runs status finished",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "runs",
+     "where": {
+      "status": "finished"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count runs status stopped",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "runs",
+     "where": {
+      "status": "stopped"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count runs status refused",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "runs",
+     "where": {
+      "status": "refused"
+     }
+    }
+   ]
+  },
+  {
+   "title": "count runs status ended",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "runs",
+     "where": {
+      "status": "ended"
+     }
+    }
+   ]
+  },
+  {
+   "title": "Overdue by kind",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "state": "open",
+      "overdue": true
+     }
+    },
+    {
+     "kind": "list",
+     "from": "items",
+     "where": {
+      "owner": "me",
+      "state": "snoozed"
+     }
+    },
+    {
+     "kind": "table",
+     "from": "items",
+     "where": {
+      "state": "open",
+      "overdue": true
+     },
+     "group_by": "rule"
+    },
+    {
+     "kind": "timeline",
+     "from": "runs",
+     "where": {
+      "status": "finished"
+     }
+    }
+   ]
+  },
+  {
+   "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items"
+    }
+   ]
+  },
+  {
+   "title": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items"
+    }
+   ]
+  }
+ ],
+ "invalid": [
+  {
+   "why": "not an object",
+   "view": "a string"
+  },
+  {
+   "why": "an array",
+   "view": [
+    {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "state": "open"
+     }
+    }
+   ]
+  },
+  {
+   "why": "null",
+   "view": null
+  },
+  {
+   "why": "a number",
+   "view": 3
+  },
+  {
+   "why": "no title",
+   "view": {
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": "open"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "why": "no widgets",
+   "view": {
+    "title": "T"
+   }
+  },
+  {
+   "why": "empty widgets",
+   "view": {
+    "title": "T",
+    "widgets": []
+   }
+  },
+  {
+   "why": "five widgets",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": "open"
+      }
+     },
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": "open"
+      }
+     },
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": "open"
+      }
+     },
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": "open"
+      }
+     },
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": "open"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "why": "widgets not an array",
+   "view": {
+    "title": "T",
+    "widgets": {
+     "kind": "count",
+     "from": "items",
+     "where": {
+      "state": "open"
+     }
+    }
+   }
+  },
+  {
+   "why": "extra top key html",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": "open"
+      }
+     }
+    ],
+    "html": "<b>x</b>"
+   }
+  },
+  {
+   "why": "extra top key script",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": "open"
+      }
+     }
+    ],
+    "script": "alert(1)"
+   }
+  },
+  {
+   "why": "title too long",
+   "view": {
+    "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": "open"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "why": "title of 81 astral characters",
+   "view": {
+    "title": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": "open"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "why": "title empty",
+   "view": {
+    "title": "  ",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": "open"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "why": "title not text",
+   "view": {
+    "title": 5,
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": "open"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "why": "title with a newline",
+   "view": {
+    "title": "a\nb",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": "open"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "why": "title with a right-to-left override",
+   "view": {
+    "title": "a‮b",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": "open"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "why": "title with a zero-width space",
+   "view": {
+    "title": "a​b",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": "open"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "why": "unknown kind",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "chart",
+      "from": "items"
+     }
+    ]
+   }
+  },
+  {
+   "why": "kind html",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "html",
+      "from": "items",
+      "body": "<script>"
+     }
+    ]
+   }
+  },
+  {
+   "why": "unknown source",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "mail"
+     }
+    ]
+   }
+  },
+  {
+   "why": "source emails",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "list",
+      "from": "emails"
+     }
+    ]
+   }
+  },
+  {
+   "why": "no from",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count"
+     }
+    ]
+   }
+  },
+  {
+   "why": "no kind",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "from": "items"
+     }
+    ]
+   }
+  },
+  {
+   "why": "extra widget key",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": "open"
+      },
+      "limit": 5
+     }
+    ]
+   }
+  },
+  {
+   "why": "widget url",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": "open"
+      },
+      "url": "https://evil.example.com"
+     }
+    ]
+   }
+  },
+  {
+   "why": "unknown filter field",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "title": "x"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "why": "runs filter on an items field",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "runs",
+      "where": {
+       "state": "open"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "why": "items filter on a runs field",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "status": "finished"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "why": "unknown filter value",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": "deleted"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "why": "filter value an operator",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": {
+        "$ne": "open"
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "why": "filter value a list",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": [
+        "open",
+        "done"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "why": "overdue false",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "overdue": false
+      }
+     }
+    ]
+   }
+  },
+  {
+   "why": "overdue as text",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "overdue": "true"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "why": "state true",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": true
+      }
+     }
+    ]
+   }
+  },
+  {
+   "why": "where not an object",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": "open"
+     }
+    ]
+   }
+  },
+  {
+   "why": "where a list",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": [
+       "open"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "why": "where null",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": null
+     }
+    ]
+   }
+  },
+  {
+   "why": "sql in a value",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": "open' OR '1'='1"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "why": "table without group_by",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "table",
+      "from": "items"
+     }
+    ]
+   }
+  },
+  {
+   "why": "count with group_by",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "group_by": "state"
+     }
+    ]
+   }
+  },
+  {
+   "why": "list with group_by",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "list",
+      "from": "items",
+      "group_by": "state"
+     }
+    ]
+   }
+  },
+  {
+   "why": "group_by not allowed (title)",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "table",
+      "from": "items",
+      "group_by": "title"
+     }
+    ]
+   }
+  },
+  {
+   "why": "group_by of the other source",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "table",
+      "from": "runs",
+      "group_by": "state"
+     }
+    ]
+   }
+  },
+  {
+   "why": "group_by a list",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "table",
+      "from": "items",
+      "group_by": [
+       "state"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "why": "one good widget and one bad",
+   "view": {
+    "title": "T",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": "open"
+      }
+     },
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "title": "x"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "why": "widget a string",
+   "view": {
+    "title": "T",
+    "widgets": [
+     "count"
+    ]
+   }
+  },
+  {
+   "why": "widget null",
+   "view": {
+    "title": "T",
+    "widgets": [
+     null
+    ]
+   }
+  }
+ ],
+ "invalid_raw": [
+  {
+   "why": "title with a lone high surrogate",
+   "text": "{\"title\":\"a\\ud800b\",\"widgets\":[{\"kind\":\"count\",\"from\":\"items\"}]}"
+  },
+  {
+   "why": "title with a lone low surrogate",
+   "text": "{\"title\":\"a\\udc00b\",\"widgets\":[{\"kind\":\"count\",\"from\":\"items\"}]}"
+  }
+ ]
+}

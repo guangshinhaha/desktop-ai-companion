@@ -61,7 +61,7 @@ fn odd(c: char) -> bool {
 
 /// Text from the model as one line of plain words: no control, direction or zero-width characters.
 /// `None` when nothing is left or it is longer than `max` characters.
-fn plain(text: &str, max: usize) -> Option<String> {
+pub(crate) fn plain(text: &str, max: usize) -> Option<String> {
     if text.chars().any(odd) {
         return None;
     }

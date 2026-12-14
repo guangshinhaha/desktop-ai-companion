@@ -12,6 +12,10 @@ pub mod card;
 pub mod connectors;
 pub mod chat;
 pub mod csv;
+#[cfg(feature = "prototype")]
+pub mod dashboard;
+#[cfg(feature = "prototype")]
+pub mod dashboard_ask;
 pub mod executor;
 #[cfg(feature = "prototype")]
 pub mod feed;
@@ -1243,6 +1247,15 @@ async fn idea_repeat(id: i64, every: String) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
+/// The one gate and the one background process that every press that asks a model shares (ideas, #183, and
+/// dashboards, #184). The gate counts every call against the day's cap and the stop switch; the process takes
+/// one request at a time.
+#[cfg(feature = "prototype")]
+fn background_runtime() -> &'static (background::Gate, service::StdioService) {
+    static RUNTIME: std::sync::OnceLock<(background::Gate, service::StdioService)> = std::sync::OnceLock::new();
+    RUNTIME.get_or_init(|| (background::Gate::device(|| open_store().map_err(|_| ())), service::StdioService::prototype()))
+}
+
 /// The officer pressed "Look for ideas" (#183): one model call, through the gate, over their open to-dos that
 /// may be sent. What comes back is checked by code and written as proposed cards that never notify. A process
 /// of its own, so this never holds up a chat. The error is plain words for the page.
@@ -1251,8 +1264,7 @@ async fn idea_repeat(id: i64, every: String) -> Result<(), String> {
 async fn ideas_ask() -> Result<serde_json::Value, serde_json::Value> {
     use idea_ask::{ask, AskError, IdeasHost};
     tauri::async_runtime::spawn_blocking(|| {
-        static RUNTIME: std::sync::OnceLock<(background::Gate, service::StdioService)> = std::sync::OnceLock::new();
-        let (gate, service) = RUNTIME.get_or_init(|| (background::Gate::device(|| open_store().map_err(|_| ())), service::StdioService::prototype()));
+        let (gate, service) = background_runtime();
         let open = || open_store().map_err(|_| AskError::Store);
         let host = IdeasHost::new(gate, &now_secs);
         let asked = ask(&open, service, &host, now_secs());
@@ -1269,6 +1281,70 @@ async fn ideas_ask() -> Result<serde_json::Value, serde_json::Value> {
     })
     .await
     .map_err(|_| serde_json::json!({ "kind": "unavailable", "message": "Could not look for ideas just now." }))?
+}
+
+/// The officer asked for a dashboard in plain words (#184): one model call, through the gate, sent the request and
+/// nothing else. A view made only of known parts is saved; it is drawn later from local data with no model. The
+/// error is plain words for the page.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn dashboard_ask(request: String) -> Result<serde_json::Value, serde_json::Value> {
+    use dashboard_ask::{ask, AskError};
+    use idea_ask::IdeasHost;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (gate, service) = background_runtime();
+        let open = || open_store().map_err(|_| AskError::Store);
+        let host = IdeasHost::new(gate, &now_secs);
+        ask(&open, service, &host, &request, now_secs()).map(|a| a.to_json()).map_err(|e| {
+            let message = match e {
+                AskError::Busy => "Already making a view.",
+                AskError::Request => "Describe the view in one short line of plain words.",
+                AskError::Full => "You have as many saved views as fit. Delete one first.",
+                _ => "Could not make a view just now.",
+            };
+            serde_json::json!({ "kind": e.kind(), "message": message })
+        })
+    })
+    .await
+    .map_err(|_| serde_json::json!({ "kind": "unavailable", "message": "Could not make a view just now." }))?
+}
+
+/// The saved views, newest first. Titles go to the canvas only.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn dashboards_list() -> Result<Vec<serde_json::Value>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let store = open_store()?;
+        let saved = store.dashboards().map_err(|e| e.to_string())?;
+        Ok(saved.into_iter().map(|v| serde_json::json!({ "id": v.id, "title": v.title, "created_at": v.created_at })).collect())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Draws one saved view from local data. No model is asked, so this works as it does offline.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn dashboard_show(id: i64) -> Result<serde_json::Value, serde_json::Value> {
+    use store::Drawn;
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = open_store().map_err(|_| serde_json::json!({ "kind": "store", "message": "Could not read your views." }))?;
+        match store.draw_dashboard(id, now_secs()) {
+            Ok(Drawn::Ready { title, widgets }) => Ok(serde_json::json!({ "title": title, "widgets": widgets })),
+            Ok(Drawn::Missing) => Err(serde_json::json!({ "kind": "missing", "message": "That view is gone." })),
+            Ok(Drawn::Unreadable) => Err(serde_json::json!({ "kind": "unreadable", "message": "That view cannot be drawn. Delete it and ask again." })),
+            Err(_) => Err(serde_json::json!({ "kind": "store", "message": "Could not read your views." })),
+        }
+    })
+    .await
+    .map_err(|_| serde_json::json!({ "kind": "store", "message": "Could not read your views." }))?
+}
+
+/// Forgets a saved view.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn dashboard_delete(id: i64) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || open_store()?.delete_dashboard(id).map_err(|e| e.to_string())).await.map_err(|e| e.to_string())?
 }
 
 /// The series the officer has muted. Titles go to the canvas only.
@@ -2107,6 +2183,14 @@ pub fn run() {
             idea_repeat,
             #[cfg(feature = "prototype")]
             ideas_ask,
+            #[cfg(feature = "prototype")]
+            dashboard_ask,
+            #[cfg(feature = "prototype")]
+            dashboards_list,
+            #[cfg(feature = "prototype")]
+            dashboard_show,
+            #[cfg(feature = "prototype")]
+            dashboard_delete,
             rules_muted,
             rule_unmute,
             notify_settings_get,

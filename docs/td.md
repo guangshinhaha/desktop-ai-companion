@@ -228,6 +228,7 @@ In M3 the model may also propose ideas from connected items. Code checks the act
 - The model gets the request and the field list. It gets no rows. The request text itself can hold personal data, so it follows the classification rules.
 - The service and the shell each validate the description and reject anything unknown.
 - The shell draws it from local data with text nodes only. It is saved and redraws without a model.
+- Built (#184, decision 0025): the officer types a request in the Feed's Views block and presses once. One gated model call (the same host and gate as the idea cards) is sent the request and nothing else; the field list is in the fixed system text. A view is a title and one to four widgets over `items` or `runs`, each of `count`, `list`, `table` or `timeline` with a fixed set of filters and group-by fields. The process and the shell each check it against their own copy of the list, and the shell saves a description rebuilt from its own allowed words. A saved view is read back through the same check and drawn by code from local data. At most 12 views are kept.
 
 ## 2E. Connectors
 

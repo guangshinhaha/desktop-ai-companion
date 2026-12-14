@@ -10,8 +10,9 @@ cd "$root/shell/src-tauri"
 lib="$(cargo metadata --format-version 1 --no-deps | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).target_directory')/debug/libcompanion_shell.rlib"
 needles=("tasks.googleapis.com" "gmail.googleapis.com" "companion-address-v1" "prototype.address-hash" "gmail_sync" "items(id,status,summary" "companion-task-insert-v1")
 # The scheduled runs (#261) hold none either, so `no-keychain` (which implies the prototype) has them too.
+# Saved dashboard views (#184) hold no token or key either, but exist only to hold what a model call made, so the officer build has none.
 # The meeting-notes sync holds no token or key, so a `no-keychain` build has it (made-up data only); the officer build does not.
-officer_only=("notes_sync" "assistant_schedules" "schedule_runs")
+officer_only=("notes_sync" "assistant_schedules" "schedule_runs" "dashboard_views")
 
 has() { grep -a -q -F -- "$1" "$lib"; }
 
