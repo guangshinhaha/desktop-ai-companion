@@ -599,28 +599,27 @@ fn the_gate_is_the_only_caller_of_the_spend_and_the_mail_host_the_only_caller_of
     let mut spend = mentions("spend_sync_call(");
     spend.sort();
     assert_eq!(spend, ["background.rs", "limits.rs"]);
-    // `.model_call(` is the gate's method; chat is not background work and does not use it.
-    let mut gate = mentions(".model_call(");
-    gate.sort();
-    // Per file, with the count: the gate is reached from the mail host, the notes host, the scheduled run path
-    // (#261, decision 0023: a background draft, so it passes the same gate) and the session that asks it.
-    // `scheduled.rs` holds exactly one call, so a second path to a model there fails here.
-    let counts: Vec<(String, usize)> = gate
-        .iter()
-        .map(|name| {
-            let n: usize = files
-                .iter()
-                .filter(|f| f.file_name().unwrap().to_string_lossy() == name.as_str())
-                .map(|f| std::fs::read_to_string(f).unwrap().matches(".model_call(").count())
-                .sum();
-            (name.clone(), n)
-        })
-        .collect();
+    // `.model_call(` is the gate's method; chat is not background work and does not use it. The count per file is
+    // pinned, not just the list of files, so a second call site in a file that already has one fails here (#318).
+    let count = |needle: &str| -> Vec<(String, usize)> {
+        let mut v: Vec<(String, usize)> = files
+            .iter()
+            .map(|f| (f.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(f).unwrap().matches(needle).count()))
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        v.sort();
+        v
+    };
+    let pairs = |v: &[(&str, usize)]| -> Vec<(String, usize)> { v.iter().map(|(f, n)| (f.to_string(), *n)).collect() };
     assert_eq!(
-        counts,
-        [("gmail.rs".to_string(), 2), ("meeting_notes.rs".to_string(), 1), ("scheduled.rs".to_string(), 1), ("service.rs".to_string(), 1)],
-        "the gate is reached from the mail host, the notes host, the scheduled run path and the session that asks it, and from nowhere else"
+        count(".model_call("),
+        pairs(&[("gmail.rs", 2), ("idea_ask.rs", 1), ("meeting_notes.rs", 1), ("scheduled.rs", 1), ("service.rs", 1)]),
+        "the gate is reached from the mail, ideas and notes hosts, the scheduled run path (#261, decision 0023) and the session that asks them"
     );
+    // The one place each host reaches the gate is `self.gate.model_call(`, so a host cannot reach it through another path.
+    assert_eq!(count("self.gate.model_call("), pairs(&[("gmail.rs", 1), ("idea_ask.rs", 1), ("meeting_notes.rs", 1)]));
+    // Only these files hold a `SyncHost`, the thing a process's model slot goes through.
+    assert_eq!(count("impl SyncHost for"), pairs(&[("gmail.rs", 3), ("idea_ask.rs", 1), ("meeting_notes.rs", 1)]));
 }
 
 // ---------------------------------------------------------------- round 2 of the #174 verification
