@@ -32,9 +32,9 @@ class Node {
 const all = (n) => [n, ...n.children.flatMap(all)];
 const tick = () => new Promise((r) => setImmediate(r));
 
-async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify, status, notifySet, main, view: connView, connect, pause, disconnect, taskStart, taskOutput, taskAdd, level, mail, notes, sched } = {}) {
+async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify, status, notifySet, main, view: connView, connect, pause, disconnect, taskStart, taskOutput, taskAdd, level, mail, calendar, notes, sched } = {}) {
   const box = new Node("section");
-  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], ideaRepeat: [], unmute: [], notifySet: [], scrolled: [], connections: 0, connect: [], pause: [], disconnect: [], start: [], output: [], add: [], mail: [], notes: [], sched: [] };
+  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], ideaRepeat: [], unmute: [], notifySet: [], scrolled: [], connections: 0, connect: [], pause: [], disconnect: [], start: [], output: [], add: [], mail: [], cal: [], notes: [], sched: [] };
   let schedState = sched || [];
   let connState = connView || { paused: false, connections: [] };
   const settings = notify || { hide_names: false, quiet_from: 1320, quiet_to: 480 };
@@ -52,7 +52,11 @@ async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify
     notifyStatus: async () => status || "on",
     notifySet: async (change) => { calls.notifySet.push(change); if (notifySet) return notifySet(change); return { hide_names: change.hideNames, quiet_from: change.quietFrom, quiet_to: change.quietTo }; },
     connections: async () => { calls.connections++; return connState; },
-    connect: async (label, mailOn) => { calls.connect.push(label); calls.mailOn = mailOn; if (connect) return connect(label); return { enabled: label === "personal" }; },
+    ...(calendar ? {
+      calendarRefresh: async (id, manual) => { calls.cal.push([id, manual]); return calendar.refresh ? calendar.refresh(id, manual) : { status: "done", kept: 1, dropped_address: 0, left_out: 0, cut_off: false }; },
+      calendarMeetings: async () => calendar.meetings(),
+    } : {}),
+    connect: async (label, mailOn, calOn) => { calls.connect.push(label); calls.mailOn = mailOn; calls.calOn = calOn; if (connect) return connect(label); return { enabled: label === "personal" }; },
     mailRefresh: async (id) => { calls.mail.push(["refresh", id]); return mail.refresh(id); },
     mailConfirm: async (id) => { calls.mail.push(["confirm", id]); return mail.confirm(id); },
     mailCancel: async (id) => { calls.mail.push(["cancel", id]); },
@@ -655,16 +659,18 @@ test("the calls use the command names and argument names Rust takes", async () =
   const seen = [];
   const api = T.todayApi(async (...a) => { seen.push(a); });
   await api.connections();
-  await api.connect("work", false);
+  await api.connect("work", false, true);
   await api.pause(true);
   await api.disconnect("c1");
   await api.mailRefresh("c1");
   await api.mailConfirm("c1");
   await api.mailCancel("c1");
-  assert.deepEqual(seen, [["connections_view"], ["connection_add", { label: "work", mail: false }], ["connections_pause", { paused: true }], ["connection_remove", { id: "c1" }], ["gmail_refresh", { id: "c1" }], ["gmail_confirm", { id: "c1" }], ["gmail_cancel", { id: "c1" }]]);
+  await api.calendarRefresh("c1", true);
+  await api.calendarMeetings();
+  assert.deepEqual(seen, [["connections_view"], ["connection_add", { label: "work", mail: false, calendar: true }], ["connections_pause", { paused: true }], ["connection_remove", { id: "c1" }], ["gmail_refresh", { id: "c1" }], ["gmail_confirm", { id: "c1" }], ["gmail_cancel", { id: "c1" }], ["calendar_refresh", { id: "c1", manual: true }], ["calendar_meetings"]]);
   const rust = fs.readFileSync(path.join(__dirname, "..", "..", "src-tauri", "src", "lib.rs"), "utf8");
-  for (const name of ["connections_view", "connection_add", "connections_pause", "connection_remove", "gmail_refresh", "gmail_confirm", "gmail_cancel"]) assert.ok(rust.includes(`async fn ${name}(`), name);
-  assert.ok(rust.includes("async fn connection_add(label: String, mail: Option<bool>)") && rust.includes("async fn connections_pause(paused: bool)") && rust.includes("async fn connection_remove(id: String)"));
+  for (const name of ["connections_view", "connection_add", "connections_pause", "connection_remove", "gmail_refresh", "gmail_confirm", "gmail_cancel", "calendar_refresh", "calendar_meetings"]) assert.ok(rust.includes(`async fn ${name}(`), name);
+  assert.ok(rust.includes("async fn connection_add(label: String, mail: Option<bool>, calendar: Option<bool>)") && rust.includes("async fn calendar_refresh(id: String, manual: Option<bool>)") && rust.includes("async fn connections_pause(paused: bool)") && rust.includes("async fn connection_remove(id: String)"));
 });
 
 test("connect asks for a label, shows what it needs, and reads the accounts again", async () => {
@@ -1194,6 +1200,82 @@ test("the officer popup draws no schedules and never reads them", async () => {
   const t = await setup([], { sched: [SCHED()] });
   await t.view("Settings");
   assert.ok(!t.headings().includes("Scheduled runs"));
+
+// ---- calendar (#176): meetings for the next two days with the open item beside each, no model
+
+const CAL = (more = {}) => ACCOUNT({ calendar: true, access: "Sign-in and email address, Read calendar events", ...more });
+const MEETINGS = () => [
+  { start: at(2026, 11, 3, 14, 0), end: at(2026, 11, 3, 15, 0), title: "Budget review", related: [{ id: 7, title: "Send Dev the budget" }] },
+  { start: at(2026, 11, 4, 9, 0), end: at(2026, 11, 4, 9, 30), title: "Standup", related: [] },
+];
+
+test("Today lists the next two days' meetings with the related open item beside each", async () => {
+  const t = await setup([], { main: true, calendar: { meetings: async () => MEETINGS() } });
+  await tick();
+  assert.ok(t.headings().includes("Meetings"), t.headings().join());
+  const budget = t.item("Budget review");
+  assert.ok(budget.textContent.includes("Send Dev the budget"), budget.textContent);
+  assert.ok(budget.textContent.includes("Open: "), "the open item is labelled");
+  assert.ok(t.item("Standup") && !t.item("Standup").textContent.includes("Open:"));
+  assert.deepEqual(t.buttons("Budget review"), [], "a meeting offers no action: it is read-only");
+});
+
+test("no meetings, no heading; and the officer's page never shows meetings", async () => {
+  const none = await setup([], { main: true, calendar: { meetings: async () => [] } });
+  await tick();
+  assert.ok(!none.headings().includes("Meetings"));
+  const officer = await setup([], { calendar: { meetings: async () => MEETINGS() } });
+  await tick();
+  assert.ok(!officer.headings().includes("Meetings") && !officer.box.textContent.includes("Budget review"));
+});
+
+test("opening the page reads each calendar that is on once, as an event trigger rather than a manual refresh", async () => {
+  const t = await setup([], { main: true, view: { paused: false, connections: [CAL(), ACCOUNT({ id: "c" + "0".repeat(31) + "2", address: "ben@example.com" })] }, calendar: { meetings: async () => MEETINGS() } });
+  for (let i = 0; i < 6; i++) await tick();
+  assert.deepEqual(t.calls.cal, [[CAL().id, false]]);
+});
+
+test("a paused account is not read when the page opens", async () => {
+  const t = await setup([], { main: true, view: { paused: true, connections: [CAL()] }, calendar: { meetings: async () => [] } });
+  for (let i = 0; i < 6; i++) await tick();
+  assert.deepEqual(t.calls.cal, []);
+});
+
+test("Check calendar now is a manual refresh, says what it found in words and shows no title or address", async () => {
+  const t = await setup([], { main: true, view: { paused: false, connections: [CAL(), ACCOUNT({ id: "c" + "0".repeat(31) + "2", address: "ben@example.com" })] }, calendar: { meetings: async () => MEETINGS(), refresh: async () => ({ status: "done", kept: 2, dropped_address: 1, left_out: 0, cut_off: false }) } });
+  await t.view("Settings");
+  assert.ok(t.buttons("ana@example.com").includes("Check calendar now"));
+  assert.ok(!t.buttons("ben@example.com").includes("Check calendar now"));
+  t.calls.cal.length = 0;
+  await t.press("ana@example.com", "Check calendar now");
+  await tick();
+  assert.deepEqual(t.calls.cal, [[CAL().id, true]]);
+  assert.ok(t.box.textContent.includes("2 meetings in the next two days, 1 left out for work or school addresses."), t.box.textContent);
+});
+
+test("a calendar check that fails says why in plain words and keeps the meetings", async () => {
+  const t = await setup([], { main: true, view: { paused: false, connections: [CAL()] }, calendar: { meetings: async () => MEETINGS(), refresh: async (id, manual) => { if (manual) throw { message: "The calendar could not be checked right now." }; return { status: "skipped" }; } } });
+  await t.view("Settings");
+  await t.press("ana@example.com", "Check calendar now");
+  await tick();
+  assert.ok(t.box.textContent.includes("The calendar could not be checked right now."));
+  await t.view("Today");
+  assert.ok(t.item("Budget review"));
+});
+
+test("the calendar box is off by default and its choice goes with the sign-in", async () => {
+  const t = await setup([], { main: true, calendar: { meetings: async () => [] } });
+  await t.view("Settings");
+  const box = t.field("connect-calendar");
+  assert.ok(box && !box.checked, "off until the user turns it on");
+  box.checked = true;
+  box.on.change();
+  const b = t.box; // press the connect button
+  const connect = all(b).find((n) => n.tag === "button" && n.textContent === "Connect a personal account");
+  connect.click();
+  await tick();
+  assert.equal(t.calls.calOn, true);
+  assert.equal(t.calls.mailOn, false);
 });
 
 // ---- meeting notes (#262): a source that raises proposed to-dos like mail does

@@ -751,20 +751,21 @@ fn connect_error(e: connectors::ConnectError) -> serde_json::Value {
 /// browser. A work account is stored off. Blocks until the sign-in ends, up to five minutes.
 #[cfg(feature = "prototype")]
 #[tauri::command]
-async fn connection_add(label: String, mail: Option<bool>) -> Result<serde_json::Value, serde_json::Value> {
+async fn connection_add(label: String, mail: Option<bool>, calendar: Option<bool>) -> Result<serde_json::Value, serde_json::Value> {
     let label = store::Label::parse(&label).ok_or_else(|| serde_json::json!({ "kind": "bad_label", "message": "Choose personal or work." }))?;
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(feature = "no-keychain")]
         {
-            let _ = (label, mail);
+            let _ = (label, mail, calendar);
             Err(serde_json::json!({ "kind": "not_built", "message": "This build has no Google sign-in." }))
         }
         #[cfg(not(feature = "no-keychain"))]
         {
             let client = connectors::native::ask_client().ok_or_else(|| connect_error(connectors::ConnectError::Cancelled))?;
             let mut store = open_store().map_err(|_| connect_error(connectors::ConnectError::Store))?;
-            // Mail is asked for only when the user turned it on for this account (decision 0017 section 4).
-            let scopes = if mail == Some(true) { connectors::MAIL_SIGN_IN_SCOPES } else { connectors::SIGN_IN_SCOPES };
+            // Mail and the calendar are asked for only when the user turned them on for this account (decision
+            // 0017 section 4). The page sends two booleans; the scope strings are fixed in `connectors`.
+            let scopes = connectors::sign_in_scopes(mail == Some(true), calendar == Some(true));
             let got = connectors::sign_in_with(
                 &mut store,
                 &connectors::vault::KeychainVault::google(),
@@ -788,20 +789,32 @@ async fn connection_add(label: String, mail: Option<bool>) -> Result<serde_json:
 /// gate every background model call passes, and a process of its own, so a sync never holds up a chat.
 #[cfg(all(feature = "prototype", not(feature = "no-keychain")))]
 struct MailRuntime {
-    relay: connectors::relay::Relay,
+    relay: &'static connectors::relay::Relay,
     gate: background::Gate,
     service: service::StdioService,
 }
 
+/// The one relay every Google read goes through: it holds the only path to a token and the address-hash key.
+/// Mail and the calendar share it, so a token is refreshed once.
 #[cfg(all(feature = "prototype", not(feature = "no-keychain")))]
-fn mail_runtime() -> Result<&'static MailRuntime, connectors::gmail::MailError> {
+fn google_relay() -> Option<&'static connectors::relay::Relay> {
     use connectors::relay::{HashKey, Relay, UreqTransport, VaultTokens};
-    static RUNTIME: std::sync::OnceLock<Option<MailRuntime>> = std::sync::OnceLock::new();
-    RUNTIME
+    static RELAY: std::sync::OnceLock<Option<Relay>> = std::sync::OnceLock::new();
+    RELAY
         .get_or_init(|| {
             let tokens = VaultTokens::new(std::sync::Arc::new(connectors::vault::KeychainVault::google()), connectors::Endpoints::google());
             let allowed = Box::new(|id: &str| open_store().map(|s| s.may_sync(id)).unwrap_or(false));
-            let relay = Relay::new(Box::new(UreqTransport::https()), Box::new(tokens), allowed).with_hash_key(HashKey::from_keychain().ok()?);
+            Some(Relay::new(Box::new(UreqTransport::https()), Box::new(tokens), allowed).with_hash_key(HashKey::from_keychain().ok()?))
+        })
+        .as_ref()
+}
+
+#[cfg(all(feature = "prototype", not(feature = "no-keychain")))]
+fn mail_runtime() -> Result<&'static MailRuntime, connectors::gmail::MailError> {
+    static RUNTIME: std::sync::OnceLock<Option<MailRuntime>> = std::sync::OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            let relay = google_relay()?;
             Some(MailRuntime { relay, gate: background::Gate::device(|| open_store().map_err(|_| ())), service: service::StdioService::prototype() })
         })
         .as_ref()
@@ -870,6 +883,64 @@ async fn mail_command(id: String, confirm: bool) -> Result<serde_json::Value, se
     })
     .await
     .map_err(|_| serde_json::json!({ "kind": "unavailable", "message": "Mail could not be checked right now." }))?
+}
+
+/// Reads one account's calendar for the next two days now. A manual refresh always runs; the page's own
+/// refresh when it opens (`manual: false`) is skipped within five minutes of the last. No model is called.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn calendar_refresh(id: String, manual: Option<bool>) -> Result<serde_json::Value, serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(feature = "no-keychain")]
+        {
+            let _ = (id, manual);
+            Err(serde_json::json!({ "kind": "not_built", "message": "This build has no Google sign-in." }))
+        }
+        #[cfg(not(feature = "no-keychain"))]
+        {
+            use connectors::calendar::{self, CalendarError as E};
+            let fail = |e: E| {
+                let message = match e {
+                    E::Off => "The calendar is off for this account.",
+                    E::NoCalendarAccess => "This account was connected without the calendar. Disconnect it and connect it again with the calendar turned on.",
+                    E::Busy => "The calendar is already being checked.",
+                    E::Unavailable => "The calendar could not be checked right now.",
+                    E::Store => "The calendar could not be saved.",
+                };
+                serde_json::json!({ "kind": e.kind(), "message": message })
+            };
+            let relay = google_relay().ok_or_else(|| fail(E::Unavailable))?;
+            let open = || open_store().map_err(|_| E::Store);
+            let host = calendar::Host { relay, now: &now_secs };
+            calendar::sync(&open, &host, &id, manual != Some(false)).map(|o| o.to_json()).map_err(fail)
+        }
+    })
+    .await
+    .map_err(|_| serde_json::json!({ "kind": "unavailable", "message": "The calendar could not be checked right now." }))?
+}
+
+/// The meetings in the next two days with the open items beside them: `[{start, end, title, related: [{id, title}]}]`.
+/// Read from the store; nothing is fetched and no model is called.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn calendar_meetings() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let now = now_secs();
+        let meetings = open_store()?.calendar_meetings(now, now + store::CALENDAR_WINDOW_SECS).map_err(|e| e.to_string())?;
+        Ok(serde_json::Value::Array(
+            meetings
+                .iter()
+                .map(|m| {
+                    serde_json::json!({
+                        "start": m.start, "end": m.end, "title": m.title,
+                        "related": m.related.iter().map(|r| serde_json::json!({ "id": r.item, "title": r.title })).collect::<Vec<_>>(),
+                    })
+                })
+                .collect(),
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// What the meeting-notes sync needs, made once: the gate every background model call passes and a process of
@@ -1933,6 +2004,10 @@ pub fn run() {
             schedule_pause,
             #[cfg(feature = "prototype")]
             schedule_delete,
+            #[cfg(feature = "prototype")]
+            calendar_refresh,
+            #[cfg(feature = "prototype")]
+            calendar_meetings,
             #[cfg(feature = "prototype")]
             notes_connect,
             #[cfg(feature = "prototype")]
