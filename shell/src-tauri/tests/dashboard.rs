@@ -56,6 +56,22 @@ fn every_invalid_view_in_the_shared_fixture_is_rejected() {
 }
 
 #[test]
+fn a_reply_with_a_lone_surrogate_cannot_reach_the_shell_at_all_and_a_title_counts_characters() {
+    // The process refuses these (the service's fixture test). The shell cannot hold one in a string either: the
+    // line that carried it does not parse, so it is never read as a view.
+    let f = fixture();
+    let raw = f["invalid_raw"].as_array().unwrap();
+    assert!(raw.len() >= 2);
+    for case in raw {
+        assert!(serde_json::from_str::<Value>(case["text"].as_str().unwrap()).is_err(), "{}", case["why"]);
+    }
+    assert_eq!(clean_request("a\u{1F600}b").as_deref(), Some("a\u{1F600}b"));
+    let eighty = "\u{1F600}".repeat(TITLE_MAX);
+    assert!(view(json!({ "title": eighty, "widgets": [{ "kind": "count", "from": "items" }] })).is_ok(), "80 characters, 160 UTF-16 units");
+    assert_eq!(view(json!({ "title": format!("{eighty}\u{1F600}"), "widgets": [{ "kind": "count", "from": "items" }] })), Err(Unknown));
+}
+
+#[test]
 fn the_fixture_covers_every_part_the_shell_allows() {
     let f = fixture();
     let mut seen = std::collections::HashSet::new();

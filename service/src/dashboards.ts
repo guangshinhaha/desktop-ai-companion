@@ -50,10 +50,14 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object
 // Control characters, line and paragraph separators, and every Unicode format character (Cf), as in ideas.ts.
 const ODD = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\p{Cf}]/u;
 
+// A lone surrogate is not text: the shell cannot read a line that holds one, so it is refused here the same way.
+const LONE = /\p{Cs}/u;
+
+/** One line of plain words. `max` counts characters (code points), as the shell does, not UTF-16 units. */
 const plain = (v: unknown, max: number): string | null => {
-  if (typeof v !== "string" || ODD.test(v)) return null;
+  if (typeof v !== "string" || ODD.test(v) || LONE.test(v)) return null;
   const one = v.replace(/\s+/g, " ").trim();
-  return one !== "" && one.length <= max ? one : null;
+  return one !== "" && [...one].length <= max ? one : null;
 };
 
 /** The params, or null when they are not exactly `{request}` with a plain one-line request. */

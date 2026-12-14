@@ -471,6 +471,15 @@
      "from": "items"
     }
    ]
+  },
+  {
+   "title": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+   "widgets": [
+    {
+     "kind": "count",
+     "from": "items"
+    }
+   ]
   }
  ],
  "invalid": [
@@ -617,6 +626,21 @@
    "why": "title too long",
    "view": {
     "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "widgets": [
+     {
+      "kind": "count",
+      "from": "items",
+      "where": {
+       "state": "open"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "why": "title of 81 astral characters",
+   "view": {
+    "title": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
     "widgets": [
      {
       "kind": "count",
@@ -1120,6 +1144,16 @@
      null
     ]
    }
+  }
+ ],
+ "invalid_raw": [
+  {
+   "why": "title with a lone high surrogate",
+   "text": "{\"title\":\"a\\ud800b\",\"widgets\":[{\"kind\":\"count\",\"from\":\"items\"}]}"
+  },
+  {
+   "why": "title with a lone low surrogate",
+   "text": "{\"title\":\"a\\udc00b\",\"widgets\":[{\"kind\":\"count\",\"from\":\"items\"}]}"
   }
  ]
 }

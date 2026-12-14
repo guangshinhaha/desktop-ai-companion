@@ -92,6 +92,16 @@ test("every view in the shared fixture is read whole, and every invalid one is d
   }
 });
 
+test("a reply with a lone surrogate is dropped, and the title limit counts characters as the shell does", () => {
+  for (const { why, text } of FIXTURE.invalid_raw) {
+    assert.equal(readView(text).view, null, why);
+    assert.equal(readView(text).rejected, 1, why);
+  }
+  assert.equal(readParams({ request: "a" + C(0xd800) + "b" }), null, "a request with a lone surrogate");
+  assert.equal(readView(JSON.stringify({ title: "\u{1F600}".repeat(80), widgets: [{ kind: "count", from: "items" }] })).view.title.length, 160);
+  assert.equal(readView(JSON.stringify({ title: "\u{1F600}".repeat(81), widgets: [{ kind: "count", from: "items" }] })).view, null);
+});
+
 test("the fixture covers every part of the vocabulary", () => {
   const seen = new Set();
   for (const v of FIXTURE.valid) for (const w of v.widgets) {
