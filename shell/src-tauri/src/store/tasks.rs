@@ -479,3 +479,13 @@ impl Store {
         s.map(|s| State::parse(&s)).transpose()
     }
 }
+
+impl Store {
+    /// The current title and due time of an item, for sending an insert again.
+    pub fn tasks_item_text(&self, item: i64) -> Result<Option<(String, Option<i64>)>> {
+        Ok(self
+            .conn
+            .query_row("SELECT title, due_at FROM items WHERE id = ?1 AND purged_at IS NULL", [item], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?)
+    }
+}
