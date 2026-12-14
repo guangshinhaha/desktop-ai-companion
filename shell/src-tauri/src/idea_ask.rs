@@ -64,7 +64,8 @@ impl Asked {
     }
 }
 
-/// The process's view of the shell for one ask: the gate for its one model call, and nothing else. The
+/// The process's view of the shell for one ask: the gate for its one model call, and nothing else. Dashboards
+/// (#184) use this same host, so there is one reviewed place a one-press-one-call request reaches the gate. The
 /// ideas request makes no Google request, so a line from it is refused. The host keeps count of what the gate
 /// said, because only a call the gate allowed and kept may produce a card, whatever the process then returns.
 pub struct IdeasHost<'a> {
@@ -82,6 +83,16 @@ pub struct IdeasHost<'a> {
 impl<'a> IdeasHost<'a> {
     pub fn new(gate: &'a Gate, now: &'a (dyn Fn() -> i64 + Sync)) -> IdeasHost<'a> {
         IdeasHost { gate, now, asked: AtomicBool::new(false), kept: AtomicU32::new(0), refused: Mutex::new(None) }
+    }
+
+    /// How many calls the gate let through with their reply kept in this press.
+    pub fn kept(&self) -> u32 {
+        self.kept.load(Ordering::Acquire)
+    }
+
+    /// What the gate said when it refused the call or threw its reply away, if it did.
+    pub fn refusal(&self) -> Option<ModelRefusal> {
+        self.refused.lock().ok().and_then(|g| *g)
     }
 }
 

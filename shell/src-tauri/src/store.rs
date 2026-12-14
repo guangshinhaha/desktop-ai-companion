@@ -12,6 +12,8 @@ compile_error!("`no-keychain` keeps the store key in a file; `own-key` needs the
 
 #[cfg(feature = "prototype")]
 mod connections;
+#[cfg(feature = "prototype")]
+mod dashboards;
 mod ideas;
 #[cfg(feature = "prototype")]
 mod gmail;
@@ -35,6 +37,8 @@ mod rules;
 #[cfg(feature = "no-keychain")]
 pub use keyfile::KeyFile;
 pub use items::*;
+#[cfg(feature = "prototype")]
+pub use dashboards::{Drawn, Saved, MAX_VIEWS};
 #[cfg(feature = "prototype")]
 pub use limits::{Spend, DAILY_SYNC_CAP};
 #[cfg(feature = "prototype")]
@@ -411,6 +415,8 @@ impl Store {
         store.migrate_notify()?;
         #[cfg(feature = "prototype")]
         store.migrate_limits()?;
+        #[cfg(feature = "prototype")]
+        store.migrate_dashboards()?;
         #[cfg(feature = "prototype")]
         store.migrate_connections()?;
         #[cfg(feature = "prototype")]
