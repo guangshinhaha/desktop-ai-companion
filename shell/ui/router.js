@@ -55,15 +55,51 @@
     return MANUAL_VERBS.some((v) => t.startsWith(v + " "));
   }
 
+  // Monday is 0, as the shell counts it.
+  const WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+  const EVERY_DAY = /(?<![\p{L}\p{N}])every\s+(?:week\s+on\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?(?![\p{L}\p{N}])/iu;
+  // "8am", "8:30 pm", "8.30am" (an hour with am or pm), or "14:00" (24 hour). Nothing else is a time.
+  const AT_CLOCK = /(?:(?:at|@)\s+)?(?<![\p{L}\p{N}:.])(?:(\d{1,2})(?:[:.]([0-5]\d))?\s*(am|pm)|([01]?\d|2[0-3]):([0-5]\d))(?![\p{L}\p{N}])/iu;
+
+  /**
+   * "every Monday 8am, draft my weekly report": a standing instruction to confirm, never to run from this line (#261).
+   * Returns null when the line does not say "every <weekday>". Otherwise { weekday, minute, title }, where `minute`
+   * (after midnight) or `title` is null when the line left it out, so the officer is asked. The words are the officer's own.
+   */
+  function parseSchedule(text) {
+    const t = String(text).trim();
+    const day = EVERY_DAY.exec(t);
+    if (!day) return null;
+    let rest = `${t.slice(0, day.index)} ${t.slice(day.index + day[0].length)}`;
+    let minute = null;
+    const c = AT_CLOCK.exec(rest);
+    if (c) {
+      if (c[3]) {
+        const h = Number(c[1]);
+        if (h >= 1 && h <= 12) minute = (h % 12 + (c[3].toLowerCase() === "pm" ? 12 : 0)) * 60 + Number(c[2] || 0);
+      } else minute = Number(c[4]) * 60 + Number(c[5]);
+      rest = `${rest.slice(0, c.index)} ${rest.slice(c.index + c[0].length)}`;
+    }
+    const title = rest
+      .replace(/\s+/g, " ")
+      .replace(/^[\s,;:.-]+|[\s,;:.-]+$/g, "")
+      .replace(/^(?:please|pls|can you|could you|then|and)\s+/i, "")
+      .replace(/\s+(?:at|on|and|then)$/i, "")
+      .replace(/^[\s,;:.-]+|[\s,;:.-]+$/g, "");
+    return { weekday: WEEKDAYS.indexOf(day[1].toLowerCase()), minute, title: title || null };
+  }
+
   /**
    * One request, one path. Never calls anything.
    *   { path: "task", task, explicit }   a saved task named, or "run <task>"
    *   { path: "none", target, reason }   "run <x>" with no (or two) saved tasks of that name
+   *   { path: "schedule", schedule }     "every <weekday> <time>, <what to do>" (parseSchedule): to confirm, runs nothing.
+   *                                      Only when opts.schedules is true (the prototype's main window)
    *   { path: "todo", todo }             "remind me ...", or a line ending in a date (dates.js)
    *   { path: "learn" }                  a manual task with no recording
    *   { path: "chat" }                   anything else
    */
-  function route(text, tasks, now = new Date()) {
+  function route(text, tasks, now = new Date(), opts = {}) {
     const target = runTarget(text);
     if (target !== null) {
       const m = matchTask(target, tasks);
@@ -72,6 +108,8 @@
     }
     const todo = D.parseTodo(text, now);
     if (todo && todo.remindMe) return { path: "todo", todo };
+    const schedule = opts.schedules === true ? parseSchedule(text) : null;
+    if (schedule) return { path: "schedule", schedule };
     const m = matchTask(text, tasks);
     if (m && m.task) return { path: "task", task: m.task, explicit: false };
     if (m) return { path: "none", target: text, reason: "ambiguous" };
@@ -80,7 +118,7 @@
     return { path: "chat" };
   }
 
-  const api = { norm, route, matchTask, looksManual, isWhatDidYouDo, isYes, isNo, runTarget };
+  const api = { norm, route, parseSchedule, matchTask, looksManual, isWhatDidYouDo, isYes, isNo, runTarget };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.CompanionRouter = api;
 })(typeof window !== "undefined" ? window : globalThis);

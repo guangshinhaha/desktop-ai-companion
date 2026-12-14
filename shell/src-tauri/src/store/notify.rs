@@ -24,7 +24,7 @@ fn plan_items(tx: &rusqlite::Transaction) -> Result<(Vec<PlanItem>, BTreeSet<i64
     let mut items = Vec::new();
     let mut closed = BTreeSet::new();
     let mut statement = tx.prepare(
-        "SELECT id, kind, state, owner, subject, title, due_at, snooze_until, purged_at FROM items",
+        "SELECT id, kind, state, owner, subject, title, due_at, snooze_until, purged_at, rule FROM items",
     )?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
@@ -44,6 +44,7 @@ fn plan_items(tx: &rusqlite::Transaction) -> Result<(Vec<PlanItem>, BTreeSet<i64
             due_at: row.get(6)?,
             snooze_until: row.get(7)?,
             quiet: false,
+            scheduled: row.get::<_, String>(9)? == "assistant_schedule",
         });
     }
     Ok((items, closed))

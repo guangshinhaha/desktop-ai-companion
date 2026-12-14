@@ -1651,3 +1651,100 @@ test("discuss: tauriApi sends chat_discuss with the item, the messages and a cha
   assert.deepEqual([r.ok, got], [true, ["hi"]]);
 });
 
+
+// ---- scheduled runs from chat (#261) ----
+
+function scheduling({ on = true, level = "synthetic", add } = {}) {
+  const ui = { input: new Node("input"), select: new Node("select"), log: new Node("div"), status: new Node("p") };
+  ui.select.value = level;
+  const calls = { send: [], schedule: [], added: 0 };
+  const api = {
+    expand() {},
+    tasks: async () => [],
+    send: async (c, m, on) => { calls.send.push(m.at(-1).content); on("Sure."); return { ok: true }; },
+    scheduleAdd: async (s) => { calls.schedule.push({ ...s }); if (add) return add(s); return { added: 1 }; },
+  };
+  const chat = createChat(fakeDoc, api, ui, { now: () => NOW, onScheduleAdded: () => { calls.added++; }, ...(on ? { schedules: true } : {}) });
+  const say = async (t) => { ui.input.value = t; return chat.ask(); };
+  const nodes = () => all(ui.log);
+  const button = (label) => nodes().find((n) => n.tag === "button" && n.textContent === label);
+  const press = async (label) => { const b = button(label); assert.ok(b, `a ${label} button`); b.click(); await tick(); };
+  const log = () => ui.log.children.map((c) => c.textContent).join("\n");
+  return { chat, ui, calls, say, button, press, log };
+}
+
+test("a schedule line shows a card with the whole instruction, and saves nothing until Confirm", async () => {
+  const t = scheduling();
+  await t.say("every Monday 8am, draft the weekly report");
+  assert.match(t.log(), /Every Monday at 8am: draft the weekly report/);
+  assert.match(t.log(), /counts as you starting it/);
+  assert.match(t.log(), /sends nothing/);
+  assert.equal(t.calls.schedule.length, 0, "nothing is saved before Confirm");
+  assert.equal(t.calls.send.length, 0, "no model call");
+  await t.press("Confirm");
+  assert.deepEqual(t.calls.schedule, [{ title: "draft the weekly report", classification: "synthetic", weekday: 0, minute: 480 }]);
+  assert.equal(t.calls.added, 1);
+  assert.match(t.log(), /Scheduled: Every Monday at 8am: draft the weekly report/);
+  assert.equal(t.button("Confirm"), undefined, "the card is gone");
+  assert.equal(t.calls.send.length, 0);
+});
+
+test("yes in words confirms and no cancels; cancelling saves nothing", async () => {
+  const a = scheduling();
+  await a.say("every Friday 5:30pm, send me a summary of the week");
+  await a.say("yes");
+  assert.equal(a.calls.schedule[0].minute, 17 * 60 + 30);
+  const b = scheduling();
+  await b.say("every Friday 5:30pm, send me a summary of the week");
+  await b.press("Cancel");
+  assert.equal(b.calls.schedule.length, 0);
+  assert.match(b.log(), /I did not schedule it/);
+  const c = scheduling();
+  await c.say("every Friday 5:30pm, summarise the week");
+  await c.say("no");
+  assert.equal(c.calls.schedule.length, 0);
+});
+
+test("with no classification chosen nothing is saved and the card stays", async () => {
+  const t = scheduling({ level: "" });
+  await t.say("every Monday 8am, draft the weekly report");
+  await t.press("Confirm");
+  assert.equal(t.calls.schedule.length, 0);
+  assert.ok(t.button("Confirm"), "the card is still there");
+  t.ui.select.value = "synthetic";
+  await t.press("Confirm");
+  assert.equal(t.calls.schedule.length, 1);
+});
+
+test("a missing time or task is asked for, never guessed, and nothing is saved", async () => {
+  const t = scheduling();
+  await t.say("every Monday, draft the weekly report");
+  assert.match(t.log(), /What time\?/);
+  assert.equal(t.button("Confirm"), undefined);
+  await t.say("every Monday 8am");
+  assert.match(t.log(), /What should I do then\?/);
+  assert.equal(t.calls.schedule.length, 0);
+});
+
+test("a save that fails says so and nothing is scheduled", async () => {
+  const t = scheduling({ add: async () => { throw new Error("no"); } });
+  await t.say("every Monday 8am, draft the weekly report");
+  await t.press("Confirm");
+  assert.equal(t.calls.added, 0);
+  assert.match(t.ui.status.textContent, /Nothing was scheduled/);
+});
+
+test("another request typed while the card is open drops it and schedules nothing", async () => {
+  const t = scheduling();
+  await t.say("every Monday 8am, draft the weekly report");
+  await t.say("Summarise the made-up memo");
+  assert.equal(t.calls.schedule.length, 0);
+  assert.equal(t.calls.send.length, 1, "the new line went to chat");
+});
+
+test("on the officer's page the same line is not a schedule", async () => {
+  const t = scheduling({ on: false });
+  await t.say("every Monday 8am, draft the weekly report");
+  assert.equal(t.button("Confirm"), undefined);
+  assert.equal(t.calls.schedule.length, 0);
+});

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Decision 0017 section 5.5 and 5.6: the Google relay and the mail follow-up sync and the calendar sync and the meeting-notes sync are compiled into the prototype build only. A
+# Decision 0017 section 5.5 and 5.6: the Google relay and the mail follow-up sync and the calendar sync and the meeting-notes sync and the scheduled assistant runs (#261) are compiled into the prototype build only. A
 # `no-keychain` build and the officer build must contain none of it. The check builds the shell library each
 # way and searches the compiled library for strings only the relay holds. The prototype build is the positive
 # control: if the strings are missing there, the search proves nothing and the check fails.
@@ -9,8 +9,9 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root/shell/src-tauri"
 lib="$(cargo metadata --format-version 1 --no-deps | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).target_directory')/debug/libcompanion_shell.rlib"
 needles=("tasks.googleapis.com" "gmail.googleapis.com" "companion-address-v1" "prototype.address-hash" "gmail_sync" "items(id,status,summary")
+# The scheduled runs (#261) hold none either, so `no-keychain` (which implies the prototype) has them too.
 # The meeting-notes sync holds no token or key, so a `no-keychain` build has it (made-up data only); the officer build does not.
-officer_only=("notes_sync")
+officer_only=("notes_sync" "assistant_schedules" "schedule_runs")
 
 has() { grep -a -q -F -- "$1" "$lib"; }
 

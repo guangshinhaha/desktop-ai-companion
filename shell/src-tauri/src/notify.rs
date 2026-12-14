@@ -32,6 +32,8 @@ pub struct PlanItem {
     /// An item the officer stopped on purpose (TD 2B). Always `false` from the store in M1, because only
     /// the run rules make one and TD 12 defers them.
     pub quiet: bool,
+    /// An occurrence of a schedule the officer confirmed (#261): the item's rule is `assistant_schedule`.
+    pub scheduled: bool,
 }
 
 /// A span of the day, in minutes after local midnight. `start` greater than `end` runs past midnight.
@@ -77,7 +79,13 @@ const HIDDEN_BODY: &str = "1 thing due";
 /// A time is the officer's when they typed the to-do, scheduled the series or chose the snooze. Anything
 /// else is the assistant's. In M1 every real item is the officer's (the issue's "Decided").
 fn set_by_officer(item: &PlanItem) -> bool {
-    item.owner == Owner::Me && matches!(item.kind, Kind::Todo | Kind::TaskDue)
+    (item.owner == Owner::Me && matches!(item.kind, Kind::Todo | Kind::TaskDue)) || scheduled_run(item)
+}
+
+/// An occurrence of a schedule the officer confirmed (#261): the time is theirs, so quiet hours and the daily
+/// cap on the assistant's own nudges leave it alone.
+fn scheduled_run(item: &PlanItem) -> bool {
+    item.owner == Owner::Assistant && item.scheduled
 }
 
 /// An update (#181) never notifies, however it is dated or snoozed: the feed is read, not chased.
@@ -255,6 +263,9 @@ pub fn plan(items: &[PlanItem], settings: &NotifySettings, zone: &dyn Zone, now:
     let item_body = |i: &PlanItem| {
         if settings.hide_names {
             HIDDEN_BODY.to_string()
+        } else if scheduled_run(i) {
+            // No timer runs it: the officer opens the app, which is what starts it (decision 0023).
+            format!("{}: open to run", i.title.trim())
         } else {
             i.title.trim().to_string()
         }

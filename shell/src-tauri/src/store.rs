@@ -17,12 +17,15 @@ mod ideas;
 mod gmail;
 #[cfg(feature = "prototype")]
 mod calendar;
+#[cfg(feature = "prototype")]
 mod meeting_notes;
 mod items;
 #[cfg(feature = "prototype")]
 mod feed;
 #[cfg(feature = "prototype")]
 mod limits;
+#[cfg(feature = "prototype")]
+mod schedules;
 #[cfg(any(test, feature = "no-keychain"))]
 mod keyfile;
 mod notify;
@@ -315,7 +318,7 @@ pub struct AuditEntry<'a> {
 }
 
 /// The events of TD 7.2, plus the one the store writes for itself. `append_event` accepts nothing else.
-pub const AUDIT_EVENTS: [&str; 17] = [
+pub const AUDIT_EVENTS: [&str; 21] = [
     "run_started",
     "approved",
     "rejected",
@@ -333,6 +336,10 @@ pub const AUDIT_EVENTS: [&str; 17] = [
     "connectors_paused",
     "connectors_resumed",
     "connector_removed",
+    "schedule_set",
+    "schedule_changed",
+    "schedule_run_started",
+    "schedule_run_ended",
 ];
 
 /// A step id as the task schema writes it: `s` and digits (`schema/task.v1.json`). Nothing else is stored.
@@ -407,7 +414,10 @@ impl Store {
         #[cfg(feature = "prototype")]
         store.migrate_gmail()?;
         #[cfg(feature = "prototype")]
+        store.migrate_schedules()?;
+        #[cfg(feature = "prototype")]
         store.migrate_calendar()?;
+        #[cfg(feature = "prototype")]
         store.migrate_meeting_notes()?;
         drop(lock);
         Ok(store)

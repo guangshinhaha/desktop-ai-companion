@@ -613,8 +613,8 @@ fn the_gate_is_the_only_caller_of_the_spend_and_the_mail_host_the_only_caller_of
     let pairs = |v: &[(&str, usize)]| -> Vec<(String, usize)> { v.iter().map(|(f, n)| (f.to_string(), *n)).collect() };
     assert_eq!(
         count(".model_call("),
-        pairs(&[("gmail.rs", 2), ("idea_ask.rs", 1), ("meeting_notes.rs", 1), ("service.rs", 1)]),
-        "the gate is reached from the mail, ideas and notes hosts and the session that asks them"
+        pairs(&[("gmail.rs", 2), ("idea_ask.rs", 1), ("meeting_notes.rs", 1), ("scheduled.rs", 1), ("service.rs", 1)]),
+        "the gate is reached from the mail, ideas and notes hosts, the scheduled run path (#261, decision 0023) and the session that asks them"
     );
     // The one place each host reaches the gate is `self.gate.model_call(`, so a host cannot reach it through another path.
     assert_eq!(count("self.gate.model_call("), pairs(&[("gmail.rs", 1), ("idea_ask.rs", 1), ("meeting_notes.rs", 1)]));

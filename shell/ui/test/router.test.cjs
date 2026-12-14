@@ -273,3 +273,29 @@ test("a run that never started still says it did not run (#148)", async () => {
   assert.equal(ended, "invalid args");
   assert.match(asked, /did not run/);
 });
+
+// ---- scheduled runs (#261) ----
+
+test("every <weekday> <time>, <task> is a schedule to confirm, only where the page asks for it", () => {
+  const on = { schedules: true };
+  const r = R.route("every Monday 8am, draft my weekly report", TASKS, NOW, on);
+  assert.deepEqual([r.path, r.schedule], ["schedule", { weekday: 0, minute: 480, title: "draft my weekly report" }]);
+  assert.deepEqual(R.parseSchedule("Draft the weekly report every Friday at 5:30 pm"), { weekday: 4, minute: 17 * 60 + 30, title: "Draft the weekly report" });
+  assert.deepEqual(R.parseSchedule("every week on Tuesday at 12am: brief me on the inbox"), { weekday: 1, minute: 0, title: "brief me on the inbox" });
+  assert.deepEqual(R.parseSchedule("every Sunday 14:00 summarise the week"), { weekday: 6, minute: 14 * 60, title: "summarise the week" });
+  // The officer's page, and a line with no weekday, never take this path.
+  assert.notEqual(R.route("every Monday 8am, draft my weekly report", TASKS, NOW).path, "schedule");
+  assert.notEqual(R.route("Draft my weekly report", TASKS, NOW, on).path, "schedule");
+  assert.equal(R.parseSchedule("every day at 8am draft it"), null);
+});
+
+test("a schedule with no time or no task says what is missing instead of guessing", () => {
+  assert.deepEqual(R.parseSchedule("every Monday, draft my weekly report"), { weekday: 0, minute: null, title: "draft my weekly report" });
+  assert.deepEqual(R.parseSchedule("every Monday 8am"), { weekday: 0, minute: 480, title: null });
+  // 13am is not a time.
+  assert.equal(R.parseSchedule("every Monday 13am draft it").minute, null);
+});
+
+test("remind me every Monday stays a reminder", () => {
+  assert.equal(R.route("remind me every Monday 8am to send the report", TASKS, NOW, { schedules: true }).path, "todo");
+});

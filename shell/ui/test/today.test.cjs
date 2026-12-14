@@ -32,9 +32,10 @@ class Node {
 const all = (n) => [n, ...n.children.flatMap(all)];
 const tick = () => new Promise((r) => setImmediate(r));
 
-async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify, status, notifySet, main, view: connView, connect, pause, disconnect, taskStart, taskOutput, taskAdd, level, mail, calendar, notes } = {}) {
+async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify, status, notifySet, main, view: connView, connect, pause, disconnect, taskStart, taskOutput, taskAdd, level, mail, calendar, notes, sched } = {}) {
   const box = new Node("section");
-  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], ideaRepeat: [], unmute: [], notifySet: [], scrolled: [], connections: 0, connect: [], pause: [], disconnect: [], start: [], output: [], add: [], mail: [], cal: [], notes: [] };
+  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], ideaRepeat: [], unmute: [], notifySet: [], scrolled: [], connections: 0, connect: [], pause: [], disconnect: [], start: [], output: [], add: [], mail: [], cal: [], notes: [], sched: [] };
+  let schedState = sched || [];
   let connState = connView || { paused: false, connections: [] };
   const settings = notify || { hide_names: false, quiet_from: 1320, quiet_to: 480 };
   const api = {
@@ -65,6 +66,9 @@ async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify
     notesCancel: async (id) => { calls.notes.push(["cancel", id]); },
     pause: async (paused) => { calls.pause.push(paused); if (pause) return pause(paused); connState = { ...connState, paused }; return connState; },
     disconnect: async (id) => { calls.disconnect.push(id); if (disconnect) return disconnect(id); connState = { ...connState, connections: connState.connections.filter((c) => c.id !== id) }; return { deleted: 1, revoked: true }; },
+    schedules: async () => schedState.map((x) => ({ ...x })),
+    schedulePause: async (id, paused) => { calls.sched.push(["pause", id, paused]); if (sched && sched.fail) throw new Error("no"); schedState = schedState.map((x) => (x.id === id ? { ...x, paused } : x)); },
+    scheduleDelete: async (id) => { calls.sched.push(["delete", id]); schedState = schedState.filter((x) => x.id !== id); },
     act: async (id, action, until) => { calls.act.push([id, action, until]); return act ? act(id, action) : { state: { done: "done", snooze: "snoozed", dismiss: "dismissed", accept: "open", undo: "open" }[action] }; },
   };
   const doc = { createElement: (t) => new Node(t) };
@@ -1141,6 +1145,61 @@ test("connect passes the read-mail box, off until it is ticked", async () => {
   box.on.change();
   await press("Connect a personal account");
   assert.equal(t.calls.mailOn, true);
+});
+
+// ---- scheduled assistant runs in Settings (#261) ----
+
+const SCHED = (o = {}) => ({ id: 1, title: "Draft the made-up weekly report", classification: "synthetic", when: "Every Monday at 8am", paused: false, set_by: "officer", set_at: at(2026, 11, 1, 9, 0), next_at: at(2026, 11, 7, 8, 0), last: null, ...o });
+
+test("Settings lists a schedule with when it runs, who set it, and the next run", async () => {
+  const t = await setup([], { main: true, sched: [SCHED()] });
+  await t.view("Settings");
+  assert.ok(t.headings().includes("Scheduled runs"));
+  const text = t.item("Draft the made-up weekly report").textContent;
+  assert.match(text, /Every Monday at 8am/);
+  assert.match(text, /set by you/);
+  assert.match(text, /Next /);
+  assert.deepEqual(t.buttons("Draft the made-up weekly report"), ["Pause", "Delete"]);
+});
+
+test("Pause is one tap and then offers Resume; the list is read again", async () => {
+  const t = await setup([], { main: true, sched: [SCHED()] });
+  await t.view("Settings");
+  await t.press("Draft the made-up weekly report", "Pause");
+  assert.deepEqual(t.calls.sched, [["pause", 1, true]]);
+  assert.deepEqual(t.buttons("Draft the made-up weekly report"), ["Resume", "Delete"]);
+  assert.match(t.item("Draft the made-up weekly report").textContent, /Paused/);
+  await t.press("Draft the made-up weekly report", "Resume");
+  assert.deepEqual(t.calls.sched.at(-1), ["pause", 1, false]);
+});
+
+test("Delete is one tap and the schedule is gone from the list", async () => {
+  const t = await setup([], { main: true, sched: [SCHED()] });
+  await t.view("Settings");
+  await t.press("Draft the made-up weekly report", "Delete");
+  assert.deepEqual(t.calls.sched, [["delete", 1]]);
+  assert.equal(t.item("Draft the made-up weekly report"), undefined);
+  assert.match(t.box.textContent, /Nothing is scheduled/);
+});
+
+test("a run that was late, and one that did not finish, say so", async () => {
+  const t = await setup([], { main: true, sched: [SCHED({ last: { at: at(2026, 11, 2, 8, 0), late: true, outcome: "ready" } }), SCHED({ id: 2, title: "Brief me on the made-up inbox", last: { at: at(2026, 11, 2, 8, 0), late: false, outcome: "failed" } })] });
+  await t.view("Settings");
+  assert.match(t.item("Draft the made-up weekly report").textContent, /draft ready, ran late/);
+  assert.match(t.item("Brief me on the made-up inbox").textContent, /did not finish/);
+});
+
+test("a failed change says so and leaves the list as it was", async () => {
+  const t = await setup([], { main: true, sched: Object.assign([SCHED()], { fail: true }) });
+  await t.view("Settings");
+  await t.press("Draft the made-up weekly report", "Pause");
+  assert.match(t.box.textContent, /Could not change that schedule/);
+});
+
+test("the officer popup draws no schedules and never reads them", async () => {
+  const t = await setup([], { sched: [SCHED()] });
+  await t.view("Settings");
+  assert.ok(!t.headings().includes("Scheduled runs"));
 });
 
 // MARK: model-written idea cards (#183)

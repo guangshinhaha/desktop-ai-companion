@@ -103,6 +103,10 @@
       feedAdd: (url) => invoke("feed_source_add", { url }),
       feedRemove: (id) => invoke("feed_source_remove", { id }),
       open: (id) => invoke("item_open", { id }),
+      // Scheduled assistant runs (#261), the prototype's main window only. The page sends an id, never a time or text.
+      schedules: () => invoke("schedules_list"),
+      schedulePause: (id, paused) => invoke("schedule_pause", { id, paused }),
+      scheduleDelete: (id) => invoke("schedule_delete", { id }),
     };
   }
 
@@ -118,6 +122,7 @@
     // Connections (#173), read only in the prototype's main window: { paused, connections: [...] }, or null.
     let conns = null;
     let connsRead = false;
+    let schedules = null; // scheduled assistant runs (#261), read when Settings shows, main window only
     let connecting = false;
     let confirming = null; // the id whose "Disconnect and delete" is waiting for a second press
     let connectProblem = "";
@@ -173,6 +178,7 @@
       if (view === "settings") {
         await loadNotify();
         await loadConns();
+        await loadSchedules();
       }
       if (view === "feed") await loadFeed();
       if (mine !== reads) return; // a later read is on its way
@@ -198,6 +204,55 @@
       try { notify = await api.notifyGet(); } catch (e) { /* the controls stay as they were */ }
       notifyRead = true;
       try { permission = String((await api.notifyStatus()) || ""); } catch (e) { permission = ""; }
+    }
+
+    async function loadSchedules() {
+      if (!mainWindow() || typeof api.schedules !== "function") return;
+      try { schedules = (await api.schedules()) || []; } catch (e) { /* the list stays as it was */ }
+    }
+
+    /** One tap: pause or resume, or delete. The shell changes it; the list is read again either way. */
+    async function changeSchedule(s, what) {
+      const key = `schedule:${s.id}`;
+      if (busy.has(key)) return;
+      busy.add(key);
+      try {
+        if (what === "delete") await api.scheduleDelete(s.id);
+        else await api.schedulePause(s.id, what === "pause");
+        problem = "";
+      } catch (e) {
+        problem = "Could not change that schedule. The settings show where things stand.";
+      }
+      busy.delete(key);
+      await refresh(true);
+    }
+
+    function scheduleSection() {
+      if (!mainWindow() || schedules === null) return [];
+      const list = el("ul");
+      list.replaceChildren(...schedules.map((s) => {
+        const facts = [s.when, "set by you"];
+        if (s.paused) facts.push("Paused");
+        else if (typeof s.next_at === "number") facts.push(`Next ${D.format(s.next_at, now())}`);
+        if (s.last && typeof s.last.at === "number") {
+          const how = s.last.outcome === "ready" ? "draft ready" : s.last.outcome === "failed" ? "did not finish" : s.last.outcome === "skipped" ? "skipped" : s.last.outcome === "waiting" ? "waiting for your approval" : "running";
+          facts.push(`Last ${D.format(s.last.at, now())}, ${how}${s.last.late ? ", ran late" : ""}`);
+        }
+        const words = el("div", "", { class: "words" });
+        words.replaceChildren(el("p", s.title, { class: "title" }), el("p", facts.join(" · "), { class: "facts" }));
+        const steps = el("div", "", { class: "steps" });
+        steps.replaceChildren(
+          button(s.paused ? "Resume" : "Pause", () => changeSchedule(s, s.paused ? "resume" : "pause"), { "aria-label": `${s.paused ? "Resume" : "Pause"}: ${s.title}` }),
+          button("Delete", () => changeSchedule(s, "delete"), { "aria-label": `Delete: ${s.title}` }),
+        );
+        const li = el("li", "", { "data-state": s.paused ? "paused" : "scheduled" });
+        li.replaceChildren(words, steps);
+        return li;
+      }));
+      return [
+        el("h2", "Scheduled runs"),
+        ...(schedules.length ? [list] : [el("p", "Nothing is scheduled. In chat, say something like: every Monday 8am, draft the weekly report", { class: "empty" })]),
+      ];
     }
 
     async function loadConns() {
@@ -688,7 +743,7 @@
         li.replaceChildren(words, steps);
         return li;
       }));
-      return [...connections(), ...notifications(), el("h2", "Muted reminders"), ...(muted.length ? [list] : [el("p", "Nothing is muted", { class: "empty" })])];
+      return [...connections(), ...notifications(), ...scheduleSection(), el("h2", "Muted reminders"), ...(muted.length ? [list] : [el("p", "Nothing is muted", { class: "empty" })])];
     }
 
     function item(r) {
