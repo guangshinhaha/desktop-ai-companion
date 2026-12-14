@@ -1,4 +1,4 @@
-// A stand-in for the background process, for the shell's tests of the mail follow-up sync (#174). It speaks
+// A stand-in for the background process, for the shell's tests of the mail follow-up sync (#174) and the idea ask (#183). It speaks
 // the same lines as service/src/main.ts (`gmail_sync` in, `ask` lines out, `answer` lines back, then `result`
 // and `done`) but does whatever the test's script says, so a test can make it ask for a model slot and hold it,
 // or hand back a hostile result. The test writes a copy of this file with CFG filled in. Made-up data only.
@@ -19,7 +19,7 @@ const rl = readline.createInterface({ input: process.stdin });
 rl.on("line", (l) => {
   const v = JSON.parse(l);
   log({ in: v });
-  if (v.method === "gmail_sync") {
+  if (v.method === "gmail_sync" || v.method === "ideas") {
     id = v.id;
     run().catch((e) => { log({ crashed: String(e) }); process.exit(1); });
     return;

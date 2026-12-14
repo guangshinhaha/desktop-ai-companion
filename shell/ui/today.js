@@ -73,6 +73,8 @@
       act: (id, action, until) => invoke("item_act", { id, action, until }),
       repeat: (id, every) => invoke("todo_repeat", { id, every }),
       ideaRepeat: (id, every) => invoke("idea_repeat", { id, every }),
+      // The prototype's main window only (#183): one model call over the open to-dos, on the officer's press.
+      ideasAsk: () => invoke("ideas_ask"),
       muted: () => invoke("rules_muted"),
       unmute: (rule, subject) => invoke("rule_unmute", { rule, subject }),
       notifyGet: () => invoke("notify_settings_get"),
@@ -142,6 +144,8 @@
     const drafts = new Map(); // id -> the draft an assistant task made, shown while its row is open
     let newTask = ""; // what is typed in the "give the assistant a task" box, kept across redraws
     const choosing = new Set(); // idea cards showing their schedule step (#182)
+    let asking = false; // a "Look for ideas" press is waiting on the shell (#183)
+    let ideasNote = ""; // what the last press came to, in plain words
     let reads = 0;
 
     /** Only the prototype's main page asks (its body says so); the officer canvas page never shows connections. */
@@ -708,7 +712,9 @@
       else if (state === "proposed" && r.kind === "idea" && r.action === "set_schedule") steps = ideaSteps(r, step);
       else if (state === "proposed") steps = [step("Accept", "accept"), step("Dismiss", "dismiss")];
       else if (state === "snoozed") steps = [step("Done", "done"), step("Dismiss", "dismiss"), step("Undo snooze", "undo")];
-      else steps = state === "expired" ? [] : [step("Undo", "undo")];
+      // An accepted "make it repeat" card has already made its series, so it has no Undo (#311); an expired one has nothing to undo.
+      else if (state === "expired" || (state === "done" && r.kind === "idea" && r.action === "set_schedule")) steps = [];
+      else steps = [step("Undo", "undo")];
       // An assistant task waits for the officer: Start is the only way it runs. Ready and failed ones are final.
       if (!just && r.owner === "assistant" && state === "open") {
         if (r.work === "not_started") steps.unshift(button("Start", () => startTask(r), { "aria-label": `Start: ${r.title}` }));
@@ -851,10 +857,50 @@
       ];
     }
 
+    /** Words for what a "Look for ideas" press came to. No title is in them. */
+    function ideasWords(r) {
+      if (r.waiting && r.waiting.why === "capped") return `Today's background calls are used up, so nothing was sent.${r.waiting.resumes_at ? ` It can look again from ${D.format(r.waiting.resumes_at, now())}.` : ""}`;
+      if (r.waiting) return "Background work is paused, so nothing was sent. Press Resume all in Settings to look for ideas.";
+      if (r.sent === 0) return "Nothing to look through: none of your open to-dos can be made to repeat.";
+      if (r.made > 0) return `Added ${r.made} idea${r.made === 1 ? "" : "s"}. ${r.made === 1 ? "It is" : "They are"} under Proposals.`;
+      return `Looked through ${r.sent} to-do${r.sent === 1 ? "" : "s"}: no new ideas.`;
+    }
+
+    /** One press, one model call, shown only as the cards it adds. The titles sent go nowhere on this page. */
+    async function askIdeas() {
+      if (asking) return;
+      asking = true;
+      ideasNote = "";
+      draw();
+      try {
+        const r = await api.ideasAsk();
+        ideasNote = ideasWords(r || {});
+        problem = "";
+        asking = false;
+        await refresh();
+      } catch (e) {
+        ideasNote = e && typeof e === "object" && typeof e.message === "string" && e.message ? e.message : "Could not look for ideas just now.";
+        asking = false;
+        draw();
+      }
+    }
+
+    function ideasBlock() {
+      if (typeof api.ideasAsk !== "function") return [];
+      const note = asking ? "Looking through your to-dos…" : ideasNote;
+      return [
+        el("h2", "Ideas"),
+        el("p", "Ask the assistant to look through your open to-dos for one worth making a repeat. Each press sends their titles to the model once, and it can only propose.", { class: "facts" }),
+        button(asking ? "Looking…" : "Look for ideas", askIdeas, asking ? { disabled: "", "aria-disabled": "true" } : {}),
+        ...(note ? [el("p", note, { class: "facts", role: "status" })] : []),
+      ];
+    }
+
     function feedView() {
       const body = [];
       body.push(...muted.map(mutedLine));
       body.push(...groups(rows, now()).flatMap(group));
+      body.push(...ideasBlock());
       const cards = rows.filter((r) => r.kind === "update" && (acted.has(r.id) || r.state === "open" || r.state === "proposed")).sort((a, b) => b.id - a.id);
       const list = el("ul");
       list.replaceChildren(...cards.map(updateCard));

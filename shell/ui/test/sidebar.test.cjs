@@ -525,7 +525,7 @@ test("feed: the sidebar has a Feed button between Today and Tasks, and it shows 
   assert.deepEqual(p.pressed(), ["Feed"]);
   assert.equal(p.$("today").hidden, false);
   assert.equal(p.chatPane().hidden, true);
-  assert.deepEqual(p.headings(), ["Overdue", "Due today", "Proposals", "Updates", "Sources"]);
+  assert.deepEqual(p.headings(), ["Overdue", "Due today", "Proposals", "Ideas", "Updates", "Sources"]);
   assert.match(p.$("today").textContent, /A made-up article/);
   assert.equal(p.count("feed_refresh"), 1, "opening it fetched once");
   assert.ok(p.count("feed_get") >= 2, "and read before and after");

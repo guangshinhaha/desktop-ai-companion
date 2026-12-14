@@ -441,6 +441,16 @@ pub(super) fn apply_in(
         if !matches!(from, State::Done | State::Dismissed) {
             return Err(refused("only a done or dismissed item can be undone"));
         }
+        // A "make it repeat" card that was accepted has already made its series. Undo would only reopen the
+        // card and leave the series running, so it is not offered (#311).
+        let made_series: bool = tx.query_row(
+            "SELECT kind = 'idea' AND action = 'set_schedule' FROM items WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        if made_series && from == State::Done {
+            return Err(refused("this idea already made the to-do repeat"));
+        }
         let earlier: String = tx.query_row(
             "SELECT from_state FROM item_events WHERE item = ?1 AND to_state = ?2 AND substr(event, 1, 5) <> 'work_' ORDER BY id DESC LIMIT 1",
             params![id, word],
