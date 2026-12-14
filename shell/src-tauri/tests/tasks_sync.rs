@@ -597,7 +597,7 @@ fn task_text_is_filtered_before_any_model_can_see_it() {
     assert_eq!(tasks::model_text("Confidential", &[]), Err(tasks::Withheld::Marking));
     // The assistant starts only its own tasks: an item from Google is refused, so its text never reaches the model.
     let id = w.item("Lunch again").id;
-    let press = companion_shell::store::UserStart::from_start_button();
+    let press = companion_shell::store::StartedBy::Button;
     assert!(companion_shell::assistant::begin(&mut open_at(&w.dir), id, press, NOW + 99).is_err());
 }
 
