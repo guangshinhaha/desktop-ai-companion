@@ -92,6 +92,11 @@
       tasksSender: (id) => invoke("tasks_sender", { id }),
       tasksRefresh: (id, manual) => invoke("tasks_refresh", { id, manual }),
       edit: (id, title, dueAt) => invoke("item_edit", { id, title, dueAt }),
+      // Google Tasks approvals (#178), the main window only. The page sends a row's id and the officer's answer, never a value to send.
+      tasksChanges: () => invoke("tasks_changes"),
+      tasksDecide: (id, approve) => invoke("tasks_decide", { id, approve }),
+      tasksResolve: (id, mine) => invoke("tasks_resolve", { id, mine }),
+      taskDelete: (item, both) => invoke("task_delete", { item, both }),
       calendarRefresh: (id, manual) => invoke("calendar_refresh", { id, manual }),
       calendarMeetings: () => invoke("calendar_meetings"),
       mailRefresh: (id) => invoke("gmail_refresh", { id }),
@@ -138,6 +143,8 @@
     let tasksOn = false; // the "sync Google Tasks" box beside it (#177)
     const tasksUi = new Map(); // connection id -> { lists, picking, note, problem } for the Google Tasks controls
     const editing = new Map(); // item id -> { title, date } while its edit form is open (#177)
+    const deleting = new Map(); // item id -> { problem } while the "delete in Google too?" ask is open (#178)
+    let gchanges = []; // what waits for the officer before it reaches Google, or before a clash is settled (#178)
     let meetings = null; // [{ start, end, title, related: [{ id, title }] }] for the next two days, or null until read
     let calendarNote = ""; // how the last "Check calendar now" ended, in plain words
     let calendarOpened = false; // the page's own refresh when it opens runs once
@@ -190,6 +197,7 @@
         await loadSchedules();
       }
       if (view === "feed") await loadFeed();
+      if (view === "today" || view === "tasks") await loadChanges();
       if (mine !== reads) return; // a later read is on its way
       rows = read;
       if (mutedRead !== null) muted = mutedRead;
@@ -199,6 +207,12 @@
       if (!keepProblem) problem = "";
       if (read === null) problem = "Could not read your list. Close the canvas and open it again.";
       draw();
+    }
+
+    /** Google Tasks changes that wait for an answer. Only the main window has them; a read that fails keeps what was shown. */
+    async function loadChanges() {
+      if (!mainWindow() || typeof api.tasksChanges !== "function") return;
+      try { gchanges = (await api.tasksChanges()) || []; } catch (e) { /* the cards stay as they were */ }
     }
 
     async function loadMuted() {
@@ -853,6 +867,103 @@
       return [...connections(), ...notifications(), ...scheduleSection(), el("h2", "Muted reminders"), ...(muted.length ? [list] : [el("p", "Nothing is muted", { class: "empty" })])];
     }
 
+    // What waits for the officer's answer (#178). The cards say what would be sent in plain words; a yes sends the
+    // values the shell stored with the row, so the page never names a value, a task or a list.
+    const fieldWord = (field, v) => (field === "done" ? (v ? "done" : "not done") : v === null || v === undefined || v === "" ? "no day" : String(v));
+    const FIELD_NAME = { title: "title", due: "day", done: "completion" };
+
+    function changeText(c) {
+      const d = c.detail || {};
+      if (c.kind === "delete") return "Delete this in Google Tasks. It cannot be brought back from here.";
+      if (c.kind === "create") return `Add this to Google Tasks${d.due ? `, due ${d.due}` : ""}.`;
+      const parts = [];
+      if (typeof d.title === "string") parts.push(`title to “${d.title}”`);
+      if (Object.prototype.hasOwnProperty.call(d, "due")) parts.push(`day to ${fieldWord("due", d.due)}`);
+      if (typeof d.done === "boolean") parts.push(`completion to ${fieldWord("done", d.done)}`);
+      return `A rule or the assistant wants to change ${parts.join(" and ")} in Google Tasks.`;
+    }
+
+    async function answer(c, run) {
+      const key = `change:${c.id}`;
+      if (busy.has(key)) return;
+      busy.add(key);
+      try {
+        await run();
+        problem = "";
+      } catch (e) {
+        problem = e && typeof e.message === "string" && e.message ? e.message : "Could not send that to Google Tasks. It is still waiting.";
+      } finally {
+        busy.delete(key);
+      }
+      await refresh(true);
+    }
+
+    function changeCard(c) {
+      const words = el("div", "", { class: "words" });
+      const steps = el("div", "", { class: "steps" });
+      const label = (what) => `${what}: ${c.title}`;
+      const step = (text, press) => button(text, press, { "aria-label": label(text) });
+      if (c.kind === "conflict") {
+        const d = c.detail || {};
+        const name = FIELD_NAME[c.field] || c.field;
+        words.replaceChildren(
+          el("p", c.title, { class: "title" }),
+          el("p", `The ${name} changed here and in Google Tasks.`, { class: "facts" }),
+          el("p", `Yours: ${fieldWord(c.field, d.mine)}`, { class: "facts", "data-role": "mine" }),
+          el("p", `Google's: ${fieldWord(c.field, d.theirs)}`, { class: "facts", "data-role": "theirs" }),
+        );
+        steps.replaceChildren(step("Keep mine", () => answer(c, () => api.tasksResolve(c.id, true))), step("Keep Google's", () => answer(c, () => api.tasksResolve(c.id, false))));
+      } else {
+        words.replaceChildren(el("p", c.kind === "create" ? (c.detail && c.detail.title) || c.title : c.title, { class: "title" }), el("p", changeText(c), { class: "facts" }));
+        const yes = c.kind === "delete" ? "Delete in Google" : c.kind === "create" ? "Add to Google" : "Send to Google";
+        steps.replaceChildren(step(yes, () => answer(c, () => api.tasksDecide(c.id, true))), step(c.kind === "delete" ? "Keep it" : "Don't send", () => answer(c, () => api.tasksDecide(c.id, false))));
+      }
+      const li = el("li", "", { "data-kind": "google-change", "data-change": c.kind });
+      li.replaceChildren(words, steps);
+      return li;
+    }
+
+    function changesBlock() {
+      if (!mainWindow() || !gchanges.length) return [];
+      const list = el("ul", "", { "data-role": "google-changes" });
+      list.replaceChildren(...gchanges.map(changeCard));
+      return [el("h2", "Waiting for your answer"), el("p", "Nothing here has reached Google Tasks yet.", { class: "facts" }), list];
+    }
+
+    async function deleteItem(r, both) {
+      const key = `delete:${r.id}`;
+      if (busy.has(key)) return;
+      busy.add(key);
+      try {
+        await api.taskDelete(r.id, both);
+        deleting.delete(r.id);
+        problem = "";
+      } catch (e) {
+        const f = deleting.get(r.id);
+        if (f) f.problem = e && typeof e.message === "string" && e.message ? e.message : "Could not delete that. The list shows where things stand.";
+      } finally {
+        busy.delete(key);
+      }
+      await refresh(true);
+    }
+
+    function deleteAsk(r) {
+      const f = deleting.get(r.id);
+      const ask = el("div", "", { class: "setting delete-ask", role: "group", "aria-label": `Delete: ${r.title}` });
+      const steps = el("div", "", { class: "steps" });
+      steps.replaceChildren(
+        button("Delete in both places", () => deleteItem(r, true), { "aria-label": `Delete in both places: ${r.title}` }),
+        button("Delete here only", () => deleteItem(r, false), { "aria-label": `Delete here only: ${r.title}` }),
+        button("Cancel", () => { deleting.delete(r.id); draw(); }, { "aria-label": `Cancel: delete ${r.title}` }),
+      );
+      ask.replaceChildren(
+        el("p", "This to-do is also in Google Tasks. Delete it in both places, or only here?", { class: "ask-text" }),
+        steps,
+        ...(f && f.problem ? [el("p", f.problem, { class: "problem", role: "alert" })] : []),
+      );
+      return ask;
+    }
+
     // Editing a to-do's words or day (#177). The time of day stays as it was; a day alone is 09:00.
     const pad = (n) => String(n).padStart(2, "0");
     const dayText = (t) => { const d = new Date(t * 1000); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
@@ -932,6 +1043,9 @@
       // Only a to-do of yours can be edited, and only while it is open.
       const canEdit = !just && r.kind === "todo" && r.owner === "me" && (state === "open" || state === "snoozed");
       if (canEdit && !editing.has(r.id)) steps.push(button("Edit", () => { editing.set(r.id, { title: r.title, date: r.due_at === null ? "" : dayText(r.due_at) }); draw(); }, { "aria-label": `Edit: ${r.title}` }));
+      // A to-do that is also a Google task can be deleted there too, after a three-way ask (#178).
+      const canDelete = !just && r.google === true && (state === "open" || state === "snoozed");
+      if (canDelete && !deleting.has(r.id)) steps.push(button("Delete…", () => { deleting.set(r.id, {}); draw(); }, { "aria-label": `Delete: ${r.title}` }));
       const controls = el("div", "", { class: "steps" });
       controls.replaceChildren(...steps);
       const li = el("li", "", { "data-state": state });
@@ -943,7 +1057,7 @@
         else if (r.due_at < end) li.setAttribute("data-due", "today");
       }
       if (r.id === focus) li.setAttribute("data-focus", "true");
-      li.replaceChildren(words, controls, ...(canEdit && editing.has(r.id) ? [editForm(r)] : []));
+      li.replaceChildren(words, controls, ...(canEdit && editing.has(r.id) ? [editForm(r)] : []), ...(canDelete && deleting.has(r.id) ? [deleteAsk(r)] : []));
       return li;
     }
 
@@ -1210,6 +1324,7 @@
         body.push(...muted.map(mutedLine));
         const shown = view === "today" ? groups(rows, now()) : sections(rows).filter((s) => s.title !== "Closed" || s.rows.length);
         if (view === "today" && !shown.length) body.push(el("p", EMPTY, { class: "empty" }));
+        body.push(...changesBlock());
         if (view === "today") body.push(...meetingsBlock());
         if (view === "tasks") body.push(taskForm());
         body.push(...shown.flatMap(group));
