@@ -349,7 +349,7 @@ test("scan: every stylesheet, page and script in shell/ui is scanned or excluded
   assert.deepEqual(loose, [], "a file the scan neither covers nor excludes: add it to SCANNED or EXCLUDED on purpose");
   assert.ok(SCANNED.every((f) => fs.existsSync(ui(f))));
   assert.ok(!SCANNED.some((f) => EXCLUDED.some((re) => re.test(f))), "a file cannot be both");
-  assert.deepEqual(MAIN_SCRIPTS, ["dates.js", "router.js", "today.js", "main.js", "orb.js", "panel.js", "chat.js"]);
+  assert.deepEqual(MAIN_SCRIPTS, ["dates.js", "router.js", "dashboard.js", "today.js", "main.js", "orb.js", "panel.js", "chat.js"]);
 });
 
 test("scan: quick.html links tokens.css before quick.css, and not style.css or main.css", () => {

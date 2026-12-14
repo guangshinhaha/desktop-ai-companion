@@ -19,7 +19,7 @@ const rl = readline.createInterface({ input: process.stdin });
 rl.on("line", (l) => {
   const v = JSON.parse(l);
   log({ in: v });
-  if (v.method === "gmail_sync" || v.method === "ideas") {
+  if (v.method === "gmail_sync" || v.method === "ideas" || v.method === "dashboard") {
     id = v.id;
     run().catch((e) => { log({ crashed: String(e) }); process.exit(1); });
     return;

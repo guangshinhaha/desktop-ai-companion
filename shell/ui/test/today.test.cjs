@@ -1661,3 +1661,123 @@ test("gtasks: the calls use the names Rust takes", async () => {
   const rust = fs.readFileSync(path.join(__dirname, "..", "..", "src-tauri", "src", "lib.rs"), "utf8");
   for (const sig of ["async fn tasks_changes()", "async fn tasks_decide(id: i64, approve: bool)", "async fn tasks_resolve(id: i64, mine: bool)", "async fn task_delete(item: i64, both: bool)"]) assert.ok(rust.includes(sig), sig);
 });
+
+// ---- dashboards (#184): one model call per press with the officer's words; saved views draw with no model
+
+/** A Feed page whose backend can make and show views. */
+async function viewsSetup({ ask, saved = [], show, remove } = {}) {
+  const box = new Node("section");
+  const calls = { ask: [], list: 0, show: [], remove: [] };
+  let list = saved;
+  const api = {
+    expand() {}, list: async () => [], muted: async () => [],
+    notifyGet: async () => ({ hide_names: false, quiet_from: null, quiet_to: null }), notifyStatus: async () => "on",
+    act: async () => ({ state: "done" }),
+    feedGet: async () => ({ sources: [], today: 0, limit: 5, excerpts: {} }), feedRefresh: async () => ({ fetched: 0 }),
+    dashboardAsk: async (request) => { calls.ask.push(request); return ask ? ask(request) : { status: "done", saved: 1, rejected: false, waiting: null }; },
+    dashboardsList: async () => { calls.list += 1; return list; },
+    dashboardShow: async (id) => { calls.show.push(id); return show ? show(id) : { title: "A made-up view", widgets: [{ kind: "count", from: "items", where: { state: "open" }, n: 3 }] }; },
+    dashboardDelete: async (id) => { calls.remove.push(id); list = list.filter((v) => v.id !== id); if (remove) return remove(id); return true; },
+  };
+  const today = T.createToday({ createElement: (t) => new Node(t) }, api, { root: box, now: () => NOW, onView: () => {} });
+  await tick();
+  today.show("feed");
+  await tick(); await tick(); await tick();
+  const nodes = () => all(box);
+  const field = () => nodes().find((n) => n.tag === "input" && n.attrs["aria-label"] === "Describe a view of your items");
+  const press = async (where, label) => { const b = all(where).find((x) => x.tag === "button" && x.textContent === label); assert.ok(b, label); b.click(); await tick(); await tick(); await tick(); };
+  const type = (text) => { field().value = text; };
+  return { box, nodes, press, calls, field, type, today, setList: (l) => { list = l; } };
+}
+
+const SAVED = [{ id: 7, title: "What is overdue", created_at: at(2026, 11, 2, 9, 0) }];
+
+test("views: the block is absent on a page whose backend cannot ask", async () => {
+  const f = await feedSetup([update("news")], {});
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  assert.ok(!f.headings().includes("Views"));
+});
+
+test("views: a press sends the typed words once, shows what came back in words and reads the list again", async () => {
+  const g = await viewsSetup({ saved: [] });
+  assert.ok(g.nodes().some((n) => n.tag === "h2" && n.textContent === "Views"));
+  g.type("what is overdue this week");
+  const before = g.calls.list;
+  await g.press(g.box, "Make a view");
+  assert.deepEqual(g.calls.ask, ["what is overdue this week"]);
+  assert.match(g.box.textContent, /Saved the view\. Press Show to see it\./);
+  assert.ok(g.calls.list > before, "the saved list is read again");
+  assert.equal(g.field().value, "", "a request that was saved is cleared");
+});
+
+test("views: an empty request makes no call, and a second press while waiting makes no second call", async () => {
+  const g = await viewsSetup();
+  await g.press(g.box, "Make a view");
+  assert.equal(g.calls.ask.length, 0);
+  assert.match(g.box.textContent, /Describe the view you want first\./);
+  let release;
+  const h = await viewsSetup({ ask: () => new Promise((r) => { release = () => r({ saved: 1, rejected: false, waiting: null }); }) });
+  h.type("what is overdue");
+  await h.press(h.box, "Make a view");
+  const b = all(h.box).find((n) => n.tag === "button" && n.textContent === "Making…");
+  assert.ok(b && b.attrs.disabled !== undefined);
+  b.click();
+  await tick();
+  assert.equal(h.calls.ask.length, 1);
+  release();
+  await tick(); await tick(); await tick();
+  assert.equal(h.calls.ask.length, 1);
+});
+
+test("views: every outcome is plain words, and none repeats the request", async () => {
+  const words = async (answer) => {
+    const g = await viewsSetup({ ask: async () => answer });
+    g.type("SECRET-REQUEST show me things");
+    await g.press(g.box, "Make a view");
+    const text = g.box.textContent;
+    assert.ok(!text.includes("SECRET"), "the request is not in the words on the page");
+    return text;
+  };
+  assert.match(await words({ saved: null, rejected: true, waiting: null }), /not a view this app can draw, so nothing was saved/);
+  assert.match(await words({ saved: null, rejected: false, waiting: { why: "stopped", resumes_at: null } }), /paused, so nothing was sent/);
+  assert.match(await words({ saved: null, rejected: false, waiting: { why: "capped", resumes_at: at(2026, 11, 4, 0, 0) } }), /used up, so nothing was sent/);
+  const failed = await viewsSetup({ ask: async () => { throw { kind: "request", message: "Describe the view in one short line of plain words." }; } });
+  failed.type("x");
+  await failed.press(failed.box, "Make a view");
+  assert.match(failed.box.textContent, /Describe the view in one short line of plain words\./);
+});
+
+test("views: Show draws a saved view from the shell with no model call, as often as it is pressed; Delete forgets it", async () => {
+  const g = await viewsSetup({ saved: SAVED, show: async () => ({ title: "What is overdue", widgets: [
+    { kind: "count", from: "items", where: { state: "open", overdue: true }, n: 2 },
+    { kind: "list", from: "items", where: { state: "open" }, rows: [{ title: "<b>Made-up</b> to-do", state: "open", at: at(2026, 11, 1, 9, 0) }] },
+    { kind: "table", from: "items", group_by: "kind", rows: [{ label: "follow_up", n: 4 }] },
+  ] }) });
+  assert.match(g.box.textContent, /What is overdue/);
+  for (let i = 0; i < 3; i++) await g.press(g.box, "Show");
+  assert.deepEqual(g.calls.show, [7, 7, 7]);
+  assert.equal(g.calls.ask.length, 0, "showing a saved view never asks the model");
+  const text = g.box.textContent;
+  assert.ok(text.includes("<b>Made-up</b> to-do"), "markup in a title is text");
+  assert.ok(text.includes("follow up") && text.includes("Items · open · overdue"));
+  await g.press(g.box, "Delete");
+  assert.deepEqual(g.calls.remove, [7]);
+  assert.ok(!all(g.box).some((n) => n.tag === "li" && n.attrs["data-role"] === "saved-view"));
+  assert.equal(g.calls.ask.length, 0);
+});
+
+test("views: a view the shell cannot draw says so in words", async () => {
+  const g = await viewsSetup({ saved: SAVED, show: async () => { throw { kind: "unreadable", message: "That view cannot be drawn. Delete it and ask again." }; } });
+  await g.press(g.box, "Show");
+  assert.match(g.box.textContent, /That view cannot be drawn\. Delete it and ask again\./);
+});
+
+test("views: only the button's handler calls dashboardAsk, and no other page does", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "today.js"), "utf8");
+  assert.equal(src.split("\n").filter((l) => /api\.dashboardAsk\(/.test(l)).length, 1);
+  for (const f of ["chat.js", "main.js", "panel.js", "dashboard.js", "canvas.js", "quick.js"]) assert.ok(!/dashboardAsk|dashboard_ask/.test(fs.readFileSync(path.join(__dirname, "..", f), "utf8")), f);
+  // The drawing file asks nothing, fetches nothing and builds no markup.
+  const draw = fs.readFileSync(path.join(__dirname, "..", "dashboard.js"), "utf8");
+  for (const bad of ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "Function(", "fetch(", "invoke", "XMLHttpRequest", "createContextualFragment", "DOMParser"]) assert.ok(!draw.includes(bad), bad);
+});

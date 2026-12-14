@@ -5,6 +5,7 @@
   "use strict";
 
   const D = typeof module !== "undefined" && module.exports ? require("./dates.js") : root.CompanionDates;
+  const V = typeof module !== "undefined" && module.exports ? require("./dashboard.js") : root.CompanionDashboard;
 
   const EMPTY = 'Nothing due today. Type "remind me Friday to …" to add one.';
   const WORK = { not_started: "Not started", working: "Working", waiting_approval: "Waiting for your approval", ready: "Ready", failed: "Failed" };
@@ -75,6 +76,11 @@
       ideaRepeat: (id, every) => invoke("idea_repeat", { id, every }),
       // The prototype's main window only (#183): one model call over the open to-dos, on the officer's press.
       ideasAsk: () => invoke("ideas_ask"),
+      // The prototype's main window only (#184): one model call with the officer's words; saved views draw from local data.
+      dashboardAsk: (request) => invoke("dashboard_ask", { request }),
+      dashboardsList: () => invoke("dashboards_list"),
+      dashboardShow: (id) => invoke("dashboard_show", { id }),
+      dashboardDelete: (id) => invoke("dashboard_delete", { id }),
       muted: () => invoke("rules_muted"),
       unmute: (rule, subject) => invoke("rule_unmute", { rule, subject }),
       notifyGet: () => invoke("notify_settings_get"),
@@ -167,6 +173,11 @@
     const choosing = new Set(); // idea cards showing their schedule step (#182)
     let asking = false; // a "Look for ideas" press is waiting on the shell (#183)
     let ideasNote = ""; // what the last press came to, in plain words
+    let views = null; // the saved dashboard views, read while the Feed shows (#184)
+    let making = false; // a "Make a view" press is waiting on the shell
+    let viewNote = ""; // what the last press came to, in plain words
+    let viewField = null; // the typed request, kept across redraws
+    let shown = null; // { id, data } the saved view being shown, drawn from local data
     let reads = 0;
 
     /** Only the prototype's main page asks (its body says so); the officer canvas page never shows connections. */
@@ -196,7 +207,10 @@
         await loadConns();
         await loadSchedules();
       }
-      if (view === "feed") await loadFeed();
+      if (view === "feed") {
+        await loadFeed();
+        await loadViews();
+      }
       if (view === "today" || view === "tasks") await loadChanges();
       if (mine !== reads) return; // a later read is on its way
       rows = read;
@@ -221,6 +235,11 @@
 
     async function loadFeed() {
       try { feed = await api.feedGet(); } catch (e) { /* the Feed shows what it last had */ }
+    }
+
+    async function loadViews() {
+      if (typeof api.dashboardsList !== "function") return;
+      try { views = (await api.dashboardsList()) || []; } catch (e) { /* the list stays as it was */ }
     }
 
     async function loadNotify() {
@@ -1218,11 +1237,100 @@
       ];
     }
 
+    /** Words for what a "Make a view" press came to. The request is not in them. */
+    function viewWords(r) {
+      if (r.waiting && r.waiting.why === "capped") return `Today's background calls are used up, so nothing was sent.${r.waiting.resumes_at ? ` It can try again from ${D.format(r.waiting.resumes_at, now())}.` : ""}`;
+      if (r.waiting) return "Background work is paused, so nothing was sent. Press Resume all in Settings to make a view.";
+      if (r.rejected) return "The model's answer was not a view this app can draw, so nothing was saved. Try saying it another way.";
+      return "Saved the view. Press Show to see it.";
+    }
+
+    /** One press, one model call, sent only your words. A reply that is not a view of known parts is dropped. */
+    async function makeView() {
+      if (making) return;
+      const request = viewField && typeof viewField.value === "string" ? viewField.value.trim() : "";
+      if (!request) {
+        viewNote = "Describe the view you want first.";
+        draw();
+        return;
+      }
+      making = true;
+      viewNote = "";
+      draw();
+      try {
+        const r = await api.dashboardAsk(request);
+        viewNote = viewWords(r || {});
+        if (r && r.saved) viewField.value = "";
+        making = false;
+        await loadViews();
+        draw();
+      } catch (e) {
+        viewNote = e && typeof e === "object" && typeof e.message === "string" && e.message ? e.message : "Could not make a view just now.";
+        making = false;
+        draw();
+      }
+    }
+
+    /** Shows a saved view: drawn by the shell from local data, so no model is asked. */
+    async function showView(v) {
+      try {
+        shown = { id: v.id, data: await api.dashboardShow(v.id) };
+        viewNote = "";
+      } catch (e) {
+        shown = null;
+        viewNote = e && typeof e === "object" && typeof e.message === "string" && e.message ? e.message : "Could not draw that view.";
+      }
+      draw();
+    }
+
+    async function forgetView(v) {
+      try {
+        await api.dashboardDelete(v.id);
+        if (shown && shown.id === v.id) shown = null;
+        viewNote = "";
+      } catch (e) {
+        viewNote = "Could not delete that view.";
+      }
+      await loadViews();
+      draw();
+    }
+
+    function viewsBlock() {
+      if (typeof api.dashboardAsk !== "function") return [];
+      const field = el("input", "", { type: "text", placeholder: "What should the view show?", "aria-label": "Describe a view of your items", maxlength: "300", autocomplete: "off", spellcheck: "false" });
+      if (viewField && typeof viewField.value === "string") field.value = viewField.value;
+      viewField = field;
+      field.addEventListener("keydown", (e) => { if (e && e.key === "Enter") makeView(); });
+      const form = el("div", "", { class: "source-add" });
+      form.replaceChildren(field, button(making ? "Making…" : "Make a view", makeView, making ? { disabled: "", "aria-disabled": "true" } : {}));
+      const list = el("ul");
+      list.replaceChildren(
+        ...(views || []).map((v) => {
+          const words = el("div", "", { class: "words" });
+          words.replaceChildren(el("p", v.title, { class: "title" }), el("p", `Saved ${D.format(v.created_at, now())}`, { class: "facts" }));
+          const steps = el("div", "", { class: "steps" });
+          steps.replaceChildren(button("Show", () => showView(v), { "aria-label": `Show: ${v.title}` }), button("Delete", () => forgetView(v), { "aria-label": `Delete: ${v.title}` }));
+          const li = el("li", "", { "data-role": "saved-view" });
+          li.replaceChildren(words, steps);
+          return li;
+        }),
+      );
+      return [
+        el("h2", "Views"),
+        el("p", "Say what you want to see. Each press sends only your words to the model once, and it can only describe a view from a fixed set of parts. Your items are never sent. A saved view is drawn from this device with no model.", { class: "facts" }),
+        form,
+        ...(making ? [el("p", "Making your view…", { class: "facts", role: "status" })] : viewNote ? [el("p", viewNote, { class: "facts", role: "status" })] : []),
+        ...(views && views.length ? [list] : []),
+        ...(shown && shown.data ? [V.view(doc, shown.data, (t) => D.format(t, now()))] : []),
+      ];
+    }
+
     function feedView() {
       const body = [];
       body.push(...muted.map(mutedLine));
       body.push(...groups(rows, now()).flatMap(group));
       body.push(...ideasBlock());
+      body.push(...viewsBlock());
       const cards = rows.filter((r) => r.kind === "update" && (acted.has(r.id) || r.state === "open" || r.state === "proposed")).sort((a, b) => b.id - a.id);
       const list = el("ul");
       list.replaceChildren(...cards.map(updateCard));

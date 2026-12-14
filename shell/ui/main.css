@@ -189,5 +189,13 @@ canvas[data-orb="20"] { width: 20px; height: 20px; }
 #today .source-add { display: flex; gap: var(--gap-s); align-items: center; padding: var(--gap-xs) 0; }
 #today .source-add input { flex: 1; min-width: 0; }
 #today .empty[role="status"] { margin-top: var(--gap-s); }
+#today [data-role="view"] { margin-top: var(--gap-m); display: flex; flex-direction: column; gap: var(--gap-m); }
+#today [data-role="view"] > .title { font-size: var(--size-heading); }
+#today [data-widget] { display: flex; flex-direction: column; gap: var(--gap-s); }
+#today [data-widget] .count { font-size: var(--size-title); font-weight: var(--weight-strong); font-variant-numeric: tabular-nums; }
+#today [data-widget] li { padding: var(--gap-s) var(--gap-m); }
+#today [data-widget="table"] li { justify-content: space-between; align-items: baseline; }
+#today [data-widget="table"] li .facts { margin-top: 0; }
+#today [data-role="view"] { margin-top: var(--gap-xl); }
 #log .card[data-discuss] { align-self: stretch; }
 #log .card[data-discuss] p { flex: 1; min-width: 0; margin: 0; padding: 0 var(--gap-s); background: none; box-shadow: none; max-width: none; }
