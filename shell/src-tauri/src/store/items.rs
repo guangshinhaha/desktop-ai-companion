@@ -174,16 +174,65 @@ pub fn next_work(from: Work, to: Work) -> bool {
     )
 }
 
-/// The officer pressing Start. It is the only way into `working`: [`Store::start_work`] takes one, and
-/// nothing builds one except the Start command in `lib.rs` (a test reads the source to check that). A rule,
-/// a notification, a sync, an accepted proposal, a launch or a wake has none to give.
+/// A confirmed schedule's turn to run, minted by the store when it inserts the run's row (#261). Its fields are
+/// private and only `store/schedules.rs` builds one, so a `Claim` exists only for an occurrence of a schedule the
+/// officer confirmed, that has not run, and that nobody else claimed first. It is not `Clone`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Claim {
+    pub(super) schedule: i64,
+    pub(super) occurrence: i64,
+    pub(super) item: i64,
+    pub(super) late: bool,
+}
+
+impl Claim {
+    pub fn schedule(&self) -> i64 {
+        self.schedule
+    }
+
+    pub fn occurrence(&self) -> i64 {
+        self.occurrence
+    }
+
+    pub fn item(&self) -> i64 {
+        self.item
+    }
+
+    pub fn late(&self) -> bool {
+        self.late
+    }
+}
+
+/// What started a task. Both count as the officer starting it (decision 0022 for the button, decision 0023 for a
+/// schedule the officer confirmed). Naming it takes the officer's button or a [`Claim`].
+#[derive(Debug, Clone, Copy)]
+pub enum StartedBy<'a> {
+    Button,
+    Schedule(&'a Claim),
+}
+
+#[derive(Debug, Clone, Copy)]
+enum How {
+    Button,
+    Schedule { late: bool },
+}
+
+/// The officer starting a task: pressing Start, or a schedule they confirmed coming due. It is the only way into
+/// `working`: [`Store::start_work`] takes one, and [`UserStart::confirmed`] is called in one place, the
+/// `assistant::begin` function both paths go through (a test reads the source to check that, and that
+/// `StartedBy::Button` is named in one place too, the Start command). This is a text check, not a seal: it
+/// catches a plain second call. A rule, a notification, a sync, an accepted proposal, a launch or a wake has no
+/// `Claim` and no button to give.
 #[derive(Debug)]
-pub struct UserStart(());
+pub struct UserStart(How);
 
 impl UserStart {
-    /// Called only by the Start command, which is the officer's button press.
-    pub fn from_start_button() -> UserStart {
-        UserStart(())
+    /// Called only by `assistant::begin`.
+    pub fn confirmed(by: StartedBy<'_>) -> UserStart {
+        UserStart(match by {
+            StartedBy::Button => How::Button,
+            StartedBy::Schedule(c) => How::Schedule { late: c.late },
+        })
     }
 }
 
@@ -440,6 +489,16 @@ pub(super) fn apply_in(
         }
         if !matches!(from, State::Done | State::Dismissed) {
             return Err(refused("only a done or dismissed item can be undone"));
+        }
+        // A "make it repeat" card that was accepted has already made its series. Undo would only reopen the
+        // card and leave the series running, so it is not offered (#311).
+        let made_series: bool = tx.query_row(
+            "SELECT kind = 'idea' AND action = 'set_schedule' FROM items WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        if made_series && from == State::Done {
+            return Err(refused("this idea already made the to-do repeat"));
         }
         let earlier: String = tx.query_row(
             "SELECT from_state FROM item_events WHERE item = ?1 AND to_state = ?2 AND substr(event, 1, 5) <> 'work_' ORDER BY id DESC LIMIT 1",
@@ -736,13 +795,21 @@ impl Store {
 
     /// The officer presses Start on an open assistant task that has not started (#171). The token is the
     /// officer's press, so no other caller can reach `working`. Records `started` with `via = shell`.
-    pub fn start_work(&mut self, id: i64, _press: UserStart, now: i64) -> Result<()> {
+    pub fn start_work(&mut self, id: i64, press: UserStart, now: i64) -> Result<()> {
         let tx = self.write_tx()?;
-        let (state, _) = work_of(&tx, id)?;
-        if state != State::Open {
-            return Err(refused("only an open task can be started"));
+        let (state, work) = work_of(&tx, id)?;
+        // Only a task that has not started: a task waiting for an approval is answered by the officer, never by a
+        // press or a schedule starting it again.
+        if state != State::Open || work != Work::NotStarted {
+            return Err(refused("only an open task that has not started can be started"));
         }
-        move_work(&tx, id, Work::Working, "work_started", Via::Shell, None, now)?;
+        // A scheduled start is recorded as the rule's, with the reason, so the history shows who started it.
+        let (via, reason) = match press.0 {
+            How::Button => (Via::Shell, None),
+            How::Schedule { late: false } => (Via::Rule, Some("scheduled")),
+            How::Schedule { late: true } => (Via::Rule, Some("scheduled, ran late")),
+        };
+        move_work(&tx, id, Work::Working, "work_started", via, reason, now)?;
         tx.commit()?;
         Ok(())
     }

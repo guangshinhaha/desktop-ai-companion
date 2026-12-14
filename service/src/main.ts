@@ -12,6 +12,7 @@ import { directChat } from "./chat-adapter.ts";
 import { decodeLine, FramingError, LineSplitter } from "./framing.ts";
 import { replyParts } from "./turn.ts";
 import { readParams, runGmailSync, SYSTEM_PROMPT, type Io } from "./gmail.ts";
+import { mockIdeasRoute, readParams as readIdeaParams, runIdeas, type Io as IdeasIo } from "./ideas.ts";
 import { readParams as readNotesParams, runNotesSync, SYSTEM_PROMPT as NOTES_PROMPT, type Io as NotesIo } from "./notes.ts";
 
 const DEFAULT_IDLE_MS = 300_000;
@@ -30,7 +31,7 @@ function idleMs(argv: string[]): number {
 }
 
 const config = loadConfig({ route: { kind: "mock" }, accept: ["personal", "synthetic"], models: ["mock"] });
-const adapter = createModelAdapter(config, mockRoute());
+const adapter = createModelAdapter(config, mockIdeasRoute(mockRoute()));
 const chatAdapter = directChat(adapter); // chat reaches the route only through this
 
 const logEvent = (e: LogEvent) => process.stderr.write(JSON.stringify(e) + "\n");
@@ -142,32 +143,49 @@ async function collect(stream: AsyncIterable<string>): Promise<string> {
   return out;
 }
 
+/** One gated model call for the request `id`: the shell is asked first, and says afterwards whether the reply may be used. */
+function slotFor(id: number): Io["slot"] {
+  return async (fn) => {
+    pendingStop = false;
+    const b = await ask(id, { model: "begin" });
+    if (!b || b.go !== true) {
+      const why = typeof b?.refused === "string" ? b.refused : "stopped";
+      return { refused: why, resumes_at: typeof b?.resumes_at === "number" ? b.resumes_at : null };
+    }
+    const ac = new AbortController();
+    stopNow = () => ac.abort();
+    if (pendingStop) ac.abort();
+    let value: string | null = null;
+    try { value = await fn(ac.signal); } catch { value = null; }
+    stopNow = undefined;
+    const e = await ask(id, { model: "end" });
+    // A reply the shell did not keep is dropped here and never read.
+    return e?.kept === true ? { kept: true, value } : { refused: "stopped" };
+  };
+}
+
+/** The one background model call: no tools, the same fixed classification, system text and data kept apart. Mail and ideas both use it. */
+function completeNoTools(system: string, text: string, signal: AbortSignal): Promise<string> {
+  return collect(adapter.chat({ classification: "personal", messages: [{ role: "system", content: system }, { role: "user", content: text }] }, signal));
+}
+
 function gmailIo(id: number, prompt: string = SYSTEM_PROMPT): Io & NotesIo {
   return {
     async ask(line) {
       const a = await ask(id, { line });
       return a && "reply" in a ? a.reply : { ok: false, error: "timeout" };
     },
-    async slot(fn) {
-      pendingStop = false;
-      const b = await ask(id, { model: "begin" });
-      if (!b || b.go !== true) {
-        const why = typeof b?.refused === "string" ? b.refused : "stopped";
-        return { refused: why, resumes_at: typeof b?.resumes_at === "number" ? b.resumes_at : null };
-      }
-      const ac = new AbortController();
-      stopNow = () => ac.abort();
-      if (pendingStop) ac.abort();
-      let value: string | null = null;
-      try { value = await fn(ac.signal); } catch { value = null; }
-      stopNow = undefined;
-      const e = await ask(id, { model: "end" });
-      // A reply the shell did not keep is dropped here and never read.
-      return e?.kept === true ? { kept: true, value } : { refused: "stopped" };
-    },
+    slot: slotFor(id),
     complete(text, signal) {
-      return collect(adapter.chat({ classification: "personal", messages: [{ role: "system", content: prompt }, { role: "user", content: text }] }, signal));
+      return completeNoTools(prompt, text, signal);
     },
+  };
+}
+
+function ideasIo(id: number): IdeasIo {
+  return {
+    slot: slotFor(id),
+    complete: completeNoTools,
   };
 }
 
@@ -182,6 +200,29 @@ async function handleGmail(id: number, params: unknown): Promise<void> {
       return;
     }
     const result = await runGmailSync(p, gmailIo(id));
+    ev.messages = result.counts.model_calls;
+    await send({ id, result });
+    await send({ id, done: true });
+  } catch {
+    ev.outcome = "route_error"; ev.status = 500;
+    await send({ id, error: { kind: "route_failed" } });
+  } finally {
+    ev.ms = Date.now() - t0;
+    try { logEvent(ev); } catch { /* a broken log sink must not fail the request */ }
+  }
+}
+
+async function handleIdeas(id: number, params: unknown): Promise<void> {
+  const t0 = Date.now();
+  const ev: LogEvent = { route: adapter.routeName, classification: "personal", model: config.models[0]!, outcome: "ok", status: 200, messages: 0, requestBytes: 0, replyBytes: 0, ms: 0 };
+  try {
+    const p = readIdeaParams(params);
+    if (!p) {
+      ev.outcome = "bad_request"; ev.status = 400;
+      await send({ id, error: { kind: "bad_request" } });
+      return;
+    }
+    const result = await runIdeas(p, ideasIo(id));
     ev.messages = result.counts.model_calls;
     await send({ id, result });
     await send({ id, done: true });
@@ -226,13 +267,14 @@ const arm = () => {
 arm();
 
 /** What a line is: an answer or stop for the running request, a gmail_sync request, or anything else. */
-function classify(line: Buffer): { kind: "answer"; seq: number; body: Record<string, unknown> } | { kind: "stop" } | { kind: "gmail"; id: number; params: unknown } | { kind: "notes"; id: number; params: unknown } | { kind: "other" } {
+function classify(line: Buffer): { kind: "answer"; seq: number; body: Record<string, unknown> } | { kind: "stop" } | { kind: "gmail"; id: number; params: unknown } | { kind: "notes"; id: number; params: unknown } | { kind: "ideas"; id: number; params: unknown } | { kind: "other" } {
   let body: unknown;
   try { body = parseBody(decodeLine(line)); } catch { return { kind: "other" }; }
   if (!isObject(body)) return { kind: "other" };
   if (body.method === undefined && Number.isSafeInteger(body.answer)) return { kind: "answer", seq: body.answer as number, body };
   if (body.method === undefined && body.id === undefined && body.stop === true && Object.keys(body).length === 1) return { kind: "stop" };
   if (body.method === "gmail_sync" && Number.isSafeInteger(body.id)) return { kind: "gmail", id: body.id as number, params: body.params };
+  if (body.method === "ideas" && Number.isSafeInteger(body.id)) return { kind: "ideas", id: body.id as number, params: body.params };
   if (body.method === "notes_sync" && Number.isSafeInteger(body.id)) return { kind: "notes", id: body.id as number, params: body.params };
   return { kind: "other" };
 }
@@ -259,12 +301,10 @@ for await (const chunk of process.stdin) {
     } else if (running) {
       // One request at a time.
       await fatal(null);
-    } else if (c.kind === "gmail") {
+    } else if (c.kind === "gmail" || c.kind === "ideas" || c.kind === "notes") {
       running = true;
-      inflight = handleGmail(c.id, c.params).finally(() => { running = false; inflight = undefined; arm(); });
-    } else if (c.kind === "notes") {
-      running = true;
-      inflight = handleNotes(c.id, c.params).finally(() => { running = false; inflight = undefined; arm(); });
+      const handler = c.kind === "gmail" ? handleGmail : c.kind === "ideas" ? handleIdeas : handleNotes;
+      inflight = handler(c.id, c.params).finally(() => { running = false; inflight = undefined; arm(); });
     } else {
       await handle(line);
     }

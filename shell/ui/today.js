@@ -73,6 +73,8 @@
       act: (id, action, until) => invoke("item_act", { id, action, until }),
       repeat: (id, every) => invoke("todo_repeat", { id, every }),
       ideaRepeat: (id, every) => invoke("idea_repeat", { id, every }),
+      // The prototype's main window only (#183): one model call over the open to-dos, on the officer's press.
+      ideasAsk: () => invoke("ideas_ask"),
       muted: () => invoke("rules_muted"),
       unmute: (rule, subject) => invoke("rule_unmute", { rule, subject }),
       notifyGet: () => invoke("notify_settings_get"),
@@ -107,6 +109,10 @@
       feedAdd: (url) => invoke("feed_source_add", { url }),
       feedRemove: (id) => invoke("feed_source_remove", { id }),
       open: (id) => invoke("item_open", { id }),
+      // Scheduled assistant runs (#261), the prototype's main window only. The page sends an id, never a time or text.
+      schedules: () => invoke("schedules_list"),
+      schedulePause: (id, paused) => invoke("schedule_pause", { id, paused }),
+      scheduleDelete: (id) => invoke("schedule_delete", { id }),
     };
   }
 
@@ -122,6 +128,7 @@
     // Connections (#173), read only in the prototype's main window: { paused, connections: [...] }, or null.
     let conns = null;
     let connsRead = false;
+    let schedules = null; // scheduled assistant runs (#261), read when Settings shows, main window only
     let connecting = false;
     let confirming = null; // the id whose "Disconnect and delete" is waiting for a second press
     let connectProblem = "";
@@ -151,6 +158,8 @@
     const drafts = new Map(); // id -> the draft an assistant task made, shown while its row is open
     let newTask = ""; // what is typed in the "give the assistant a task" box, kept across redraws
     const choosing = new Set(); // idea cards showing their schedule step (#182)
+    let asking = false; // a "Look for ideas" press is waiting on the shell (#183)
+    let ideasNote = ""; // what the last press came to, in plain words
     let reads = 0;
 
     /** Only the prototype's main page asks (its body says so); the officer canvas page never shows connections. */
@@ -178,6 +187,7 @@
       if (view === "settings") {
         await loadNotify();
         await loadConns();
+        await loadSchedules();
       }
       if (view === "feed") await loadFeed();
       if (mine !== reads) return; // a later read is on its way
@@ -203,6 +213,55 @@
       try { notify = await api.notifyGet(); } catch (e) { /* the controls stay as they were */ }
       notifyRead = true;
       try { permission = String((await api.notifyStatus()) || ""); } catch (e) { permission = ""; }
+    }
+
+    async function loadSchedules() {
+      if (!mainWindow() || typeof api.schedules !== "function") return;
+      try { schedules = (await api.schedules()) || []; } catch (e) { /* the list stays as it was */ }
+    }
+
+    /** One tap: pause or resume, or delete. The shell changes it; the list is read again either way. */
+    async function changeSchedule(s, what) {
+      const key = `schedule:${s.id}`;
+      if (busy.has(key)) return;
+      busy.add(key);
+      try {
+        if (what === "delete") await api.scheduleDelete(s.id);
+        else await api.schedulePause(s.id, what === "pause");
+        problem = "";
+      } catch (e) {
+        problem = "Could not change that schedule. The settings show where things stand.";
+      }
+      busy.delete(key);
+      await refresh(true);
+    }
+
+    function scheduleSection() {
+      if (!mainWindow() || schedules === null) return [];
+      const list = el("ul");
+      list.replaceChildren(...schedules.map((s) => {
+        const facts = [s.when, "set by you"];
+        if (s.paused) facts.push("Paused");
+        else if (typeof s.next_at === "number") facts.push(`Next ${D.format(s.next_at, now())}`);
+        if (s.last && typeof s.last.at === "number") {
+          const how = s.last.outcome === "ready" ? "draft ready" : s.last.outcome === "failed" ? "did not finish" : s.last.outcome === "skipped" ? "skipped" : s.last.outcome === "waiting" ? "waiting for your approval" : "running";
+          facts.push(`Last ${D.format(s.last.at, now())}, ${how}${s.last.late ? ", ran late" : ""}`);
+        }
+        const words = el("div", "", { class: "words" });
+        words.replaceChildren(el("p", s.title, { class: "title" }), el("p", facts.join(" · "), { class: "facts" }));
+        const steps = el("div", "", { class: "steps" });
+        steps.replaceChildren(
+          button(s.paused ? "Resume" : "Pause", () => changeSchedule(s, s.paused ? "resume" : "pause"), { "aria-label": `${s.paused ? "Resume" : "Pause"}: ${s.title}` }),
+          button("Delete", () => changeSchedule(s, "delete"), { "aria-label": `Delete: ${s.title}` }),
+        );
+        const li = el("li", "", { "data-state": s.paused ? "paused" : "scheduled" });
+        li.replaceChildren(words, steps);
+        return li;
+      }));
+      return [
+        el("h2", "Scheduled runs"),
+        ...(schedules.length ? [list] : [el("p", "Nothing is scheduled. In chat, say something like: every Monday 8am, draft the weekly report", { class: "empty" })]),
+      ];
     }
 
     async function loadConns() {
@@ -791,7 +850,7 @@
         li.replaceChildren(words, steps);
         return li;
       }));
-      return [...connections(), ...notifications(), el("h2", "Muted reminders"), ...(muted.length ? [list] : [el("p", "Nothing is muted", { class: "empty" })])];
+      return [...connections(), ...notifications(), ...scheduleSection(), el("h2", "Muted reminders"), ...(muted.length ? [list] : [el("p", "Nothing is muted", { class: "empty" })])];
     }
 
     // Editing a to-do's words or day (#177). The time of day stays as it was; a day alone is 09:00.
@@ -858,7 +917,9 @@
       else if (state === "proposed" && r.kind === "idea" && r.action === "set_schedule") steps = ideaSteps(r, step);
       else if (state === "proposed") steps = [step("Accept", "accept"), step("Dismiss", "dismiss")];
       else if (state === "snoozed") steps = [step("Done", "done"), step("Dismiss", "dismiss"), step("Undo snooze", "undo")];
-      else steps = state === "expired" ? [] : [step("Undo", "undo")];
+      // An accepted "make it repeat" card has already made its series, so it has no Undo (#311); an expired one has nothing to undo.
+      else if (state === "expired" || (state === "done" && r.kind === "idea" && r.action === "set_schedule")) steps = [];
+      else steps = [step("Undo", "undo")];
       // An assistant task waits for the officer: Start is the only way it runs. Ready and failed ones are final.
       if (!just && r.owner === "assistant" && state === "open") {
         if (r.work === "not_started") steps.unshift(button("Start", () => startTask(r), { "aria-label": `Start: ${r.title}` }));
@@ -1004,10 +1065,50 @@
       ];
     }
 
+    /** Words for what a "Look for ideas" press came to. No title is in them. */
+    function ideasWords(r) {
+      if (r.waiting && r.waiting.why === "capped") return `Today's background calls are used up, so nothing was sent.${r.waiting.resumes_at ? ` It can look again from ${D.format(r.waiting.resumes_at, now())}.` : ""}`;
+      if (r.waiting) return "Background work is paused, so nothing was sent. Press Resume all in Settings to look for ideas.";
+      if (r.sent === 0) return "Nothing to look through: none of your open to-dos can be made to repeat.";
+      if (r.made > 0) return `Added ${r.made} idea${r.made === 1 ? "" : "s"}. ${r.made === 1 ? "It is" : "They are"} under Proposals.`;
+      return `Looked through ${r.sent} to-do${r.sent === 1 ? "" : "s"}: no new ideas.`;
+    }
+
+    /** One press, one model call, shown only as the cards it adds. The titles sent go nowhere on this page. */
+    async function askIdeas() {
+      if (asking) return;
+      asking = true;
+      ideasNote = "";
+      draw();
+      try {
+        const r = await api.ideasAsk();
+        ideasNote = ideasWords(r || {});
+        problem = "";
+        asking = false;
+        await refresh();
+      } catch (e) {
+        ideasNote = e && typeof e === "object" && typeof e.message === "string" && e.message ? e.message : "Could not look for ideas just now.";
+        asking = false;
+        draw();
+      }
+    }
+
+    function ideasBlock() {
+      if (typeof api.ideasAsk !== "function") return [];
+      const note = asking ? "Looking through your to-dos…" : ideasNote;
+      return [
+        el("h2", "Ideas"),
+        el("p", "Ask the assistant to look through your open to-dos for one worth making a repeat. Each press sends their titles to the model once, and it can only propose.", { class: "facts" }),
+        button(asking ? "Looking…" : "Look for ideas", askIdeas, asking ? { disabled: "", "aria-disabled": "true" } : {}),
+        ...(note ? [el("p", note, { class: "facts", role: "status" })] : []),
+      ];
+    }
+
     function feedView() {
       const body = [];
       body.push(...muted.map(mutedLine));
       body.push(...groups(rows, now()).flatMap(group));
+      body.push(...ideasBlock());
       const cards = rows.filter((r) => r.kind === "update" && (acted.has(r.id) || r.state === "open" || r.state === "proposed")).sort((a, b) => b.id - a.id);
       const list = el("ul");
       list.replaceChildren(...cards.map(updateCard));

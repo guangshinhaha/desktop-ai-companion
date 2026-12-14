@@ -32,9 +32,10 @@ class Node {
 const all = (n) => [n, ...n.children.flatMap(all)];
 const tick = () => new Promise((r) => setImmediate(r));
 
-async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify, status, notifySet, main, view: connView, connect, pause, disconnect, taskStart, taskOutput, taskAdd, level, mail, calendar, notes, tasks, edit } = {}) {
+async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify, status, notifySet, main, view: connView, connect, pause, disconnect, taskStart, taskOutput, taskAdd, level, mail, calendar, notes, sched, tasks, edit } = {}) {
   const box = new Node("section");
-  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], ideaRepeat: [], unmute: [], notifySet: [], scrolled: [], connections: 0, connect: [], pause: [], disconnect: [], start: [], output: [], add: [], mail: [], cal: [], notes: [], tasks: [], edit: [] };
+  const calls = { expand: 0, list: 0, act: [], muted: 0, repeat: [], ideaRepeat: [], unmute: [], notifySet: [], scrolled: [], connections: 0, connect: [], pause: [], disconnect: [], start: [], output: [], add: [], mail: [], cal: [], notes: [], sched: [], tasks: [], edit: [] };
+  let schedState = sched || [];
   let connState = connView || { paused: false, connections: [] };
   const settings = notify || { hide_names: false, quiet_from: 1320, quiet_to: 480 };
   const api = {
@@ -71,6 +72,9 @@ async function setup(rows, { act, list, muted, repeat, ideaRepeat, focus, notify
     edit: async (id, title, dueAt) => { calls.edit.push([id, title, dueAt]); if (edit) return edit(id, title, dueAt); return { edited: id }; },
     pause: async (paused) => { calls.pause.push(paused); if (pause) return pause(paused); connState = { ...connState, paused }; return connState; },
     disconnect: async (id) => { calls.disconnect.push(id); if (disconnect) return disconnect(id); connState = { ...connState, connections: connState.connections.filter((c) => c.id !== id) }; return { deleted: 1, revoked: true }; },
+    schedules: async () => schedState.map((x) => ({ ...x })),
+    schedulePause: async (id, paused) => { calls.sched.push(["pause", id, paused]); if (sched && sched.fail) throw new Error("no"); schedState = schedState.map((x) => (x.id === id ? { ...x, paused } : x)); },
+    scheduleDelete: async (id) => { calls.sched.push(["delete", id]); schedState = schedState.filter((x) => x.id !== id); },
     act: async (id, action, until) => { calls.act.push([id, action, until]); return act ? act(id, action) : { state: { done: "done", snooze: "snoozed", dismiss: "dismissed", accept: "open", undo: "open" }[action] }; },
   };
   const doc = { createElement: (t) => new Node(t) };
@@ -1148,6 +1152,142 @@ test("connect passes the read-mail box, off until it is ticked", async () => {
   await press("Connect a personal account");
   assert.equal(t.calls.mailOn, true);
 });
+
+// ---- scheduled assistant runs in Settings (#261) ----
+
+const SCHED = (o = {}) => ({ id: 1, title: "Draft the made-up weekly report", classification: "synthetic", when: "Every Monday at 8am", paused: false, set_by: "officer", set_at: at(2026, 11, 1, 9, 0), next_at: at(2026, 11, 7, 8, 0), last: null, ...o });
+
+test("Settings lists a schedule with when it runs, who set it, and the next run", async () => {
+  const t = await setup([], { main: true, sched: [SCHED()] });
+  await t.view("Settings");
+  assert.ok(t.headings().includes("Scheduled runs"));
+  const text = t.item("Draft the made-up weekly report").textContent;
+  assert.match(text, /Every Monday at 8am/);
+  assert.match(text, /set by you/);
+  assert.match(text, /Next /);
+  assert.deepEqual(t.buttons("Draft the made-up weekly report"), ["Pause", "Delete"]);
+});
+
+test("Pause is one tap and then offers Resume; the list is read again", async () => {
+  const t = await setup([], { main: true, sched: [SCHED()] });
+  await t.view("Settings");
+  await t.press("Draft the made-up weekly report", "Pause");
+  assert.deepEqual(t.calls.sched, [["pause", 1, true]]);
+  assert.deepEqual(t.buttons("Draft the made-up weekly report"), ["Resume", "Delete"]);
+  assert.match(t.item("Draft the made-up weekly report").textContent, /Paused/);
+  await t.press("Draft the made-up weekly report", "Resume");
+  assert.deepEqual(t.calls.sched.at(-1), ["pause", 1, false]);
+});
+
+test("Delete is one tap and the schedule is gone from the list", async () => {
+  const t = await setup([], { main: true, sched: [SCHED()] });
+  await t.view("Settings");
+  await t.press("Draft the made-up weekly report", "Delete");
+  assert.deepEqual(t.calls.sched, [["delete", 1]]);
+  assert.equal(t.item("Draft the made-up weekly report"), undefined);
+  assert.match(t.box.textContent, /Nothing is scheduled/);
+});
+
+test("a run that was late, and one that did not finish, say so", async () => {
+  const t = await setup([], { main: true, sched: [SCHED({ last: { at: at(2026, 11, 2, 8, 0), late: true, outcome: "ready" } }), SCHED({ id: 2, title: "Brief me on the made-up inbox", last: { at: at(2026, 11, 2, 8, 0), late: false, outcome: "failed" } })] });
+  await t.view("Settings");
+  assert.match(t.item("Draft the made-up weekly report").textContent, /draft ready, ran late/);
+  assert.match(t.item("Brief me on the made-up inbox").textContent, /did not finish/);
+});
+
+test("a failed change says so and leaves the list as it was", async () => {
+  const t = await setup([], { main: true, sched: Object.assign([SCHED()], { fail: true }) });
+  await t.view("Settings");
+  await t.press("Draft the made-up weekly report", "Pause");
+  assert.match(t.box.textContent, /Could not change that schedule/);
+});
+
+test("the officer popup draws no schedules and never reads them", async () => {
+  const t = await setup([], { sched: [SCHED()] });
+  await t.view("Settings");
+  assert.ok(!t.headings().includes("Scheduled runs"));
+});
+
+// MARK: model-written idea cards (#183)
+
+test("feed: the Ideas block asks once per press, shows what came back in words and reads the list again", async () => {
+  const calls = [];
+  const rows = [row("Send the made-up note", { due_at: at(2026, 11, 3, 17, 0) })];
+  const f = await feedSetup(rows, {});
+  // feedSetup's api has no ideasAsk: the block is absent, as on the officer page
+  f.today.show("feed");
+  await tick(); await tick(); await tick();
+  assert.ok(!f.headings().includes("Ideas"));
+  const g = await ideasSetup(rows, async () => { calls.push(1); return { status: "done", sent: 4, made: 2, dropped: 1, waiting: null }; });
+  await g.press(g.box, "Look for ideas");
+  assert.equal(g.asked(), 1);
+  assert.match(g.box.textContent, /Added 2 ideas\. They are under Proposals\./);
+  assert.ok(g.nodes().some((n) => n.tag === "p" && n.attrs.role === "status"));
+});
+
+test("ideas: every outcome is plain words, and none carries a title", async () => {
+  const words = async (answer) => {
+    const g = await ideasSetup([row("SECRET-TITLE to do")], async () => answer);
+    await g.press(g.box, "Look for ideas");
+    return g.box.textContent;
+  };
+  assert.match(await words({ sent: 0, made: 0, dropped: 0, waiting: null }), /Nothing to look through/);
+  assert.match(await words({ sent: 3, made: 0, dropped: 2, waiting: null }), /Looked through 3 to-dos: no new ideas\./);
+  assert.match(await words({ sent: 1, made: 1, dropped: 0, waiting: null }), /Added 1 idea\. It is under Proposals\./);
+  assert.match(await words({ sent: 3, made: 0, dropped: 0, waiting: { why: "stopped", resumes_at: null } }), /paused, so nothing was sent/);
+  assert.match(await words({ sent: 3, made: 0, dropped: 0, waiting: { why: "capped", resumes_at: at(2026, 11, 4, 0, 0) } }), /used up, so nothing was sent/);
+  const failed = await ideasSetup([row("a to-do")], async () => { throw { kind: "unavailable", message: "Could not look for ideas just now." }; });
+  await failed.press(failed.box, "Look for ideas");
+  assert.match(failed.box.textContent, /Could not look for ideas just now\./);
+});
+
+test("ideas: a second press while the first is waiting makes no second call", async () => {
+  let release;
+  const g = await ideasSetup([row("a to-do")], () => new Promise((r) => { release = () => r({ sent: 1, made: 0, dropped: 0, waiting: null }); }));
+  await g.press(g.box, "Look for ideas");
+  assert.match(g.box.textContent, /Looking through your to-dos/);
+  const b = all(g.box).find((n) => n.tag === "button" && n.textContent === "Looking…");
+  assert.ok(b && b.attrs.disabled !== undefined);
+  b.click();
+  await tick();
+  assert.equal(g.asked(), 1);
+  release();
+  await tick(); await tick();
+  assert.equal(g.asked(), 1);
+});
+
+test("ideas: only the button's handler calls ideasAsk", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "today.js"), "utf8");
+  assert.equal(src.split("\n").filter((l) => /api\.ideasAsk\(/.test(l)).length, 1);
+  for (const f of ["chat.js", "main.js", "panel.js"]) assert.ok(!/ideasAsk|ideas_ask/.test(fs.readFileSync(path.join(__dirname, "..", f), "utf8")), f);
+});
+
+test("an accepted make-it-repeat card in Closed has no Undo; a dismissed one keeps its Undo", async () => {
+  const t = await setup([idea("Repeat: Made-up note", { state: "done", closed_why: "Now repeats every week" }), idea("Repeat: Other note", { state: "dismissed" })]);
+  await t.view("Tasks");
+  assert.deepEqual(t.buttons("Repeat: Made-up note"), []);
+  assert.deepEqual(t.buttons("Repeat: Other note"), ["Undo"]);
+});
+
+/** A Feed page whose backend can ask for ideas. `ask` is what the shell answers. */
+async function ideasSetup(rows, ask) {
+  const box = new Node("section");
+  let n = 0;
+  const api = {
+    expand() {}, list: async () => rows, muted: async () => [],
+    notifyGet: async () => ({ hide_names: false, quiet_from: null, quiet_to: null }), notifyStatus: async () => "on",
+    act: async () => ({ state: "done" }),
+    feedGet: async () => ({ sources: [], today: 0, limit: 5, excerpts: {} }), feedRefresh: async () => ({ fetched: 0 }),
+    ideasAsk: async () => { n += 1; return ask(); },
+  };
+  const today = T.createToday({ createElement: (t) => new Node(t) }, api, { root: box, now: () => NOW, onView: () => {} });
+  await tick();
+  today.show("feed");
+  await tick(); await tick(); await tick();
+  const nodes = () => all(box);
+  const press = async (where, label) => { const b = all(where).find((x) => x.tag === "button" && x.textContent === label); assert.ok(b, label); b.click(); await tick(); await tick(); };
+  return { box, nodes, press, asked: () => n };
+}
 
 // ---- calendar (#176): meetings for the next two days with the open item beside each, no model
 

@@ -16,6 +16,9 @@ pub mod executor;
 #[cfg(feature = "prototype")]
 pub mod feed;
 pub mod extract;
+#[cfg(feature = "prototype")]
+pub mod idea_ask;
+pub mod idea_model;
 pub mod ideas;
 pub mod listrun;
 pub mod progress;
@@ -29,6 +32,10 @@ pub mod router;
 pub mod service;
 pub mod rules;
 mod run_ui;
+#[cfg(feature = "prototype")]
+pub mod scheduled;
+#[cfg(feature = "prototype")]
+pub mod schedules;
 pub mod store;
 pub mod today;
 pub mod usage;
@@ -608,15 +615,16 @@ async fn assistant_task_add(title: String, classification: String) -> Result<ser
     .map_err(|e| e.to_string())?
 }
 
-/// The officer's Start press on an assistant task (#171). This is the only place a `UserStart` is made, so it
-/// is the only way a task reaches `working`. It marks the task working and returns; the draft is made on a
+/// The officer's Start press on an assistant task (#171). This is the only place `StartedBy::Button` is named, so
+/// the button is the only way a press starts a task (a schedule the officer confirmed has a store `Claim` instead,
+/// decision 0023; both go through `assistant::begin`). It marks the task working and returns; the draft is made on a
 /// thread of its own, and the canvas hears `items-changed` when the task ends. The only model call is the chat
 /// service, with the task's own classification and no tools.
 #[tauri::command]
 async fn assistant_task_start(app: AppHandle, id: i64) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut store = open_store()?;
-        let (title, classification) = assistant::begin(&mut store, id, store::UserStart::from_start_button(), now_secs())?;
+        let (title, classification) = assistant::begin(&mut store, id, store::StartedBy::Button, now_secs())?;
         std::thread::spawn(move || {
             #[cfg(feature = "prototype")]
             assistant::run(&mut store, prototype_service(), id, &title, &classification, now_secs());
@@ -633,6 +641,84 @@ async fn assistant_task_start(app: AppHandle, id: i64) -> Result<serde_json::Val
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The officer confirmed a schedule in chat: "every <weekday> at <time>, <title>" (#261, decision 0023). The
+/// card they confirmed showed all of it. Nothing runs now: the first run is the next occurrence, and it counts as
+/// the officer starting the task.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn schedule_add(title: String, classification: String, weekday: u32, minute: u32) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let id = open_store()?
+            .assistant_schedule_add(&title, &classification, weekday, minute, &rules::LocalZone, now_secs())
+            .map_err(|e| e.to_string())?;
+        rules::run_now();
+        Ok(serde_json::json!({ "added": id }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The schedules for Settings: when each runs, whether it is paused, who set it, the next and the last run.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn schedules_list() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let list = open_store()?.assistant_schedules(&rules::LocalZone, now_secs()).map_err(|e| e.to_string())?;
+        Ok(serde_json::Value::Array(list))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Pauses or resumes a schedule, in one tap.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn schedule_pause(id: i64, paused: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        open_store()?.assistant_schedule_pause(id, paused, &rules::LocalZone, now_secs()).map_err(|e| e.to_string())?;
+        rules::run_now();
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Deletes a schedule, in one tap.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn schedule_delete(id: i64) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        open_store()?.assistant_schedule_delete(id, now_secs()).map_err(|e| e.to_string())?;
+        rules::run_now();
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Makes the drafts of scheduled runs (#261). Installed at launch, prototype build only. Each run goes through the
+/// background gate, on a thread of its own, and the canvas reads the list again when it starts and when it ends.
+#[cfg(feature = "prototype")]
+fn install_scheduled_runner(app: AppHandle) {
+    scheduled::set_runner(move |started| {
+        let _ = app.emit("items-changed", ());
+        for run in started {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                match open_store() {
+                    Ok(mut store) => {
+                        let gate = background::Gate::device(|| open_store().map_err(|_| ()));
+                        scheduled::execute(&mut store, &gate, prototype_service(), &run, now_secs());
+                    }
+                    // The store would not open: the launch sweep ends the task next time, never run again.
+                    Err(_) => {}
+                }
+                let _ = app.emit("items-changed", ());
+            });
+        }
+    });
 }
 
 /// The draft an assistant task made. It stays in the app: this returns it to the canvas and nowhere else.
@@ -1155,6 +1241,34 @@ async fn idea_repeat(id: i64, every: String) -> Result<(), String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The officer pressed "Look for ideas" (#183): one model call, through the gate, over their open to-dos that
+/// may be sent. What comes back is checked by code and written as proposed cards that never notify. A process
+/// of its own, so this never holds up a chat. The error is plain words for the page.
+#[cfg(feature = "prototype")]
+#[tauri::command]
+async fn ideas_ask() -> Result<serde_json::Value, serde_json::Value> {
+    use idea_ask::{ask, AskError, IdeasHost};
+    tauri::async_runtime::spawn_blocking(|| {
+        static RUNTIME: std::sync::OnceLock<(background::Gate, service::StdioService)> = std::sync::OnceLock::new();
+        let (gate, service) = RUNTIME.get_or_init(|| (background::Gate::device(|| open_store().map_err(|_| ())), service::StdioService::prototype()));
+        let open = || open_store().map_err(|_| AskError::Store);
+        let host = IdeasHost::new(gate, &now_secs);
+        let asked = ask(&open, service, &host, now_secs());
+        if asked.as_ref().is_ok_and(|a| a.made > 0) {
+            rules::run_now();
+        }
+        asked.map(|a| a.to_json()).map_err(|e| {
+            let message = match e {
+                AskError::Busy => "Already looking for ideas.",
+                _ => "Could not look for ideas just now.",
+            };
+            serde_json::json!({ "kind": e.kind(), "message": message })
+        })
+    })
+    .await
+    .map_err(|_| serde_json::json!({ "kind": "unavailable", "message": "Could not look for ideas just now." }))?
 }
 
 /// The series the officer has muted. Titles go to the canvas only.
@@ -1991,6 +2105,8 @@ pub fn run() {
             assistant_task_output,
             todo_repeat,
             idea_repeat,
+            #[cfg(feature = "prototype")]
+            ideas_ask,
             rules_muted,
             rule_unmute,
             notify_settings_get,
@@ -2043,6 +2159,14 @@ pub fn run() {
             #[cfg(feature = "prototype")]
             gmail_cancel,
             #[cfg(feature = "prototype")]
+            schedule_add,
+            #[cfg(feature = "prototype")]
+            schedules_list,
+            #[cfg(feature = "prototype")]
+            schedule_pause,
+            #[cfg(feature = "prototype")]
+            schedule_delete,
+            #[cfg(feature = "prototype")]
             calendar_refresh,
             #[cfg(feature = "prototype")]
             calendar_meetings,
@@ -2087,6 +2211,9 @@ pub fn run() {
                 }
             });
 
+            // Scheduled runs need their drafter before the first rule pass, so a run due at launch starts (#261).
+            #[cfg(feature = "prototype")]
+            install_scheduled_runner(app.handle().clone());
             // The rules run on events, never a timer (#164): launch here, wake below, the rest in the commands.
             rules_soon();
             wake::on_wake(rules_soon);

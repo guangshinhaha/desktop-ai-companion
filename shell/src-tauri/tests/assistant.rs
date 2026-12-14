@@ -89,8 +89,8 @@ fn row(s: &Store, id: i64) -> Value {
     list(s, NOW).unwrap().into_iter().find(|r| r["id"] == id).expect("listed")
 }
 
-fn press() -> UserStart {
-    UserStart::from_start_button()
+fn press() -> StartedBy<'static> {
+    StartedBy::Button
 }
 
 // ---- Done when 1: it shows Start, and nothing runs before Start ----
@@ -176,9 +176,11 @@ fn rules_notifications_and_wake_leave_a_waiting_task_waiting() {
 }
 
 #[test]
-fn only_the_start_button_builds_the_token() {
+fn only_one_function_builds_the_token_and_the_button_is_named_in_one_place() {
     // `UserStart` has a private field, so another crate cannot build one. Inside this crate, the one function that
-    // does is called from one place: the Start command in lib.rs (the officer's press).
+    // does is called from one place, `assistant::begin`, and `StartedBy::Button` (the officer's press) is named in
+    // one place, the Start command in lib.rs. A schedule's way in is a `Claim`, which only the store builds
+    // (#261, decision 0023). This is a text check: it catches a plain second call, not a determined one (#313).
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();
@@ -191,19 +193,50 @@ fn only_the_start_button_builds_the_token() {
     }
     let mut files = vec![];
     walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
-    let mut users = vec![];
+    // Code with every comment and every space, tab and line break removed, so `UserStart :: confirmed (` and a
+    // call split over two lines are the same text as the plain one. A helper that wraps the call is one more
+    // mention in its file, and is counted.
+    let code = |text: &str| -> String {
+        text.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<String>().split_whitespace().collect::<String>()
+    };
+    let (mut mints, mut buttons, mut ctors, mut claims) = (vec![], vec![], vec![], vec![]);
     for f in &files {
-        let text = std::fs::read_to_string(f).unwrap();
-        // The definition is in items.rs; a doc line may name it too.
-        let calls = text.lines().filter(|l| !l.trim_start().starts_with("//") && l.contains("from_start_button") && !l.contains("fn from_start_button")).count();
-        let ctor = text.matches("UserStart(())").count() - text.matches("struct UserStart(())").count();
-        if calls + ctor > 0 {
-            users.push((f.file_name().unwrap().to_string_lossy().into_owned(), calls, ctor));
+        let name = f.file_name().unwrap().to_string_lossy().into_owned();
+        let text = code(&std::fs::read_to_string(f).unwrap());
+        let n = |pat: &str| text.matches(pat).count();
+        for (found, list) in [
+            (n("UserStart::confirmed("), &mut mints),
+            (n("StartedBy::Button"), &mut buttons),
+            (n("UserStart("), &mut ctors),
+            (n("Claim{schedule:"), &mut claims),
+        ] {
+            if found > 0 {
+                list.push((name.clone(), found));
+            }
         }
     }
-    // lib.rs calls it once; items.rs builds the value inside the function itself (and nowhere else).
-    users.sort();
-    assert_eq!(users, vec![("items.rs".to_string(), 0, 1), ("lib.rs".to_string(), 1, 0)]);
+    buttons.sort();
+    assert_eq!(mints, vec![("assistant.rs".to_string(), 1)], "UserStart::confirmed is called in one place, wrapped or not");
+    // The Start command in lib.rs, and the one match arm in items.rs that reads it.
+    assert_eq!(buttons, vec![("items.rs".to_string(), 1), ("lib.rs".to_string(), 1)], "StartedBy::Button is named in two places");
+    // items.rs holds the type's definition and the one constructor; no other file builds one.
+    assert_eq!(ctors, vec![("items.rs".to_string(), 2)]);
+    // A Claim is built in one place, where the run's row is inserted.
+    assert_eq!(claims, vec![("schedules.rs".to_string(), 1)]);
+}
+
+#[test]
+fn the_token_scan_sees_a_wrapped_call_and_a_spaced_path() {
+    // The two ways round the scan the verifier found (#261): a helper whose name starts with `confirmed`, and
+    // a path written with spaces. Both must read as the plain text the scan counts.
+    let code = |text: &str| -> String {
+        text.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<String>().split_whitespace().collect::<String>()
+    };
+    let helper = code("fn confirmed_x(b: StartedBy) -> UserStart { UserStart::confirmed(b) }");
+    assert_eq!(helper.matches("UserStart::confirmed(").count(), 1);
+    assert_eq!(code("let b = StartedBy :: Button;").matches("StartedBy::Button").count(), 1);
+    assert_eq!(code("UserStart\n    ::confirmed\n(by)").matches("UserStart::confirmed(").count(), 1);
+    assert_eq!(code("// UserStart::confirmed(by)").matches("UserStart::confirmed(").count(), 0, "a comment is not a call");
 }
 
 // ---- Done when 2: the five states, a crash shows failed ----
@@ -376,7 +409,7 @@ fn the_task_path_reaches_nothing_but_the_chat_service() {
         uses,
         vec![
             "use crate::chat::{self, SendError, Service};",
-            "use crate::store::{Action, ItemDraft, Origin, Owner, State, Store, UserStart, Via, WorkEnd};",
+            "use crate::store::{Action, ItemDraft, Origin, Owner, StartedBy, State, Store, UserStart, Via, WorkEnd};",
             "use serde_json::{json, Value};",
         ]
     );
